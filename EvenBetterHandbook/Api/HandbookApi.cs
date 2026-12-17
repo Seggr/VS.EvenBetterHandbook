@@ -1,0 +1,206 @@
+using System;
+using System.Collections.Generic;
+using EvenBetterHandbook.Core;
+using EvenBetterHandbook.Runtime;
+using EvenBetterHandbook.Search;
+using EvenBetterHandbook.Vanilla;
+using Vintagestory.API.Common;
+using Vintagestory.API.Config;
+using Vintagestory.GameContent;
+using HandbookTab = EvenBetterHandbook.Search.HandbookTab;
+
+namespace EvenBetterHandbook.Api;
+
+/// <summary>
+/// EvenBetterHandbook's public API for skin mods (e.g. BetterUIX) and other mods, contract <see cref="Version"/> 1. Meant to be found
+/// by reflection, with no compile-time reference either way: <c>Type.GetType("EvenBetterHandbook.Api.HandbookApi, EvenBetterHandbook")</c>
+/// (or a scan of the loaded assemblies for that full name), then bind members by name and signature. Every signature uses only BCL and
+/// Vintage Story API types. Names, signatures and semantics are stable within a contract version; any change bumps
+/// <see cref="Version"/>. See docs/API.md.
+/// <para>
+/// Threading: main thread only (the game's client thread), except <see cref="Version"/>. Nothing here throws for a missing session:
+/// before the world's LevelFinalize, after leaving the world, or when EvenBetterHandbook is disabled, <see cref="IsReady"/> is false
+/// and the queries return empty results.
+/// </para>
+/// </summary>
+public static class HandbookApi
+{
+    /// <summary>The API contract version. Bumped on any breaking change of a member below.</summary>
+    public const int Version = 1;
+
+    // ---------- state ----------
+
+    /// <summary>Whether EvenBetterHandbook replaces the vanilla handbook this game session (config enabled and the start succeeded).</summary>
+    public static bool IsActive => HandbookRuntime.Current is not null;
+
+    /// <summary>Whether a world's handbook exists (pages and search index; possibly still building).</summary>
+    public static bool IsReady => HandbookRuntime.Current?.Session is not null;
+
+    /// <summary>
+    /// Increments whenever the pages, the index, the status or the presenter changed (polled by the session at most every 250 ms).
+    /// Compare with the last value seen to know whether to refresh.
+    /// </summary>
+    public static long Revision => (HandbookRuntime.Current?.Revision ?? 0) + HandbookRuntime.Presenters.Revision;
+
+    /// <summary>Raised on the main thread when <see cref="Revision"/> changed. Exceptions of handlers are logged and contained.</summary>
+    public static event Action? Changed
+    {
+        add => HandbookRuntime.Changed += value;
+        remove => HandbookRuntime.Changed -= value;
+    }
+
+    /// <summary>
+    /// The build status: <c>Phase</c> is one of <c>loading</c>, <c>names</c>, <c>recipes</c>, <c>pages</c>, <c>modpages</c>, <c>ready</c>,
+    /// <c>incomplete</c>, <c>failed</c> (or <c>inactive</c> without a session); <c>Done</c> / <c>Total</c> the progress of the current
+    /// phase (0 / 0 when not counted); <c>Line</c> the localized status line EvenBetterHandbook's own window shows.
+    /// </summary>
+    public static (string Phase, int Done, int Total, string Line) GetStatus()
+    {
+        if (HandbookRuntime.Current?.Session is not { } session)
+        {
+            return ("inactive", 0, 0, "");
+        }
+        HandbookSearchStatus status = session.Indexer.Status;
+        HandbookBuildPlan plan = session.Builder.Plan;
+        HandbookBuildStatusKind kind = HandbookBuildStatus.Kind(status, plan);
+        (int done, int total) = kind == HandbookBuildStatusKind.IndexingNames ? (status.IndexedCount, plan.Total) : (plan.Done, plan.Total);
+        if (HandbookBuildStatus.IsComplete(kind))
+        {
+            (done, total) = (0, 0);
+        }
+        return (HandbookBuildStatus.PhaseName(kind), done, total, HandbookText.Status(kind, plan, status));
+    }
+
+    // ---------- data ----------
+
+    /// <summary>
+    /// The category tabs in display order: <c>Code</c> is the page category code the tab filters on (null for "Everything"),
+    /// <c>Label</c> the localized name, <c>GapBefore</c> vanilla's spacing above the tab (unscaled GUI units).
+    /// </summary>
+    public static IReadOnlyList<(string? Code, string Label, float GapBefore)> GetTabs()
+    {
+        IReadOnlyList<HandbookTab> tabs = HandbookRuntime.Current?.Session?.Tabs ?? HandbookTabs.For(Array.Empty<string?>());
+        var result = new (string? Code, string Label, float GapBefore)[tabs.Count];
+        for (int i = 0; i < tabs.Count; i++)
+        {
+            result[i] = (tabs[i].CategoryCode, Lang.Get(tabs[i].LangKey), tabs[i].GapBefore);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Vanilla's handbook search over the index: pages whose title or text match <paramref name="query"/> (vanilla's matching and
+    /// order; empty or null = browse in handbook order), in the tab <paramref name="tabCode"/> (null = everything), duplicates left out,
+    /// at most <paramref name="max"/> pages (&lt;= 0 = all) best first. <c>Total</c> is the number of matches before the limit. Pages are
+    /// the handbook's own <see cref="GuiHandbookPage"/> objects (draw rows with <c>RenderListEntryTo</c>, compose with
+    /// <c>ComposePage</c>); an item page may be a lightweight stand-in until its real page is built: composing it builds the real one.
+    /// </summary>
+    public static (IReadOnlyList<GuiHandbookPage> Pages, int Total) Search(string? query, string? tabCode, int max)
+    {
+        if (HandbookRuntime.Current?.Session is not { } session)
+        {
+            return (Array.Empty<GuiHandbookPage>(), 0);
+        }
+        (List<GuiHandbookPage> pages, int total) = session.Search(query, tabCode, max);
+        return (pages, total);
+    }
+
+    /// <summary>Every page of the tab <paramref name="tabCode"/> (null = everything) in handbook order; <see cref="Search"/> with no text.</summary>
+    public static (IReadOnlyList<GuiHandbookPage> Pages, int Total) Browse(string? tabCode, int max) => Search(null, tabCode, max);
+
+    /// <summary>Whether a page exists for <paramref name="pageCode"/>.</summary>
+    public static bool HasPage(string pageCode) => HandbookRuntime.Current?.Session?.Pages.Knows(pageCode) ?? false;
+
+    /// <summary>
+    /// The page for <paramref name="pageCode"/>, ready to compose (an item page not built yet is built now), or null when unknown.
+    /// </summary>
+    public static GuiHandbookPage? TryGetPage(string pageCode)
+    {
+        if (HandbookRuntime.Current?.Session is not { } session || string.IsNullOrEmpty(pageCode))
+        {
+            return null;
+        }
+        try
+        {
+            return session.Pages.Materialize(pageCode);
+        }
+        catch (Exception ex)
+        {
+            session.Logger.Warning("[EvenBetterHandbook] building the page {0} failed: {1}", pageCode, ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Every stack the handbook shows (vanilla's <c>handbookallstacks</c>); pass it as <c>allstacks</c> to
+    /// <see cref="GuiHandbookPage.ComposePage"/>. Empty before the world's handbook exists.
+    /// </summary>
+    public static ItemStack[] GetAllStacks() => HandbookRuntime.Current?.Session?.AllStacks ?? Array.Empty<ItemStack>();
+
+    /// <summary>
+    /// The page code the handbook opens for <paramref name="stack"/> (vanilla's hotkey rule: the collectible's
+    /// <c>IHandBookPageCodeProvider</c>, else the item page code).
+    /// </summary>
+    public static string PageCodeForStack(ItemStack stack)
+    {
+        ArgumentNullException.ThrowIfNull(stack);
+        return HandbookRuntime.Current is { } runtime
+            ? VanillaHandbook.PageCodeToOpen(runtime.Api, stack)
+            : VanillaHandbook.PageCodeForStack(stack);
+    }
+
+    // ---------- opening (routed to the presenter, else EvenBetterHandbook's own window) ----------
+
+    /// <summary>Whether the handbook is open (the presenter's window, else EvenBetterHandbook's own).</summary>
+    public static bool IsOpened() => HandbookRuntime.Current?.IsOpened() ?? false;
+
+    /// <summary>Opens the handbook; with <paramref name="searchText"/> not null it also searches (like a <c>handbooksearch://</c> link).</summary>
+    public static void Open(string? searchText) => HandbookRuntime.Current?.Open(searchText);
+
+    /// <summary>Opens the handbook at <paramref name="pageCode"/> (like a <c>handbook://</c> link). False when the page is unknown.</summary>
+    public static bool OpenPage(string pageCode) => HandbookRuntime.Current?.OpenPage(pageCode) ?? false;
+
+    /// <summary>Opens the handbook on a category tab (like a <c>handbook://tab-{code}</c> link).</summary>
+    public static void SelectTab(string tabCode) => HandbookRuntime.Current?.SelectTab(tabCode);
+
+    /// <summary>Closes the handbook.</summary>
+    public static void Close() => HandbookRuntime.Current?.Close();
+
+    /// <summary>Rebuilds every page (like <c>.debug reloadhandbook</c> without the asset reload).</summary>
+    public static void Rebuild() => HandbookRuntime.Current?.Rebuild();
+
+    // ---------- presenter slot ----------
+
+    /// <summary>
+    /// Registers a skin's handbook window: from now on the hotkeys (H / Shift+H), the <c>handbook://</c> and <c>handbooksearch://</c>
+    /// links, the vanilla dialog stand-in and <see cref="Open"/> / <see cref="OpenPage"/> / <see cref="SelectTab"/> /
+    /// <see cref="Close"/> go to these callbacks instead of EvenBetterHandbook's own window (which closes if it was open). The newest
+    /// registration wins; disposing the result unregisters (the previous presenter, if any, takes over again). A callback that throws
+    /// is logged and the presenter unregistered. Registrations end with the game session.
+    /// </summary>
+    /// <param name="ownerModId">The registering mod's id (for the log).</param>
+    /// <param name="isOpened">Whether the skin's window is open.</param>
+    /// <param name="open">Open the window; a non-null argument also searches that text (vanilla <c>Search</c>: all categories, pushes a
+    /// history step).</param>
+    /// <param name="openPage">Open the window (if needed) at a page code; return false when the page is unknown (the hotkey then tries the
+    /// plain item page). After a hotkey open, set the window's <c>ignoreNextKeyPress</c>.</param>
+    /// <param name="selectTab">Open the window (if needed) on a category tab code.</param>
+    /// <param name="close">Close the window.</param>
+    public static IDisposable RegisterPresenter(string ownerModId, System.Func<bool> isOpened, Action<string?> open, System.Func<string, bool> openPage,
+        Action<string> selectTab, Action close)
+    {
+        ArgumentNullException.ThrowIfNull(isOpened);
+        ArgumentNullException.ThrowIfNull(open);
+        ArgumentNullException.ThrowIfNull(openPage);
+        ArgumentNullException.ThrowIfNull(selectTab);
+        ArgumentNullException.ThrowIfNull(close);
+        var presenter = new HandbookPresenter(string.IsNullOrEmpty(ownerModId) ? "?" : ownerModId, isOpened, open, openPage, selectTab, close);
+        IDisposable registration = HandbookRuntime.Presenters.Register(presenter);
+        HandbookRuntime.Current?.Session?.Logger.Notification("[EvenBetterHandbook] {0} presents the handbook from now on.", presenter.Owner);
+        HandbookRuntime.Current?.SyncPresenter();
+        return registration;
+    }
+
+    /// <summary>The mod id of the active presenter, or null when EvenBetterHandbook's own window is used.</summary>
+    public static string? PresenterOwner => HandbookRuntime.Presenters.Current?.Owner;
+}

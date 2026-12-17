@@ -1,0 +1,104 @@
+# EvenBetterHandbook public API (contract version 1)
+
+EvenBetterHandbook (mod id `evenbetterhandbook`) replaces the vanilla survival handbook. Skin mods (e.g. BetterUIX) and other
+mods talk to it through one static class, found **by reflection** — no compile-time reference in either direction:
+
+```
+EvenBetterHandbook.Api.HandbookApi, EvenBetterHandbook
+```
+
+Every signature uses only BCL and Vintage Story API types (`GuiHandbookPage`, `ItemStack`), so a caller never needs an
+EvenBetterHandbook type. Names, signatures and semantics are stable within a contract version; any breaking change bumps
+`Version`. Check `Version == 1` before binding.
+
+All members are **main thread only** (the game's client thread), except the `Version` constant. Nothing throws for a missing
+session: before the world's LevelFinalize, after leaving the world, or when EvenBetterHandbook is disabled, `IsReady` is false
+and the queries return empty results.
+
+## Finding it
+
+```csharp
+Type? api = Type.GetType("EvenBetterHandbook.Api.HandbookApi, EvenBetterHandbook", throwOnError: false);
+// Fallback: scan AppDomain.CurrentDomain.GetAssemblies() for that full type name (mod assemblies load late).
+int version = (int)api!.GetField("Version")!.GetRawConstantValue()!;      // 1
+var search = (Func<string?, string?, int, (IReadOnlyList<GuiHandbookPage>, int)>)Delegate.CreateDelegate(
+    typeof(Func<string?, string?, int, (IReadOnlyList<GuiHandbookPage>, int)>), api.GetMethod("Search")!);
+```
+
+Bind once per game session; treat a missing member or a wrong version as "not available".
+
+## Members
+
+### State
+
+| Member | Signature | Meaning |
+|---|---|---|
+| `Version` | `public const int Version = 1` | Contract version. |
+| `IsActive` | `public static bool IsActive { get; }` | EvenBetterHandbook replaces the vanilla handbook this game session. |
+| `IsReady` | `public static bool IsReady { get; }` | The world's handbook exists (pages + index; possibly still building). |
+| `Revision` | `public static long Revision { get; }` | Increments when pages, index, status or presenter changed. Poll-friendly. |
+| `Changed` | `public static event Action? Changed` | Raised on the main thread when `Revision` changed (at most every 250 ms while building). Handler exceptions are logged and contained. |
+| `GetStatus` | `public static (string Phase, int Done, int Total, string Line) GetStatus()` | `Phase`: `loading`, `names`, `recipes`, `pages`, `modpages`, `ready`, `incomplete`, `failed`, or `inactive` (no session). `Done`/`Total`: progress of the phase (0/0 when not counted). `Line`: the localized status line. |
+
+### Data
+
+| Member | Signature | Meaning |
+|---|---|---|
+| `GetTabs` | `public static IReadOnlyList<(string? Code, string Label, float GapBefore)> GetTabs()` | Category tabs in display order: Tutorials, Everything (`Code` null, `GapBefore` 20), the custom page categories, Blocks and Items (`stack`). |
+| `Search` | `public static (IReadOnlyList<GuiHandbookPage> Pages, int Total) Search(string? query, string? tabCode, int max)` | Vanilla's matching and ranking over the Lucene index. Empty/null query = browse in handbook order. `tabCode` null = everything. Duplicates are left out (like vanilla). `max <= 0` = all. `Total` = matches before the limit. |
+| `Browse` | `public static (IReadOnlyList<GuiHandbookPage> Pages, int Total) Browse(string? tabCode, int max)` | `Search(null, tabCode, max)`. |
+| `HasPage` | `public static bool HasPage(string pageCode)` | A page exists for the code. |
+| `TryGetPage` | `public static GuiHandbookPage? TryGetPage(string pageCode)` | The page, ready to compose (an item page that is not built yet is built now), or null. |
+| `GetAllStacks` | `public static ItemStack[] GetAllStacks()` | Vanilla's `handbookallstacks`; pass as `allstacks` to `GuiHandbookPage.ComposePage`. |
+| `PageCodeForStack` | `public static string PageCodeForStack(ItemStack stack)` | The page code the hotkey opens for a stack (`IHandBookPageCodeProvider`, else the item page code). |
+
+Pages are the handbook's own `GuiHandbookPage` objects: draw list rows with `RenderListEntryTo`, compose detail views with
+`page.ComposePage(composer, textBounds, HandbookApi.GetAllStacks(), openDetailPageFor)` (your own `openDetailPageFor`, usually
+your window's page navigation). While the build runs, an item page may be a lightweight stand-in that lists and searches by
+name; composing it builds the real page. A page can leave the list later (rebuild, the real page replacing a stand-in):
+refresh your list when `Changed` fires, and drop every page reference when the world is left. EvenBetterHandbook disposes the
+pages it owns once nothing it knows of shows them; all vanilla page types rebuild their textures lazily if drawn again.
+
+### Opening (routed to the presenter, else EvenBetterHandbook's own window)
+
+| Member | Signature | Meaning |
+|---|---|---|
+| `IsOpened` | `public static bool IsOpened()` | The handbook window is open. |
+| `Open` | `public static void Open(string? searchText)` | Opens; non-null `searchText` also searches (like `handbooksearch://`). |
+| `OpenPage` | `public static bool OpenPage(string pageCode)` | Opens at a page (like `handbook://code`); false when unknown. |
+| `SelectTab` | `public static void SelectTab(string tabCode)` | Opens on a tab (like `handbook://tab-code`). |
+| `Close` | `public static void Close()` | Closes. |
+| `Rebuild` | `public static void Rebuild()` | Rebuilds every page (like `.debug reloadhandbook`, without the asset reload). |
+
+### Presenter slot (skin windows)
+
+```csharp
+public static IDisposable RegisterPresenter(string ownerModId, Func<bool> isOpened, Action<string?> open,
+    Func<string, bool> openPage, Action<string> selectTab, Action close)
+public static string? PresenterOwner { get; }
+```
+
+While a presenter is registered, the hotkeys (`handbook` H, `selectionhandbook` Shift+H), the `handbook://` and
+`handbooksearch://` links, the vanilla dialog stand-in (mods calling `ModSystemSurvivalHandbook.dialog.TryOpen` /
+`OpenDetailPageFor`, the tutorial pages closing the handbook) and the `Open`/`OpenPage`/`SelectTab`/`Close` members call the
+presenter instead of EvenBetterHandbook's own window (which closes if it was open).
+
+- `isOpened()`: whether your window is open.
+- `open(searchText)`: open your window; non-null text also searches (vanilla `Search`: all categories, pushes a history step).
+- `openPage(pageCode)`: open (if needed) at the page; return false when the page is unknown (the hotkey then tries the plain
+  item page of the hovered stack). After a hotkey open, set your dialog's `ignoreNextKeyPress = true` (the H press must not
+  reach your search box).
+- `selectTab(tabCode)`: open (if needed) on the tab.
+- `close()`: close your window.
+
+The newest registration wins; disposing the returned object unregisters (the previous presenter, if still registered, takes
+over). A callback that throws is logged and the presenter unregistered (EvenBetterHandbook's own window takes over).
+Registrations end with the game session (register again in your `StartClientSide`).
+
+Your window owns its browse history (Back / Overview semantics are yours). Respect the client setting `noHandbookPause` for
+single-player pausing like vanilla.
+
+## Not part of the contract
+
+Everything else in the assembly (`EvenBetterHandbook.Runtime`, `.Ui`, `.Vanilla`, `.Core`, `.Search`) is internal or may change
+without a version bump.

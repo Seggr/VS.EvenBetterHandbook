@@ -1,0 +1,302 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using EvenBetterHandbook.Core;
+using EvenBetterHandbook.Search;
+using EvenBetterHandbook.Ui;
+using EvenBetterHandbook.Vanilla;
+using HarmonyLib;
+using Vintagestory.API.Client;
+using Vintagestory.API.Common;
+using Vintagestory.API.Util;
+using Vintagestory.GameContent;
+using HandbookTab = EvenBetterHandbook.Search.HandbookTab;
+
+namespace EvenBetterHandbook.Runtime;
+
+/// <summary>
+/// One world's handbook: the Lucene index and its writer thread (<see cref="HandbookIndexer"/>), the page list
+/// (<see cref="HandbookPages"/>), the progressive build (<see cref="HandbookBuilder"/>, stepped from this renderer at
+/// <see cref="EnumRenderStage.Before"/>, which also runs while a single player game is paused) and EvenBetterHandbook's plain window
+/// (created on first open). Created by <see cref="HandbookRuntime"/> at LevelFinalize, disposed when the player leaves the world.
+/// Main thread only, except the indexer's and the builder's own workers.
+/// </summary>
+internal sealed class HandbookSession : IRenderer, IDisposable
+{
+    public const string RendererName = "evenbetterhandbook-build";
+
+    /// <summary>How often changes are looked for (ms); the API's Changed event fires at most this often.</summary>
+    private const long ChangeIntervalMs = 250;
+
+    /// <summary>How often retired pages are disposed (ms).</summary>
+    private const long FlushIntervalMs = 1000;
+
+    private readonly HandbookRuntime runtime;
+    private readonly ICoreClientAPI capi;
+    private readonly ILogger logger;
+    private readonly ModSystemSurvivalHandbook system;
+    private bool rendererRegistered;
+    private bool disposed;
+    private long lastChangeCheckMs;
+    private long lastFlushMs;
+    private (int, int, int, HandbookSearchPhase, bool, HandbookBuildStatusKind) seen;
+
+    public HandbookSession(HandbookRuntime runtime, ICoreClientAPI capi, ILogger logger, HandbookConfig config, ModSystemSurvivalHandbook system,
+        Harmony harmony, HandbookOnceLog once)
+    {
+        this.runtime = runtime;
+        this.capi = capi;
+        this.logger = logger;
+        this.system = system;
+        Indexer = new HandbookIndexer();
+        Pages = new HandbookPages(capi, logger);
+        Builder = new HandbookBuilder(capi, logger, config, Indexer, Pages, system, harmony, once);
+    }
+
+    public HandbookIndexer Indexer { get; }
+
+    public HandbookPages Pages { get; }
+
+    public HandbookBuilder Builder { get; }
+
+    public ICoreClientAPI Api => capi;
+
+    public ILogger Logger => logger;
+
+    public HandbookRuntime Runtime => runtime;
+
+    /// <summary>EvenBetterHandbook's plain window, once opened the first time.</summary>
+    public PlainHandbookDialog? Dialog { get; private set; }
+
+    /// <summary>Increments (at most every 250 ms) whenever pages, the index or the status changed.</summary>
+    public long Revision { get; private set; }
+
+    public double RenderOrder => 0;
+
+    public int RenderRange => 0;
+
+    // ---------- build ----------
+
+    /// <summary>
+    /// The world's first build (vanilla's LevelFinalize work): the <c>handbookallstacks</c> cache (vanilla's
+    /// <c>SetupBehaviorAndGetItemStacks</c>, which also attaches the handbook behaviour to every collectible), the custom pages, then
+    /// the progressive build. Main thread. Throws what the vanilla helpers throw (the runtime then falls back to vanilla).
+    /// </summary>
+    public void Start()
+    {
+        // Like vanilla: the behaviours are attached every time, even when another mod created the cache entry already.
+        List<ItemStack> setup = VanillaHandbook.SetupBehaviorAndGetItemStacks(system);
+        ItemStack[] stacks = ObjectCacheUtil.GetOrCreate(capi, VanillaHandbook.AllStacksKey, setup.ToArray);
+        Builder.StartBuild(LoadCustomPages(), stacks ?? Array.Empty<ItemStack>());
+        capi.Event.RegisterRenderer(this, EnumRenderStage.Before, RendererName);
+        rendererRegistered = true;
+    }
+
+    /// <summary>A rebuild (<c>.debug reloadhandbook</c>, hotkey changes): custom pages again, then every other page. Main thread.</summary>
+    public void Rebuild()
+    {
+        if (disposed)
+        {
+            return;
+        }
+        ItemStack[] stacks = VanillaHandbook.AllStacks(capi)
+            ?? ObjectCacheUtil.GetOrCreate(capi, VanillaHandbook.AllStacksKey, () => VanillaHandbook.SetupBehaviorAndGetItemStacks(system).ToArray());
+        Builder.StartBuild(LoadCustomPages(), stacks ?? Array.Empty<ItemStack>());
+        Revision++;
+    }
+
+    /// <summary>
+    /// Vanilla <c>GuiDialogSurvivalHandbook.initCustomPages</c>: the <c>config/handbook</c> text pages ordered by asset location,
+    /// each initialised, then <c>OnInitCustomPages</c> raised so tutorials and other mods add their pages. Main thread.
+    /// </summary>
+    private List<GuiHandbookPage> LoadCustomPages()
+    {
+        var list = new List<GuiHandbookPage>();
+        try
+        {
+            List<GuiHandbookTextPage> textPages = (from pair in capi.Assets.GetMany<GuiHandbookTextPage>(capi.Logger, VanillaHandbook.TextPagesPath)
+                                                   orderby pair.Key.ToString()
+                                                   select pair.Value).ToList();
+            foreach (GuiHandbookTextPage page in textPages)
+            {
+                try
+                {
+                    page.Init(capi);
+                    list.Add(page);
+                }
+                catch (Exception ex)
+                {
+                    logger.Warning("[EvenBetterHandbook] the handbook text page {0} could not be initialised and is left out: {1}", page?.pageCode, ex.Message);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.Error("[EvenBetterHandbook] loading the handbook text pages failed: {0}", ex);
+        }
+        try
+        {
+            VanillaHandbook.TriggerOnInitCustomPages(system, list);
+        }
+        catch (Exception ex)
+        {
+            // Another mod's OnInitCustomPages handler threw (vanilla would have failed the whole handbook): keep what the list has.
+            logger.Error("[EvenBetterHandbook] a mod's handbook custom pages (OnInitCustomPages) failed; the pages added so far are kept: {0}", ex);
+        }
+        list.RemoveAll(p => p is null);
+        return list;
+    }
+
+    // ---------- data ----------
+
+    /// <summary>The category tabs (Tutorials, Everything, the custom page categories, Blocks and Items).</summary>
+    public IReadOnlyList<HandbookTab> Tabs => HandbookTabs.For(Pages.CustomCategories);
+
+    /// <summary>
+    /// Vanilla's search (or browse, for empty text) over the index, filtered by <paramref name="category"/> (null: everything), at
+    /// most <paramref name="max"/> pages (&lt;= 0: all) in rank order, with the total number of matches. Main thread.
+    /// </summary>
+    public (List<GuiHandbookPage> Pages, int Total) Search(string? text, string? category, int max)
+    {
+        var query = new HandbookQuery { Text = text ?? "", CategoryCode = category };
+        HandbookResults results = Indexer.Index.Search(query, max <= 0 ? int.MaxValue : max);
+        var list = new List<GuiHandbookPage>(results.Hits.Count);
+        foreach (HandbookHit hit in results.Hits)
+        {
+            if (Pages.Get(hit.Key) is { } page)
+            {
+                list.Add(page);
+            }
+        }
+        return (list, results.TotalHits);
+    }
+
+    /// <summary>The status line kind now.</summary>
+    public HandbookBuildStatusKind StatusKind => HandbookBuildStatus.Kind(Indexer.Status, Builder.Plan);
+
+    /// <summary>The localized status line now.</summary>
+    public string StatusLine
+    {
+        get
+        {
+            HandbookSearchStatus status = Indexer.Status;
+            return HandbookText.Status(HandbookBuildStatus.Kind(status, Builder.Plan), Builder.Plan, status);
+        }
+    }
+
+    /// <summary>The handbook stacks (vanilla's <c>handbookallstacks</c>), empty before they exist.</summary>
+    public ItemStack[] AllStacks => VanillaHandbook.AllStacks(capi) ?? Array.Empty<ItemStack>();
+
+    // ---------- window ----------
+
+    /// <summary>The plain window (created now if needed).</summary>
+    public PlainHandbookDialog EnsureDialog() => Dialog ??= new PlainHandbookDialog(capi, this);
+
+    // ---------- frame ----------
+
+    public void OnRenderFrame(float deltaTime, EnumRenderStage stage)
+    {
+        if (disposed)
+        {
+            return;
+        }
+        Builder.Step();
+        long now = capi.ElapsedMilliseconds;
+        if (now - lastChangeCheckMs >= ChangeIntervalMs)
+        {
+            lastChangeCheckMs = now;
+            CheckChanged();
+        }
+        if (Pages.RetiredCount > 0 && now - lastFlushMs >= FlushIntervalMs)
+        {
+            lastFlushMs = now;
+            FlushRetired();
+        }
+    }
+
+    private void CheckChanged()
+    {
+        try
+        {
+            HandbookSearchStatus status = Indexer.Status;
+            var current = (Builder.Revision, Pages.Revision, status.IndexedCount, status.Phase, status.PendingWork == 0,
+                HandbookBuildStatus.Kind(status, Builder.Plan));
+            if (current == seen)
+            {
+                return;
+            }
+            seen = current;
+            Revision++;
+            runtime.NotifyChanged();
+        }
+        catch (Exception ex)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] change check failed: {0}", ex.Message);
+        }
+    }
+
+    /// <summary>Disposes retired pages nothing shows: never while a skin presenter is open (it does not say what it shows).</summary>
+    private void FlushRetired()
+    {
+        try
+        {
+            if (runtime.PresenterIsOpen())
+            {
+                return;
+            }
+            if (Dialog is { } dialog && dialog.IsOpened())
+            {
+                Pages.FlushRetired(dialog.Shows);
+            }
+            else
+            {
+                Pages.FlushRetired(null);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] disposing retired pages failed: {0}", ex.Message);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (disposed)
+        {
+            return;
+        }
+        disposed = true;
+        try
+        {
+            if (rendererRegistered)
+            {
+                rendererRegistered = false;
+                capi.Event.UnregisterRenderer(this, EnumRenderStage.Before);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] session cleanup: {0}", ex.Message);
+        }
+        try
+        {
+            if (Dialog is { } dialog)
+            {
+                if (dialog.IsOpened())
+                {
+                    dialog.TryClose();
+                }
+                dialog.Dispose();
+                Dialog = null;
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] dialog cleanup: {0}", ex.Message);
+        }
+        Builder.Dispose();
+        Pages.Dispose();
+        // Non-blocking: the writer thread is stopped and the index disposed on a background task.
+        Indexer.Dispose();
+    }
+}

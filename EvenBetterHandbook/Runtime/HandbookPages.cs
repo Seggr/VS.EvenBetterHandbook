@@ -1,0 +1,378 @@
+using System;
+using System.Collections.Generic;
+using EvenBetterHandbook.Core;
+using EvenBetterHandbook.Vanilla;
+using Vintagestory.API.Client;
+using Vintagestory.API.Common;
+using Vintagestory.GameContent;
+
+namespace EvenBetterHandbook.Runtime;
+
+/// <summary>
+/// EvenBetterHandbook's page list (what vanilla's <c>GuiDialogHandbook.allHandbookPages</c> was) and page code lookup. Main thread.
+/// <list type="bullet">
+/// <item>Order like vanilla: the custom pages (text pages + <c>OnInitCustomPages</c>), then the async part: meal and pie recipe pages,
+/// then one item page per handbook stack (a <see cref="StackStubPage"/> until the real page arrives). After the foreign pass the async
+/// part is whatever the other mods' patches made of it (<see cref="ApplyForeign"/>).</item>
+/// <item>Lookup by page code: for a code several pages share, the one later in the list wins (vanilla's <c>pageNumberByPageCode</c>).</item>
+/// <item>Ownership: like vanilla's dialog, the list owns every page in it (vanilla disposed them all with the dialog). A page that
+/// leaves the list (a stub replaced by its real page, a rebuild, a page a foreign patch dropped) may still be drawn by an open list,
+/// so it is only queued and disposed once nothing shows it (<see cref="FlushRetired"/>); all page types rebuild their textures lazily,
+/// so a late draw is harmless. Pages still in the list are disposed when the session ends.</item>
+/// </list>
+/// </summary>
+internal sealed class HandbookPages : IDisposable
+{
+    private readonly ICoreClientAPI capi;
+    private readonly ILogger logger;
+    private readonly List<GuiHandbookPage> custom = new();
+    private readonly List<GuiHandbookPage> recipes = new();
+    private GuiHandbookPage?[] slots = Array.Empty<GuiHandbookPage?>();
+    private List<GuiHandbookPage>? foreignAsync;
+    private readonly Dictionary<string, (GuiHandbookPage Page, int Order)> byCode = new(StringComparer.Ordinal);
+    private readonly HashSet<GuiHandbookPage> owned = new(ReferenceEqualityComparer.Instance);
+    private readonly HandbookDeferredDisposals<GuiHandbookPage> retired = new();
+    private int disposeFailures;
+
+    public HandbookPages(ICoreClientAPI capi, ILogger logger)
+    {
+        this.capi = capi;
+        this.logger = logger;
+    }
+
+    public ICoreClientAPI Api => capi;
+
+    /// <summary>The category codes of the custom pages, in page order (tabs; "stack" is always added).</summary>
+    public IReadOnlyList<string?> CustomCategories { get; private set; } = Array.Empty<string?>();
+
+    /// <summary>Increments whenever pages are added, replaced or removed.</summary>
+    public int Revision { get; private set; }
+
+    /// <summary>Pages waiting for disposal.</summary>
+    public int RetiredCount => retired.Count;
+
+    /// <summary>Number of registered page codes.</summary>
+    public int Count => byCode.Count;
+
+    // ---------- build ----------
+
+    /// <summary>
+    /// A new build: the list becomes <paramref name="customPages"/> plus an empty slot per stack of <paramref name="stackCount"/>.
+    /// Every page of the previous build that is not among the new custom pages is retired.
+    /// </summary>
+    public void BeginBuild(IReadOnlyList<GuiHandbookPage> customPages, int stackCount)
+    {
+        var keep = new HashSet<GuiHandbookPage>(ReferenceEqualityComparer.Instance);
+        foreach (GuiHandbookPage page in customPages)
+        {
+            if (page is not null)
+            {
+                keep.Add(page);
+            }
+        }
+        foreach (GuiHandbookPage page in new List<GuiHandbookPage>(owned))
+        {
+            if (!keep.Contains(page))
+            {
+                Retire(page);
+            }
+        }
+        custom.Clear();
+        recipes.Clear();
+        foreignAsync = null;
+        slots = new GuiHandbookPage?[Math.Max(0, stackCount)];
+        byCode.Clear();
+        var categories = new List<string?>(customPages.Count);
+        for (int i = 0; i < customPages.Count; i++)
+        {
+            GuiHandbookPage page = customPages[i];
+            if (page is null)
+            {
+                continue;
+            }
+            custom.Add(page);
+            Own(page);
+            categories.Add(Safe(() => page.CategoryCode));
+            Register(page, HandbookOrder.Custom(custom.Count - 1));
+        }
+        CustomCategories = categories;
+        Revision++;
+    }
+
+    /// <summary>The custom pages of the current build, in order.</summary>
+    public IReadOnlyList<GuiHandbookPage> CustomPages => custom;
+
+    /// <summary>Registers the stub of stack <paramref name="index"/> (titles pass); a real page already in the slot stays.</summary>
+    public GuiHandbookPage? AddStub(int index, ItemStack stack)
+    {
+        if ((uint)index >= (uint)slots.Length)
+        {
+            return null;
+        }
+        if (slots[index] is { } existing)
+        {
+            return existing;
+        }
+        var stub = new StackStubPage(this, index, stack, VanillaHandbook.PageCodeForStack(stack), logger);
+        slots[index] = stub;
+        Own(stub);
+        Register(stub, HandbookOrder.Stack(index));
+        Revision++;
+        return stub;
+    }
+
+    /// <summary>Adds a recipe page (meal / pie) at the end of the recipe pages. Returns its order.</summary>
+    public int AddRecipe(GuiHandbookPage page)
+    {
+        recipes.Add(page);
+        Own(page);
+        int order = HandbookOrder.Recipe(recipes.Count - 1);
+        Register(page, order);
+        Revision++;
+        return order;
+    }
+
+    /// <summary>
+    /// The worker built the real page of stack <paramref name="index"/>. Returns the page that is in the slot now: normally
+    /// <paramref name="page"/> (the stub is retired); when the slot already holds a real page (built on demand when someone opened it),
+    /// that one stays and <paramref name="page"/> (never shown) is disposed.
+    /// </summary>
+    public GuiHandbookPage SetItemPage(int index, GuiHandbookPage page)
+    {
+        if ((uint)index >= (uint)slots.Length)
+        {
+            SafeDispose(page);
+            throw new ArgumentOutOfRangeException(nameof(index));
+        }
+        GuiHandbookPage? current = slots[index];
+        if (current is not null && current is not StackStubPage)
+        {
+            SafeDispose(page);
+            return current;
+        }
+        Replace(current, page, index);
+        return page;
+    }
+
+    /// <summary>
+    /// The page for <paramref name="code"/> ready to compose: a stub is replaced by its real item page, built now (main thread; vanilla's
+    /// item page constructor). Null when the code is unknown. Throws what the page constructor throws.
+    /// </summary>
+    public GuiHandbookPage? Materialize(string code)
+    {
+        if (string.IsNullOrEmpty(code) || !byCode.TryGetValue(code, out var entry))
+        {
+            return null;
+        }
+        if (entry.Page is not StackStubPage stub)
+        {
+            return entry.Page;
+        }
+        var real = new GuiHandbookItemStackPage(capi, stub.Stack) { Visible = true };
+        Replace(stub, real, stub.Index);
+        return real;
+    }
+
+    private void Replace(GuiHandbookPage? old, GuiHandbookPage page, int index)
+    {
+        slots[index] = page;
+        if (foreignAsync is not null && old is not null)
+        {
+            int at = foreignAsync.IndexOf(old);
+            if (at >= 0)
+            {
+                foreignAsync[at] = page;
+            }
+        }
+        Own(page);
+        int order = old is not null && byCode.TryGetValue(old.PageCode, out var reg) && ReferenceEquals(reg.Page, old)
+            ? reg.Order
+            : HandbookOrder.Stack(index);
+        if (old is not null)
+        {
+            Retire(old);
+        }
+        Register(page, order, force: true);
+        Revision++;
+    }
+
+    /// <summary>The async part of the list (what vanilla's <c>onCreatePagesAsync</c> returned): recipe pages, then the item pages.</summary>
+    public List<GuiHandbookPage> AsyncPages()
+    {
+        if (foreignAsync is not null)
+        {
+            return new List<GuiHandbookPage>(foreignAsync);
+        }
+        var list = new List<GuiHandbookPage>(recipes.Count + slots.Length);
+        list.AddRange(recipes);
+        foreach (GuiHandbookPage? page in slots)
+        {
+            if (page is not null)
+            {
+                list.Add(page);
+            }
+        }
+        return list;
+    }
+
+    /// <summary>The whole list in vanilla's order: custom pages, then <see cref="AsyncPages"/>.</summary>
+    public List<GuiHandbookPage> AllPages()
+    {
+        List<GuiHandbookPage> async = AsyncPages();
+        var list = new List<GuiHandbookPage>(custom.Count + async.Count);
+        list.AddRange(custom);
+        list.AddRange(async);
+        return list;
+    }
+
+    /// <summary>
+    /// The foreign pass turned the async part into <paramref name="result"/>: it becomes the async part (a stub in it whose real page
+    /// was built meanwhile is swapped for that page), dropped pages are retired, new pages are owned, and the code lookup is rebuilt in
+    /// the new order (list position = order).
+    /// </summary>
+    public void ApplyForeign(IReadOnlyList<GuiHandbookPage?> result, IReadOnlyList<GuiHandbookPage> removed)
+    {
+        var list = new List<GuiHandbookPage>(result.Count);
+        foreach (GuiHandbookPage? page in result)
+        {
+            if (page is null)
+            {
+                continue;
+            }
+            // A stub replaced by its real page while the pass ran (opened on demand, or the worker's page): use the real page.
+            if (page is StackStubPage stub && !owned.Contains(stub) && (uint)stub.Index < (uint)slots.Length
+                && slots[stub.Index] is { } now && now is not StackStubPage)
+            {
+                list.Add(now);
+                continue;
+            }
+            list.Add(page);
+        }
+        foreignAsync = list;
+        foreach (GuiHandbookPage page in list)
+        {
+            Own(page);
+        }
+        var kept = new HashSet<GuiHandbookPage>(list, ReferenceEqualityComparer.Instance);
+        foreach (GuiHandbookPage page in removed)
+        {
+            if (page is not null && !kept.Contains(page))
+            {
+                Retire(page);
+            }
+        }
+        RebuildLookup();
+        Revision++;
+    }
+
+    private void RebuildLookup()
+    {
+        byCode.Clear();
+        List<GuiHandbookPage> all = AllPages();
+        for (int i = 0; i < all.Count; i++)
+        {
+            Register(all[i], i);
+        }
+    }
+
+    // ---------- lookup ----------
+
+    /// <summary>Whether a page is registered for <paramref name="code"/>.</summary>
+    public bool Knows(string code) => !string.IsNullOrEmpty(code) && byCode.ContainsKey(code);
+
+    /// <summary>The registered page for <paramref name="code"/> (possibly a stub), or null.</summary>
+    public GuiHandbookPage? Get(string code)
+        => !string.IsNullOrEmpty(code) && byCode.TryGetValue(code, out var entry) ? entry.Page : null;
+
+    // ---------- ownership ----------
+
+    private void Own(GuiHandbookPage page)
+    {
+        if (owned.Add(page))
+        {
+            retired.Revive(page);
+        }
+    }
+
+    private void Retire(GuiHandbookPage page)
+    {
+        if (owned.Remove(page))
+        {
+            retired.Retire(page);
+        }
+    }
+
+    private void Register(GuiHandbookPage page, int order, bool force = false)
+    {
+        string? code = Safe(() => page.PageCode);
+        if (string.IsNullOrEmpty(code))
+        {
+            return;
+        }
+        if (force || !byCode.TryGetValue(code, out var existing) || order >= existing.Order)
+        {
+            byCode[code] = (page, order);
+        }
+    }
+
+    /// <summary>
+    /// Disposes the retired pages <paramref name="inUse"/> does not report (null: all of them). Call when nothing or only EvenBetterHandbook's
+    /// own window (which says what it shows) displays pages.
+    /// </summary>
+    public void FlushRetired(System.Func<GuiHandbookPage, bool>? inUse)
+    {
+        if (retired.Count == 0)
+        {
+            return;
+        }
+        foreach (GuiHandbookPage page in retired.TakeUnused(inUse))
+        {
+            SafeDispose(page);
+        }
+    }
+
+    private void SafeDispose(GuiHandbookPage page)
+    {
+        try
+        {
+            page.Dispose();
+        }
+        catch (Exception ex)
+        {
+            if (disposeFailures++ == 0)
+            {
+                logger.Warning("[EvenBetterHandbook] disposing a handbook page ({0}) failed: {1}", page.GetType().FullName, ex.Message);
+            }
+        }
+    }
+
+    private static string? Safe(System.Func<string?> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (GuiHandbookPage page in owned)
+        {
+            SafeDispose(page);
+        }
+        owned.Clear();
+        foreach (GuiHandbookPage page in retired.TakeAll())
+        {
+            SafeDispose(page);
+        }
+        custom.Clear();
+        recipes.Clear();
+        slots = Array.Empty<GuiHandbookPage?>();
+        foreignAsync = null;
+        byCode.Clear();
+    }
+}

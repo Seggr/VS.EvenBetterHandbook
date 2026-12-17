@@ -1,3 +1,16 @@
 {
-  "modname": "EvenBetterHandbook"
+  "modname": "EvenBetterHandbook",
+  "status-loading": "Loading…",
+  "status-indexing-names": "Indexing names… {0}",
+  "status-indexing-recipes": "Indexing recipes… {0} / {1}",
+  "status-indexing-pages": "Indexing pages… {0} / {1}",
+  "status-finishing": "Finishing the index…",
+  "status-mod-pages": "Adding mod pages…",
+  "status-ready": "Full text ready",
+  "status-incomplete": "Some pages are missing (see client-main.log)",
+  "status-failed": "Search index failed",
+  "result-count": "{0} pages",
+  "unavailable": "EvenBetterHandbook: the handbook is not available right now (see client-main.log).",
+  "command-reload-desc": "Reload handbook pages",
+  "command-reload-done": "Lang file and handbook entries now reloaded"
 }

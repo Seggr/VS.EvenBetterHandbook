@@ -1,0 +1,81 @@
+using System;
+
+namespace EvenBetterHandbook.Core;
+
+/// <summary>
+/// The mod's config file <c>ModConfig/evenbetterhandbook.json</c> (read by the game's <c>LoadModConfig</c>; public settable properties
+/// with defaults). Pure: no game or JSON library reference; <see cref="Normalized"/> clamps whatever the file holds.
+/// </summary>
+public sealed class HandbookConfig
+{
+    /// <summary>The file name under <c>ModConfig/</c>.</summary>
+    public const string FileName = "evenbetterhandbook.json";
+
+    /// <summary>Default <see cref="FrameBudgetMs"/>.</summary>
+    public const double DefaultFrameBudgetMs = 3.0;
+
+    /// <summary>Smallest accepted <see cref="FrameBudgetMs"/>.</summary>
+    public const double MinFrameBudgetMs = 0.5;
+
+    /// <summary>Largest accepted <see cref="FrameBudgetMs"/>.</summary>
+    public const double MaxFrameBudgetMs = 50.0;
+
+    /// <summary>Default <see cref="IndexBatchSize"/>.</summary>
+    public const int DefaultIndexBatchSize = 500;
+
+    /// <summary>Smallest accepted <see cref="IndexBatchSize"/>.</summary>
+    public const int MinIndexBatchSize = 25;
+
+    /// <summary>Largest accepted <see cref="IndexBatchSize"/>.</summary>
+    public const int MaxIndexBatchSize = 5000;
+
+    /// <summary>
+    /// Master switch (default true). False: EvenBetterHandbook does nothing at all and the vanilla handbook stays exactly as it is
+    /// (no suppression, no hotkey or link changes).
+    /// </summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// Other mods' patches on vanilla's page list builder (<c>ModSystemSurvivalHandbook.onCreatePagesAsync</c>, e.g. mods that add
+    /// recipe pages or group item pages): when true (default) the builder is called once after EvenBetterHandbook built its pages, with
+    /// EvenBetterHandbook's list as the result, so those mods' postfixes can change it. False: their changes are left out (logged).
+    /// </summary>
+    public bool RunForeignPagePatches { get; set; } = true;
+
+    /// <summary>Main-thread time per frame spent building and indexing pages, in milliseconds (default 3).</summary>
+    public double FrameBudgetMs { get; set; } = DefaultFrameBudgetMs;
+
+    /// <summary>Pages per batch handed to the background indexer (default 500).</summary>
+    public int IndexBatchSize { get; set; } = DefaultIndexBatchSize;
+
+    /// <summary>Register <c>.debug reloadhandbook</c> (rebuilds every page, like vanilla's command). Default true.</summary>
+    public bool RegisterReloadCommand { get; set; } = true;
+
+    /// <summary>
+    /// A copy with every value in range: a non-finite or out-of-range <see cref="FrameBudgetMs"/> / <see cref="IndexBatchSize"/>
+    /// becomes the default (non-finite) or the nearest bound (out of range). Never throws; null gives the defaults.
+    /// </summary>
+    public static HandbookConfig Normalized(HandbookConfig? config)
+    {
+        var result = new HandbookConfig();
+        if (config is null)
+        {
+            return result;
+        }
+        result.Enabled = config.Enabled;
+        result.RunForeignPagePatches = config.RunForeignPagePatches;
+        result.RegisterReloadCommand = config.RegisterReloadCommand;
+        double budget = config.FrameBudgetMs;
+        result.FrameBudgetMs = double.IsFinite(budget) ? Math.Clamp(budget, MinFrameBudgetMs, MaxFrameBudgetMs) : DefaultFrameBudgetMs;
+        result.IndexBatchSize = Math.Clamp(config.IndexBatchSize, MinIndexBatchSize, MaxIndexBatchSize);
+        return result;
+    }
+
+    /// <summary>Whether <paramref name="config"/> differs from its <see cref="Normalized"/> copy (the file should be rewritten).</summary>
+    public static bool NeedsNormalizing(HandbookConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        HandbookConfig n = Normalized(config);
+        return !n.FrameBudgetMs.Equals(config.FrameBudgetMs) || n.IndexBatchSize != config.IndexBatchSize;
+    }
+}

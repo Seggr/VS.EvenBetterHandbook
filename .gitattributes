@@ -1,0 +1,45 @@
+# Line-ending policy: Windows-first project (Visual Studio + PowerShell).
+# Index/repository stores LF; working tree gets CRLF on checkout regardless of core.autocrlf.
+* text=auto eol=crlf
+
+# Source / config / docs: always text, CRLF in the working tree
+*.cs       text eol=crlf diff=csharp
+*.csproj   text eol=crlf
+*.sln      text eol=crlf
+*.props    text eol=crlf
+*.targets  text eol=crlf
+*.ps1      text eol=crlf
+*.json     text eol=crlf
+*.md       text eol=crlf diff=markdown
+*.js       text eol=crlf
+*.css      text eol=crlf diff=css
+*.html     text eol=crlf diff=html
+*.vsh      text eol=crlf
+*.fsh      text eol=crlf
+*.txt      text eol=crlf
+.gitignore text eol=crlf
+.gitattributes text eol=crlf
+
+# playground/theme.default.json must match UixThemeJson.Serialize output (CRLF, no trailing
+# newline). Covered by *.json above: checkout reproduces those bytes exactly. Do not add
+# normalisation that would append a final newline.
+
+# Shell scripts must stay LF
+*.sh       text eol=lf
+
+# GitHub Actions workflows/actions: LF (they run on Linux runners)
+*.yml      text eol=lf
+*.yaml     text eol=lf
+
+# Binary
+*.ttf  binary
+*.otf  binary
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.zip  binary
+*.dll  binary
+*.exe  binary
+*.pdb  binary

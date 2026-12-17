@@ -1,0 +1,22 @@
+<Project>
+
+  <!-- Shared settings for every project in the EvenBetterHandbook solution. -->
+  <PropertyGroup>
+    <!-- Game 1.22.x assemblies are built against .NET 10, so all projects target net10.0. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <!-- Game install folder. Override with the VINTAGE_STORY environment variable or /p:VINTAGE_STORY=... -->
+    <VINTAGE_STORY Condition="'$(VINTAGE_STORY)' == ''">A:\Vintagestory-1.22.7</VINTAGE_STORY>
+  </PropertyGroup>
+
+  <!-- Release builds map the repository root to /_/ so shipped binaries carry no local paths (this covers the
+       EvenBetterHandbook.Search sources compiled into EvenBetterHandbook.dll too). -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PathMap>$([System.IO.Path]::GetDirectoryName('$(MSBuildThisFileDirectory)'))=/_/</PathMap>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+</Project>

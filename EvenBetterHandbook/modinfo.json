@@ -1,0 +1,13 @@
+{
+  "type": "code",
+  "modid": "evenbetterhandbook",
+  "name": "EvenBetterHandbook",
+  "version": "0.1.0",
+  "description": "A faster, smarter handbook for Vintage Story: Lucene-backed search with typo tolerance, filters and browse history.",
+  "authors": [ "EvenBetterHandbook contributors" ],
+  "side": "Client",
+  "requiredOnServer": false,
+  "dependencies": {
+    "game": "1.22.0"
+  }
+}

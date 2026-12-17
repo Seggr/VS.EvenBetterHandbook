@@ -1,0 +1,16 @@
+<Project>
+
+  <!--
+    The Lucene.NET packages of the handbook search (EvenBetterHandbook.Search). Imported by EvenBetterHandbook.Search.csproj AND EvenBetterHandbook.csproj
+    (which compiles the EvenBetterHandbook.Search sources into EvenBetterHandbook.dll and embeds the packages' runtime dlls as resources,
+    see EvenBetterHandbookEmbedDependencies there), so both always build against the same versions.
+    Analysis.Common brings the n-gram/folding filters; no QueryParser/Queries/Sandbox. J2N is pinned explicitly;
+    Microsoft.Extensions.Configuration.Abstractions / Primitives come in transitively.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Lucene.Net" Version="4.8.0-beta00018" />
+    <PackageReference Include="Lucene.Net.Analysis.Common" Version="4.8.0-beta00018" />
+    <PackageReference Include="J2N" Version="2.1.0" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    EvenBetterHandbook.Search: the Lucene.NET backed handbook search (pure: no Vintage Story, no Harmony references).
+    Its sources are compiled into EvenBetterHandbook.dll (the mod ships as one dll) and the Lucene.NET dlls are embedded there as
+    resources (EvenBetterHandbook.Deps.<file>.dll); this project still builds on its own so the unit tests load Lucene normally.
+  -->
+  <PropertyGroup>
+    <AssemblyName>EvenBetterHandbook.Search</AssemblyName>
+    <RootNamespace>EvenBetterHandbook.Search</RootNamespace>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <Import Project="EvenBetterHandbook.Search.Packages.props" />
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EvenBetterHandbook.Tests" />
+  </ItemGroup>
+
+</Project>

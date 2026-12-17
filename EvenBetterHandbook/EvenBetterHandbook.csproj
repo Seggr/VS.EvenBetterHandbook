@@ -1,0 +1,141 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- EvenBetterHandbook: the client-side Vintage Story mod; EvenBetterHandbook.Search is compiled into it (one dll). -->
+  <PropertyGroup>
+    <AssemblyName>EvenBetterHandbook</AssemblyName>
+    <RootNamespace>EvenBetterHandbook</RootNamespace>
+    <!-- Keep in step with modinfo.json "version" (skin mods finding the public API by reflection see it as the assembly version). -->
+    <Version>0.1.0</Version>
+    <OutputPath>bin/$(Configuration)/Mods/evenbetterhandbook</OutputPath>
+    <!-- A mod folder/zip does not need a deps.json. -->
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="VintagestoryAPI">
+      <HintPath>$(VINTAGE_STORY)/VintagestoryAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VintagestoryLib">
+      <HintPath>$(VINTAGE_STORY)/VintagestoryLib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VSEssentials">
+      <HintPath>$(VINTAGE_STORY)/Mods/VSEssentials.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- The vanilla handbook dialog (GuiDialogHandbook and its pages) lives in VSSurvivalMod. -->
+    <Reference Include="VSSurvivalMod">
+      <HintPath>$(VINTAGE_STORY)/Mods/VSSurvivalMod.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- Harmony patches of the vanilla handbook live only in this project, under the Harmony id "evenbetterhandbook". -->
+    <Reference Include="0Harmony">
+      <HintPath>$(VINTAGE_STORY)/Lib/0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="cairo-sharp">
+      <HintPath>$(VINTAGE_STORY)/Lib/cairo-sharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!--
+    Handbook search (EvenBetterHandbook.Search, Lucene.NET), still one dll: its sources are compiled in, and the Lucene.NET packages'
+    runtime dlls are EMBEDDED as resources "EvenBetterHandbook.Deps.<file>.dll" (target below) and loaded at run time by
+    EmbeddedAssemblies (installed by Deps/EmbeddedDependencies.cs). VS refuses dlls in mod subfolders other than native/, and
+    root-level Lucene dlls would clash with other mods' copies, so they cannot ship as files. As a library this project does not copy
+    package dlls to its output (CopyLocalLockFileAssemblies is false), and the zip is an allowlist anyway. build.ps1 verifies the
+    five resources (Lucene.Net, Lucene.Net.Analysis.Common, J2N, Microsoft.Extensions.Configuration.Abstractions,
+    Microsoft.Extensions.Primitives).
+  -->
+  <Import Project="../EvenBetterHandbook.Search/EvenBetterHandbook.Search.Packages.props" />
+  <ItemGroup>
+    <Compile Include="../EvenBetterHandbook.Search/**/*.cs" Exclude="../EvenBetterHandbook.Search/obj/**;../EvenBetterHandbook.Search/bin/**" LinkBase="EvenBetterHandbook.Search" />
+  </ItemGroup>
+  <!-- Before AssignTargetPaths, so the resources go through the normal naming / culture split like any EmbeddedResource. -->
+  <Target Name="EvenBetterHandbookEmbedDependencies" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <_EbhEmbeddedDependency Include="@(RuntimeCopyLocalItems)" Condition="'%(RuntimeCopyLocalItems.AssetType)' == 'runtime' and '%(RuntimeCopyLocalItems.Extension)' == '.dll'" />
+      <EmbeddedResource Include="@(_EbhEmbeddedDependency)" LogicalName="EvenBetterHandbook.Deps.%(_EbhEmbeddedDependency.Filename)%(_EbhEmbeddedDependency.Extension)" WithCulture="false" Type="Non-Resx" Link="Deps/%(_EbhEmbeddedDependency.Filename)%(_EbhEmbeddedDependency.Extension)" />
+    </ItemGroup>
+    <Error Condition="'@(_EbhEmbeddedDependency)' == ''" Text="EvenBetterHandbookEmbedDependencies: no package runtime dlls found to embed (restore problem?)." />
+    <Message Importance="normal" Text="EvenBetterHandbook embeds: @(_EbhEmbeddedDependency->'%(NuGetPackageId) %(NuGetPackageVersion) %(Filename)%(Extension)', ', ')" />
+  </Target>
+
+  <ItemGroup>
+    <Content Include="assets/**">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="modinfo.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <!-- Shipped in the zip root next to modinfo.json (build.ps1 allowlist). -->
+    <Content Include="../THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="../LICENSE" Link="LICENSE">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!-- This is the Vintage Story 1.22 build. Compiling it against another game version (e.g. a 1.23 install
+       VINTAGE_STORY happens to point at) would produce a mod that compiles but patches the wrong engine, so refuse
+       anything but 1.22.x. VintagestoryLib's FILE version is used: VintagestoryAPI's file version lags the game's. -->
+  <UsingTask TaskName="EvenBetterHandbookGetFileVersion" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <File ParameterType="System.String" Required="true" />
+      <Version ParameterType="System.String" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs">Version = System.Diagnostics.FileVersionInfo.GetVersionInfo(File).FileVersion ?? "";</Code>
+    </Task>
+  </UsingTask>
+  <Target Name="CheckGameVersion" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(VINTAGE_STORY)/VintagestoryLib.dll')" Text="No VintagestoryLib.dll under VINTAGE_STORY='$(VINTAGE_STORY)'. Point VINTAGE_STORY at a Vintage Story 1.22 install." />
+    <EvenBetterHandbookGetFileVersion File="$(VINTAGE_STORY)/VintagestoryLib.dll">
+      <Output TaskParameter="Version" PropertyName="_VintagestoryLibVersion" />
+    </EvenBetterHandbookGetFileVersion>
+    <Error Condition="!$(_VintagestoryLibVersion.StartsWith('1.22.'))" Text="VINTAGE_STORY='$(VINTAGE_STORY)' is Vintage Story $(_VintagestoryLibVersion); this branch only builds against 1.22.x. Point VINTAGE_STORY at a 1.22 install." />
+  </Target>
+
+  <!--
+    Build stamp: [assembly: AssemblyMetadata("EvenBetterHandbook.BuildStamp", "<branch>@<shorthash>[-dirty]")], logged at mod startup
+    and printed by deploy.ps1, so a client-main.log tells which checkout/commit was loaded: builds from a worktree and from main share
+    the zip name evenbetterhandbook_<version>.zip. -dirty = uncommitted or untracked (non-ignored) files at build time. Detached HEAD
+    (CI) falls back to GITHUB_HEAD_REF / GITHUB_REF_NAME, then "detached". No git or no repository: "unknown", never a build failure.
+    /p:EvenBetterHandbookBuildStamp=... overrides it. Runs before GetAssemblyAttributes, so an incremental build picks up a new commit.
+  -->
+  <Target Name="EvenBetterHandbookBuildStamp" BeforeTargets="GetAssemblyAttributes">
+    <Exec Condition="'$(EvenBetterHandbookBuildStamp)' == ''" Command="git -C &quot;$(MSBuildProjectDirectory)&quot; rev-parse --short HEAD" ConsoleToMSBuild="true" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" EchoOff="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_EbhGitHash" />
+      <Output TaskParameter="ExitCode" PropertyName="_EbhGitHashExit" />
+    </Exec>
+    <Exec Condition="'$(EvenBetterHandbookBuildStamp)' == '' and '$(_EbhGitHashExit)' == '0'" Command="git -C &quot;$(MSBuildProjectDirectory)&quot; branch --show-current" ConsoleToMSBuild="true" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" EchoOff="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_EbhGitBranch" />
+      <Output TaskParameter="ExitCode" PropertyName="_EbhGitBranchExit" />
+    </Exec>
+    <Exec Condition="'$(EvenBetterHandbookBuildStamp)' == '' and '$(_EbhGitHashExit)' == '0'" Command="git -C &quot;$(MSBuildProjectDirectory)&quot; status --porcelain" ConsoleToMSBuild="true" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" EchoOff="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" ItemName="_EbhGitStatusLines" />
+      <Output TaskParameter="ExitCode" PropertyName="_EbhGitStatusExit" />
+    </Exec>
+    <PropertyGroup Condition="'$(EvenBetterHandbookBuildStamp)' == ''">
+      <_EbhGitHash Condition="'$(_EbhGitHashExit)' != '0'"></_EbhGitHash>
+      <_EbhGitBranch Condition="'$(_EbhGitBranchExit)' != '0'"></_EbhGitBranch>
+      <_EbhGitBranch Condition="'$(_EbhGitBranch)' == '' and '$(GITHUB_HEAD_REF)' != ''">$(GITHUB_HEAD_REF)</_EbhGitBranch>
+      <_EbhGitBranch Condition="'$(_EbhGitBranch)' == '' and '$(GITHUB_REF_NAME)' != ''">$(GITHUB_REF_NAME)</_EbhGitBranch>
+      <_EbhGitBranch Condition="'$(_EbhGitBranch)' == ''">detached</_EbhGitBranch>
+      <_EbhGitDirty Condition="'$(_EbhGitStatusExit)' == '0' and '@(_EbhGitStatusLines->Count())' != '0'">-dirty</_EbhGitDirty>
+      <EvenBetterHandbookBuildStamp Condition="'$(_EbhGitHash)' != ''">$(_EbhGitBranch)@$(_EbhGitHash)$(_EbhGitDirty)</EvenBetterHandbookBuildStamp>
+      <EvenBetterHandbookBuildStamp Condition="'$(EvenBetterHandbookBuildStamp)' == ''">unknown</EvenBetterHandbookBuildStamp>
+    </PropertyGroup>
+    <ItemGroup>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>EvenBetterHandbook.BuildStamp</_Parameter1>
+        <_Parameter2>$(EvenBetterHandbookBuildStamp)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+    <Message Importance="low" Text="EvenBetterHandbook build stamp: $(EvenBetterHandbookBuildStamp)" />
+  </Target>
+
+</Project>

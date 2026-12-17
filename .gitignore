@@ -1,0 +1,49 @@
+# .NET build output
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+*.pdb.tmp
+
+# Mod release zips (produced by build.ps1)
+Releases/
+
+# IDEs
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.userprefs
+*.DotSettings.user
+
+# Test output
+TestResults/
+*.trx
+
+# OS noise
+Thumbs.db
+.DS_Store
+
+# Local helper scripts (not part of the public tree)
+build.ps1
+deploy.ps1
+test.ps1
+
+# AI-assistant and editor-assistant artefacts
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+**/CLAUDE.md
+AGENTS.md
+.cursor/
+.cursorrules
+.aider*
+.copilot/
+
+# Merge leftovers and editor backups
+*.orig
+*.bak
+
+# Local reference material: decompiled game code is proprietary and never committed
+right.cs

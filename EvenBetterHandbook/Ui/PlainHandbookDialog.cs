@@ -9,6 +9,7 @@ using HarmonyLib;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
 using Vintagestory.API.Config;
+using Vintagestory.API.Datastructures;
 using Vintagestory.GameContent;
 using HandbookTab = EvenBetterHandbook.Search.HandbookTab;
 using VanillaTab = Vintagestory.GameContent.HandbookTab;
@@ -262,8 +263,50 @@ internal sealed class PlainHandbookDialog : GuiDialog
         }
     }
 
-    /// <summary>Both pages' geometry: the default sizes with the nav column fitted to <paramref name="guiTabs"/>.</summary>
-    private HandbookGeometry Geometry(GuiTab[] guiTabs) => HandbookLayout.Compute(navWidth: NavColumnWidth(guiTabs));
+    /// <summary>
+    /// Both pages' geometry: the default sizes with the nav column fitted to <paramref name="guiTabs"/> and the title bar status line kept
+    /// clear of what a skin mod draws at the bar's right end (<see cref="TitleBarReserve"/>; asked at every compose, so a language or
+    /// theme change is picked up by the next one).
+    /// </summary>
+    private HandbookGeometry Geometry(GuiTab[] guiTabs)
+    {
+        float nav = NavColumnWidth(guiTabs);
+        HandbookGeometry g = HandbookLayout.Compute(navWidth: nav);
+        float reserve = TitleBarReserve(g.Width, g.TitleStatus.Height);
+        return reserve > HandbookLayout.TitleBarIconsWidth ? HandbookLayout.Compute(navWidth: nav, titleBarReserve: reserve) : g;
+    }
+
+    /// <summary>BetterUIX's event bus query for its title bar reserve (no reference: the strings are BetterUIX's public contract).</summary>
+    private const string BetterUixTitleBarReserveEvent = "betteruix:title-bar-reserve";
+
+    /// <summary>
+    /// How much of this window's (vanilla) title bar BetterUIX occupies at the right end (unscaled; BetterUIX replaces vanilla's menu icon
+    /// with a wider inline "Movable" label and switch): BetterUIX's <c>betteruix:title-bar-reserve</c> reply for a bar
+    /// <paramref name="barWidth"/> x <paramref name="barHeight"/>. 0 without BetterUIX, without a reply, with its switch off or on any
+    /// failure (the layout then keeps vanilla's icons free, <see cref="HandbookLayout.TitleBarIconsWidth"/>). Not a workaround: a plain
+    /// cross-mod contract, nobody is wrong.
+    /// </summary>
+    private float TitleBarReserve(float barWidth, float barHeight)
+    {
+        try
+        {
+            var tree = new TreeAttribute();
+            tree.SetFloat("width", barWidth);
+            tree.SetFloat("height", barHeight);
+            capi.Event.PushEvent(BetterUixTitleBarReserveEvent, tree);
+            if (!tree.GetBool("handled") || !tree.HasAttribute("reserve"))
+            {
+                return 0f;
+            }
+            float reserve = (float)tree.GetDecimal("reserve");
+            return float.IsFinite(reserve) && reserve > 0f ? reserve : 0f;
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the title bar reserve", ex);
+            return 0f;
+        }
+    }
 
     /// <summary>Background, title bar, category tabs and the Pause switch; leaves the composer inside the background's child elements.</summary>
     private GuiComposer BeginFrame(string key, HandbookGeometry g, GuiTab[] guiTabs, bool onDetail)

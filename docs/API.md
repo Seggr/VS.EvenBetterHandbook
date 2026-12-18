@@ -697,6 +697,23 @@ API. EvenBetterHandbook replaces the handbook *window* and *search*, not the pag
 - **Prefixes and transpilers on `ModSystemSurvivalHandbook.onCreatePagesAsync`** do not work. Postfixes and finalizers do: see
   [Other mods' patches on vanilla's page list builder](#other-mods-patches-on-vanillas-page-list-builder).
 
+## Title bar reserve (BetterUIX)
+
+Not part of this contract (EvenBetterHandbook is the caller here), listed so skin authors know it exists. EvenBetterHandbook's own
+window (used when no presenter is registered) shows the index build status right-aligned in its vanilla title bar. A skin mod that
+draws more than vanilla's menu and close icons at the right end of every vanilla title bar (BetterUIX: an inline "Movable" label and
+switch) tells it how much to keep free through the event bus, no reference in either direction:
+
+- At every compose of the overview or a detail page the window pushes `betteruix:title-bar-reserve` with a `TreeAttribute` holding
+  `width` and `height` (its title bar, unscaled GUI units).
+- When the reply has `handled` = true and a positive `reserve` (unscaled: from the bar's right edge to the left edge of what the mod
+  draws, close icon included), the status line ends `max(52, reserve)` + 16 (two gutters) before the bar's right edge; otherwise 52 +
+  16, vanilla's icons (`HandbookLayout.TitleBarIconsWidth`).
+- The status line still starts 16 after the dialog title (measured unshortened, so a title the skin ellipsizes never runs into it)
+  and is ellipsized to the room left; with no room it is not shown.
+
+Another skin mod can answer the same event the same way. BetterUIX documents its side in its modder API (`docs/MODDER-API.md`).
+
 ## Index cache
 
 EvenBetterHandbook keeps an index cache in its data folder (`Cache/evenbetterhandbook`; `UseIndexCache` in

@@ -35,7 +35,7 @@ public readonly record struct HandbookRect(float X, float Y, float Width, float 
 /// <param name="Search">Overview: the search box (the text input with the search options button inside), from the main area's left
 /// edge to <see cref="HandbookLayout.CategoryGap"/> before the item category dropdown.</param>
 /// <param name="TitleStatus">Both pages: the index status line in the title bar (single line, right-aligned, ellipsized), from the main
-/// area's left edge to <see cref="HandbookLayout.TitleStatusGap"/> before the title bar's menu and close icons; the full title bar
+/// area's left edge to <see cref="HandbookLayout.TitleStatusGap"/> before the title bar's icons (<see cref="HandbookLayout.TitleBarRightReserve"/>: vanilla's menu and close icons, or what a skin mod draws there); the full title bar
 /// height (centre the text in it). Narrow it with <see cref="HandbookLayout.TitleStatusAfter"/> when the dialog title is wider.</param>
 /// <param name="ResultCount">Overview: the result count, in the button row between Back and Close Handbook (centre the text).</param>
 /// <param name="ListWell">Overview: the inset well around the list.</param>
@@ -134,6 +134,13 @@ public static class HandbookLayout
     /// </summary>
     public const float TitleBarIconsWidth = 52f;
 
+    /// <summary>
+    /// The width the title bar keeps free at its right end (unscaled): <paramref name="reported"/> (what a skin mod draws there, e.g.
+    /// BetterUIX's inline Movable label and switch, from its <c>betteruix:title-bar-reserve</c> query), never less than vanilla's icons
+    /// (<see cref="TitleBarIconsWidth"/>, also for NaN, infinite, negative or 0 = nothing reported).
+    /// </summary>
+    public static float TitleBarRightReserve(float reported) => Math.Max(TitleBarIconsWidth, Size(reported));
+
     /// <summary>X of vanilla's dialog title text (<c>GuiStyle.ElementToDialogPadding</c>).</summary>
     public const float TitleTextX = 20f;
 
@@ -180,12 +187,13 @@ public static class HandbookLayout
     public const float SwitchTextPadding = 10f;
 
     /// <summary>
-    /// Both pages' geometry for a control height, the list height, the title bar height and the nav column width
-    /// (<see cref="NavColumnWidth"/>; <see cref="NavWidth"/> when not measured). NaN, infinite or negative sizes count as 0; the list
-    /// height is capped at <see cref="MaxListHeight"/>.
+    /// Both pages' geometry for a control height, the list height, the title bar height, the nav column width
+    /// (<see cref="NavColumnWidth"/>; <see cref="NavWidth"/> when not measured) and the width the title bar's right end keeps free
+    /// (<see cref="TitleBarRightReserve"/>). NaN, infinite or negative sizes count as 0; the list height is capped at
+    /// <see cref="MaxListHeight"/>.
     /// </summary>
     public static HandbookGeometry Compute(float controlHeight = DefaultControlHeight, float listHeight = DefaultListHeight,
-        float titleBarHeight = VanillaTitleBarHeight, float navWidth = NavWidth)
+        float titleBarHeight = VanillaTitleBarHeight, float navWidth = NavWidth, float titleBarReserve = TitleBarIconsWidth)
     {
         float ch = Size(controlHeight);
         float lh = Math.Min(Size(listHeight), MaxListHeight);
@@ -216,7 +224,7 @@ public static class HandbookLayout
         var closeHandbook = new HandbookRect(mainRight - CloseHandbookWidth, by, CloseHandbookWidth, ch);
         float countX = back.Right + ResultGap;
 
-        float statusW = Math.Max(0f, width - TitleBarIconsWidth - TitleStatusGap - mainX);
+        float statusW = Math.Max(0f, width - TitleBarRightReserve(titleBarReserve) - TitleStatusGap - mainX);
         return new HandbookGeometry(
             Width: width,
             Height: by + ch + Padding,

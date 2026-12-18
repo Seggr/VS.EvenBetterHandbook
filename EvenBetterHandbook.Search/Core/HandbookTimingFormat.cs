@@ -1,0 +1,91 @@
+using System;
+using System.Globalization;
+using System.Text;
+
+namespace EvenBetterHandbook.Core;
+
+/// <summary>
+/// The structured load-timing log lines (config <c>LogLoadTimings</c>), one metric per line, stable and grep-able, parsed by
+/// <c>tools/Get-LoadTimings.ps1</c>. Format version <see cref="Version"/>; every value is a single token (no spaces, no <c>=</c>),
+/// numbers use the invariant culture, a missing value is <c>-</c>. Pure.
+/// <code>
+/// [EBH-Timing] v=1 mode=vanilla|ebh ebh=&lt;version&gt; cache=cold|warm|off|pending metric=&lt;name&gt; ms=&lt;n&gt; sinceBuildMs=&lt;n|-&gt; pages=&lt;n|-&gt; [src=&lt;token&gt;]
+/// [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=frames ms=&lt;window&gt; count=.. p50=.. p95=.. p99=.. max=.. over33=.. over50=.. first=.. end=ready|incomplete|cap|left
+/// </code>
+/// </summary>
+public static class HandbookTimingFormat
+{
+    /// <summary>The tag every line starts with.</summary>
+    public const string Tag = "[EBH-Timing]";
+
+    /// <summary>The line format version (<c>v=</c>); bump on any incompatible change.</summary>
+    public const int Version = 1;
+
+    /// <summary>A metric line: <paramref name="ms"/> since the world's LevelFinalize, <paramref name="sinceBuildMs"/> since
+    /// EvenBetterHandbook's build started (null: <c>-</c>), <paramref name="pages"/> (null: <c>-</c>), an optional
+    /// <paramref name="source"/> field (<c>src=</c>, left out when null).</summary>
+    public static string Metric(string mode, string ebhVersion, string cache, string metric, long ms, long? sinceBuildMs, int? pages,
+        string? source = null)
+    {
+        StringBuilder sb = Head(mode, ebhVersion, cache, metric);
+        sb.Append(" ms=").Append(ms.ToString(CultureInfo.InvariantCulture));
+        sb.Append(" sinceBuildMs=").Append(sinceBuildMs is { } b ? b.ToString(CultureInfo.InvariantCulture) : "-");
+        sb.Append(" pages=").Append(pages is { } p ? p.ToString(CultureInfo.InvariantCulture) : "-");
+        if (source is not null)
+        {
+            sb.Append(" src=").Append(Token(source));
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>The frame-time line: <paramref name="windowMs"/> (sampling window from LevelFinalize), the summary, the first frame after
+    /// LevelFinalize (<paramref name="firstMs"/>) and why sampling ended (<paramref name="end"/>).</summary>
+    public static string Frames(string mode, string ebhVersion, string cache, long windowMs, HandbookFrameSummary summary, double firstMs,
+        string end)
+    {
+        StringBuilder sb = Head(mode, ebhVersion, cache, "frames");
+        sb.Append(" ms=").Append(windowMs.ToString(CultureInfo.InvariantCulture));
+        sb.Append(" count=").Append(summary.Count.ToString(CultureInfo.InvariantCulture));
+        sb.Append(" p50=").Append(Ms(summary.P50));
+        sb.Append(" p95=").Append(Ms(summary.P95));
+        sb.Append(" p99=").Append(Ms(summary.P99));
+        sb.Append(" max=").Append(Ms(summary.Max));
+        sb.Append(" over33=").Append(summary.Over33.ToString(CultureInfo.InvariantCulture));
+        sb.Append(" over50=").Append(summary.Over50.ToString(CultureInfo.InvariantCulture));
+        sb.Append(" first=").Append(Ms(firstMs));
+        sb.Append(" end=").Append(Token(end));
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> as one token: whitespace, <c>=</c>, <c>{</c> and <c>}</c> become <c>_</c>; null, empty or blank gives
+    /// <c>-</c>.
+    /// </summary>
+    public static string Token(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return "-";
+        }
+        var sb = new StringBuilder(value.Length);
+        foreach (char c in value.Trim())
+        {
+            sb.Append(char.IsWhiteSpace(c) || c is '=' or '{' or '}' ? '_' : c);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>A duration in ms with one decimal (invariant); non-finite gives <c>-</c>.</summary>
+    public static string Ms(double ms) => double.IsFinite(ms) ? ms.ToString("0.0", CultureInfo.InvariantCulture) : "-";
+
+    private static StringBuilder Head(string mode, string ebhVersion, string cache, string metric)
+    {
+        var sb = new StringBuilder(160);
+        sb.Append(Tag).Append(" v=").Append(Version.ToString(CultureInfo.InvariantCulture));
+        sb.Append(" mode=").Append(Token(mode));
+        sb.Append(" ebh=").Append(Token(ebhVersion));
+        sb.Append(" cache=").Append(Token(cache));
+        sb.Append(" metric=").Append(Token(metric));
+        return sb;
+    }
+}

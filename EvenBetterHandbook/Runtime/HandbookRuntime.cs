@@ -613,6 +613,8 @@ internal sealed class HandbookRuntime : IDisposable
             return;
         }
         fellBack = true;
+        // Load timings (if on): this world's EvenBetterHandbook load ends here; vanilla's build is not measured as mode=ebh.
+        HandbookLoadTimings.Incomplete(int.MaxValue, null, null);
         // Step aside completely: no more LevelFinalize / LeftWorld / hotkey change handling, the public API reports inactive, the
         // presenters are dropped (they would get nothing to show) and the stand-in leaves the loaded dialogs (vanilla's own dialog takes
         // the dialog field when its handler runs below). Dispose later does not restore anything again.

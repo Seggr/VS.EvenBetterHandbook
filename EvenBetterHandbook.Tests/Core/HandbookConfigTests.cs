@@ -14,6 +14,7 @@ public sealed class HandbookConfigTests
         Assert.True(config.RunForeignPagePatches);
         Assert.True(config.RegisterReloadCommand);
         Assert.True(config.UseIndexCache);
+        Assert.False(config.LogLoadTimings);
         Assert.Equal(HandbookConfig.DefaultFrameBudgetMs, config.FrameBudgetMs);
         Assert.Equal(HandbookConfig.DefaultIndexBatchSize, config.IndexBatchSize);
         Assert.Equal("evenbetterhandbook.json", HandbookConfig.FileName);
@@ -28,6 +29,7 @@ public sealed class HandbookConfigTests
         Assert.True(n.RunForeignPagePatches);
         Assert.True(n.RegisterReloadCommand);
         Assert.True(n.UseIndexCache);
+        Assert.False(n.LogLoadTimings);
         Assert.Equal(3.0, n.FrameBudgetMs);
         Assert.Equal(500, n.IndexBatchSize);
     }
@@ -86,6 +88,7 @@ public sealed class HandbookConfigTests
             RunForeignPagePatches = value,
             RegisterReloadCommand = value,
             UseIndexCache = value,
+            LogLoadTimings = value,
         };
         HandbookConfig n = HandbookConfig.Normalized(config);
         Assert.NotSame(config, n);
@@ -93,6 +96,7 @@ public sealed class HandbookConfigTests
         Assert.Equal(value, n.RunForeignPagePatches);
         Assert.Equal(value, n.RegisterReloadCommand);
         Assert.Equal(value, n.UseIndexCache);
+        Assert.Equal(value, n.LogLoadTimings);
         // Flags never need rewriting the file.
         Assert.False(HandbookConfig.NeedsNormalizing(config));
     }

@@ -31,7 +31,7 @@ public sealed class HandbookConfig
 
     /// <summary>
     /// Master switch (default true). False: EvenBetterHandbook does nothing at all and the vanilla handbook stays exactly as it is
-    /// (no suppression, no hotkey or link changes).
+    /// (no suppression, no hotkey or link changes); only <see cref="LogLoadTimings"/>, when on, still observes the vanilla load.
     /// </summary>
     public bool Enabled { get; set; } = true;
 
@@ -65,6 +65,14 @@ public sealed class HandbookConfig
     public bool NotifyInactivePatches { get; set; } = true;
 
     /// <summary>
+    /// Log load-time measurements to client-main.log (<c>[EBH-Timing]</c> lines, <see cref="HandbookTimingFormat"/>; summarized by
+    /// <c>tools/Get-LoadTimings.ps1</c>): milestones in ms since the world's LevelFinalize and the frame times until every page is ready.
+    /// Default false. Also works with <see cref="Enabled"/> false: EvenBetterHandbook then only observes the vanilla handbook's load
+    /// (two non-replacing Harmony patches and a frame-time sampler) and changes nothing.
+    /// </summary>
+    public bool LogLoadTimings { get; set; }
+
+    /// <summary>
     /// A copy with every value in range: a non-finite or out-of-range <see cref="FrameBudgetMs"/> / <see cref="IndexBatchSize"/>
     /// becomes the default (non-finite) or the nearest bound (out of range). Never throws; null gives the defaults.
     /// </summary>
@@ -80,6 +88,7 @@ public sealed class HandbookConfig
         result.RegisterReloadCommand = config.RegisterReloadCommand;
         result.UseIndexCache = config.UseIndexCache;
         result.NotifyInactivePatches = config.NotifyInactivePatches;
+        result.LogLoadTimings = config.LogLoadTimings;
         double budget = config.FrameBudgetMs;
         result.FrameBudgetMs = double.IsFinite(budget) ? Math.Clamp(budget, MinFrameBudgetMs, MaxFrameBudgetMs) : DefaultFrameBudgetMs;
         result.IndexBatchSize = Math.Clamp(config.IndexBatchSize, MinIndexBatchSize, MaxIndexBatchSize);

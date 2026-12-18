@@ -45,6 +45,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     private readonly HandbookIndexCache? cache;
     private long cacheWrittenForBuild;
     private long readyRaisedForBuild;
+    private bool timingCachePending; // load timings: the cache load of this session's first build has not ended yet
 
     public HandbookSession(HandbookRuntime runtime, ICoreClientAPI capi, ILogger logger, HandbookConfig config, ModSystemSurvivalHandbook system,
         Harmony harmony, HandbookOnceLog once)
@@ -103,12 +104,15 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         rendererRegistered = true;
         if (cache is not null)
         {
+            timingCachePending = true;
             try
             {
                 cache.BeginLoad(HandbookIndexCache.Fingerprint(capi, stacks.Length), stacks, Builder.Plan.BuildId);
             }
             catch (Exception ex)
             {
+                timingCachePending = false;
+                HandbookLoadTimings.SetCache(HandbookLoadTimings.CacheCold);
                 logger.Warning("[EvenBetterHandbook] the index cache could not be looked up; the handbook builds without it: {0}", ex.Message);
             }
         }
@@ -452,16 +456,29 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         }
         if (cache?.TakeLoaded() is { } load)
         {
+            bool applied = false;
             try
             {
-                Builder.ApplyCache(load);
+                applied = Builder.ApplyCache(load);
             }
             catch (Exception ex)
             {
                 logger.Warning("[EvenBetterHandbook] applying the index cache failed; the build goes on without it: {0}", ex);
             }
+            if (timingCachePending)
+            {
+                timingCachePending = false;
+                if (!applied)
+                {
+                    HandbookLoadTimings.SetCache(HandbookLoadTimings.CacheCold);
+                }
+            }
         }
         Builder.Step();
+        if (HandbookLoadTimings.Waiting)
+        {
+            ReportLoadTimings();
+        }
         long now = capi.ElapsedMilliseconds;
         HandbookEvents.PollSearch(now);
         if (now - lastChangeCheckMs >= ChangeIntervalMs)
@@ -475,6 +492,42 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         {
             lastFlushMs = now;
             FlushRetired();
+        }
+    }
+
+    /// <summary>
+    /// Load timings (config <c>LogLoadTimings</c>, only while they wait for the pages): the cache state once its load ended without a
+    /// cache, and <c>ready</c> once the build finished and its full text is searchable (the indexer caught up; the component index may
+    /// still follow) or <c>incomplete</c> when it was settled after a failure. Main thread, every frame until then. Never throws.
+    /// </summary>
+    private void ReportLoadTimings()
+    {
+        try
+        {
+            if (timingCachePending && cache is { LoadMissed: true })
+            {
+                timingCachePending = false;
+                HandbookLoadTimings.SetCache(HandbookLoadTimings.CacheCold);
+            }
+            HandbookBuildPlan plan = Builder.Plan;
+            if (plan.Stage != HandbookBuildStage.Done)
+            {
+                // The status snapshot allocates: read only once the build finished (a failed index still lets the build finish).
+                return;
+            }
+            HandbookBuildStatusKind kind = StatusKind;
+            if (kind is HandbookBuildStatusKind.Ready or HandbookBuildStatusKind.Components)
+            {
+                HandbookLoadTimings.Ready(plan.Builds, Builder.SinceBuildStartMs, Pages.Count);
+            }
+            else if (kind is HandbookBuildStatusKind.Incomplete or HandbookBuildStatusKind.Failed)
+            {
+                HandbookLoadTimings.Incomplete(plan.Builds, Builder.SinceBuildStartMs, Pages.Count);
+            }
+        }
+        catch (Exception ex)
+        {
+            HandbookLoadTimings.Failed(ex);
         }
     }
 

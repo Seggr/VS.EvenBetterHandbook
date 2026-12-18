@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using EvenBetterHandbook.Core;
+using EvenBetterHandbook.Runtime;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
 using Vintagestory.API.Util;
@@ -65,6 +66,8 @@ internal static class HandbookEarlySetup
     /// </summary>
     public static void RunInVanillaSlot(string how)
     {
+        // The load timings' reference point: the handbook's slot in LevelFinalize, as in vanilla mode (no-op unless LogLoadTimings).
+        HandbookLoadTimings.MarkLevelFinalize("vanillaSlot");
         if (capi is not { } api || system is not { } handbook)
         {
             return;

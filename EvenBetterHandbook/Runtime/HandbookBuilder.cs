@@ -178,6 +178,9 @@ internal sealed class HandbookBuilder : IDisposable
     /// <summary>The number of handbook stacks of the current build.</summary>
     public int StackCount => stacks.Length;
 
+    /// <summary>Milliseconds since the current build started (game clock).</summary>
+    public long SinceBuildStartMs => capi.ElapsedMilliseconds - buildStartedMs;
+
     /// <summary>
     /// Puts a loaded index cache into the running build (main thread): every cached item page whose slot is still empty gets a cheap
     /// stub (<see cref="HandbookPages.AddCachedStub"/>) and, like an item whose stub the titles pass made already, its cached full-text
@@ -231,7 +234,9 @@ internal sealed class HandbookBuilder : IDisposable
         }
         long applyMs = (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency;
         logger.Notification("[EvenBetterHandbook] index cache loaded: {0} item pages (searchable over the next frames) and {1} other pages ({2} live already), read in {3} ms, applied in {4} ms, {5} ms after build {6} started.",
-            cachedStubs.Count, hidden.Count, skipped + (load.Others.Count - hidden.Count), load.ElapsedMs, applyMs, capi.ElapsedMilliseconds - buildStartedMs, Plan.Builds);
+            cachedStubs.Count, hidden.Count, skipped + (load.Others.Count - hidden.Count), load.ElapsedMs, applyMs, SinceBuildStartMs, Plan.Builds);
+        HandbookLoadTimings.SetCache(HandbookLoadTimings.CacheWarm);
+        HandbookLoadTimings.Metric(Plan.Builds, "cacheApplied", SinceBuildStartMs, cachedStubs.Count + hidden.Count);
         Revision++;
         return true;
     }
@@ -281,6 +286,8 @@ internal sealed class HandbookBuilder : IDisposable
         {
             return false;
         }
+        // Load timings: every cached item page entry is queued (searchable once the indexer catches up).
+        HandbookLoadTimings.Metric(Plan.Builds, "cacheQueued", SinceBuildStartMs, cachedStubs.Count);
         cachedStubs.Clear();
         cachedStubsCursor = 0;
         return true;
@@ -448,7 +455,8 @@ internal sealed class HandbookBuilder : IDisposable
         batcher.Flush();
         indexer.EnqueueMilestone(HandbookSearchPhase.TitlesReady);
         logger.Notification("[EvenBetterHandbook] {0} page names indexed in {1} ms (build {2}); recipes and item pages follow.",
-            custom.Count + stacks.Length, capi.ElapsedMilliseconds - buildStartedMs, Plan.Builds);
+            custom.Count + stacks.Length, SinceBuildStartMs, Plan.Builds);
+        HandbookLoadTimings.Metric(Plan.Builds, "names", SinceBuildStartMs, custom.Count + stacks.Length);
         Plan.TitlesDone();
         cursor = 0;
         Revision++;
@@ -696,7 +704,8 @@ internal sealed class HandbookBuilder : IDisposable
         }
         batcher.Flush();
         logger.Notification("[EvenBetterHandbook] {0} item pages built and indexed, {1} ms after build {2} started.",
-            stacks.Length, capi.ElapsedMilliseconds - buildStartedMs, Plan.Builds);
+            stacks.Length, SinceBuildStartMs, Plan.Builds);
+        HandbookLoadTimings.Metric(Plan.Builds, "itemPages", SinceBuildStartMs, stacks.Length);
         bool foreign = ForeignPassWanted();
         Plan.ItemPagesDone(foreign);
         if (foreign)
@@ -836,7 +845,8 @@ internal sealed class HandbookBuilder : IDisposable
             batcher.Flush();
             indexer.EnqueuePatchComponents(built.Text);
             logger.Notification("[EvenBetterHandbook] recipe component index: {0} pages with components in {1} ms ({2}), {3} ms after build {4} started.",
-                built.PageCount, result.ElapsedMs, result.Summary, capi.ElapsedMilliseconds - buildStartedMs, Plan.Builds);
+                built.PageCount, result.ElapsedMs, result.Summary, SinceBuildStartMs, Plan.Builds);
+            HandbookLoadTimings.Metric(Plan.Builds, "components", SinceBuildStartMs, built.PageCount);
         }
         catch (Exception ex)
         {
@@ -1073,6 +1083,7 @@ internal sealed class HandbookBuilder : IDisposable
         {
             return;
         }
+        HandbookLoadTimings.Metric(Plan.Builds, "foreignPass", SinceBuildStartMs, result.Result?.Count);
         IReadOnlyList<string> owners = ForeignPagePass.Owners();
         if (result.Error is { } error || result.Result is null)
         {
@@ -1191,7 +1202,8 @@ internal sealed class HandbookBuilder : IDisposable
         indexer.EnqueueDeleteStale(Plan.FinalGeneration);
         indexer.EnqueueMilestone(HandbookSearchPhase.FullTextReady);
         logger.Notification("[EvenBetterHandbook] handbook build {0} finished in {1} ms: {2} pages{3}.", Plan.Builds,
-            capi.ElapsedMilliseconds - buildStartedMs, pages.Count, failures > 0 ? ", " + failures + " left out (see above)" : "");
+            SinceBuildStartMs, pages.Count, failures > 0 ? ", " + failures + " left out (see above)" : "");
+        HandbookLoadTimings.Metric(Plan.Builds, "build", SinceBuildStartMs, pages.Count);
         Revision++;
     }
 

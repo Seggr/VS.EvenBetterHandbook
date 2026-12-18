@@ -15,7 +15,7 @@ namespace EvenBetterHandbook;
 /// Client entry point. Runs after vanilla's <c>ModSystemSurvivalHandbook</c> (ExecuteOrder 0.2 &gt; 0.1, so vanilla's StartClientSide
 /// already registered its hotkeys, link protocols and LevelFinalize handler) and, when <c>ModConfig/evenbetterhandbook.json</c> enables
 /// it (default), replaces the vanilla survival handbook for the game session (<see cref="HandbookRuntime"/>). Disabled: nothing is
-/// touched. Skin mods use the public API <see cref="Api.HandbookApi"/>.
+/// touched, except that <c>LogLoadTimings</c> still observes the vanilla load (<see cref="VanillaLoadObserver"/>). Skin mods use the public API <see cref="Api.HandbookApi"/>.
 /// </summary>
 public sealed class EvenBetterHandbookModSystem : ModSystem
 {
@@ -47,10 +47,21 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         EmbeddedDependencies.Bind(logger);
 
         HandbookConfig config = LoadConfig(api, logger);
+        string version = Mod.Info?.Version ?? "?";
         if (!config.Enabled)
         {
             logger.Notification("[EvenBetterHandbook] disabled in ModConfig/{0}; the vanilla handbook runs.", HandbookConfig.FileName);
+            if (config.LogLoadTimings)
+            {
+                StartVanillaTimings(api, logger, version);
+            }
             return;
+        }
+        if (config.LogLoadTimings)
+        {
+            // Before the runtime subscribes to LevelFinalize: the timings' own handler (the fallback reference point) runs first.
+            HandbookLoadTimings.Start(api, logger, HandbookLoadTimings.ModeEbh, version,
+                config.UseIndexCache ? HandbookLoadTimings.CachePending : HandbookLoadTimings.CacheOff);
         }
         try
         {
@@ -80,6 +91,30 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
                 HandbookSuppression.Reset();
             }
         }
+        if (runtime is null && config.LogLoadTimings)
+        {
+            // EvenBetterHandbook did not start (vanilla builds the handbook): mode=ebh lines would be mislabelled.
+            HandbookLoadTimings.Stop();
+            logger.Notification("[EvenBetterHandbook] load timings off: EvenBetterHandbook did not start (set Enabled false to measure vanilla).");
+        }
+    }
+
+    /// <summary>
+    /// Disabled but measuring: only the load timings and the vanilla observer's two non-replacing patches
+    /// (<see cref="VanillaLoadObserver"/>); vanilla's handbook, hotkeys and links stay untouched. Never throws.
+    /// </summary>
+    private void StartVanillaTimings(ICoreClientAPI api, ILogger logger, string version)
+    {
+        try
+        {
+            HandbookLoadTimings.Start(api, logger, HandbookLoadTimings.ModeVanilla, version, HandbookLoadTimings.CacheOff);
+            harmony = new Harmony(HarmonyId);
+            VanillaLoadObserver.Install(harmony, logger);
+        }
+        catch (Exception ex)
+        {
+            logger.Warning("[EvenBetterHandbook] load timings could not start; the vanilla handbook is not affected: {0}", ex.Message);
+        }
     }
 
     private static HandbookConfig LoadConfig(ICoreClientAPI api, ILogger logger)
@@ -107,6 +142,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
 
     public override void Dispose()
     {
+        HandbookLoadTimings.Stop();
         try
         {
             runtime?.Dispose();

@@ -45,6 +45,7 @@ internal sealed class HandbookIndexCache
     /// <summary>Process-wide: a write of an ended session (still running in the background) must not overlap the next session's.</summary>
     private static readonly object WriteGate = new();
     private HandbookCacheLoad? loaded;
+    private volatile bool loadMissed;
 
     public HandbookIndexCache(ILogger logger, HandbookOnceLog once, string? directory = null)
     {
@@ -102,16 +103,21 @@ internal sealed class HandbookIndexCache
     {
         if (!HandbookCacheFingerprint.IsValid(fingerprint))
         {
+            loadMissed = true;
             return;
         }
         Task.Run(() =>
         {
             try
             {
-                Load(fingerprint, stacks, buildId);
+                if (!Load(fingerprint, stacks, buildId))
+                {
+                    loadMissed = true;
+                }
             }
             catch (Exception ex)
             {
+                loadMissed = true;
                 if (once.First("cache-load-failed"))
                 {
                     logger.Warning("[EvenBetterHandbook] loading the index cache failed; the handbook builds without it: {0}", ex.Message);
@@ -123,14 +129,18 @@ internal sealed class HandbookIndexCache
     /// <summary>The loaded cache, once (main thread); null while loading, after it was taken, or when there was none.</summary>
     public HandbookCacheLoad? TakeLoaded() => Interlocked.Exchange(ref loaded, null);
 
-    private void Load(string fingerprint, ItemStack[] stacks, long buildId)
+    /// <summary>The load started by <see cref="BeginLoad"/> ended without a cache (no file, unreadable, failed): nothing will arrive.</summary>
+    public bool LoadMissed => loadMissed;
+
+    /// <summary>Loads and maps the file; true when a result was published for <see cref="TakeLoaded"/>.</summary>
+    private bool Load(string fingerprint, ItemStack[] stacks, long buildId)
     {
         var watch = Stopwatch.StartNew();
         string path = Path.Combine(directory, HandbookIndexCacheFormat.FileName(fingerprint));
         if (!File.Exists(path))
         {
             logger.VerboseDebug("[EvenBetterHandbook] no index cache for this mod setup ({0}); the handbook builds from scratch.", fingerprint);
-            return;
+            return false;
         }
         List<HandbookEntry> entries;
         try
@@ -146,7 +156,7 @@ internal sealed class HandbookIndexCache
                 logger.Notification("[EvenBetterHandbook] the index cache {0} could not be used and was deleted ({1}); the handbook builds from scratch.",
                     Path.GetFileName(path), ex.Message);
             }
-            return;
+            return false;
         }
         catch (Exception ex)
         {
@@ -156,7 +166,7 @@ internal sealed class HandbookIndexCache
                 logger.Notification("[EvenBetterHandbook] the index cache {0} could not be read now and is kept ({1}); the handbook builds from scratch.",
                     Path.GetFileName(path), ex.Message);
             }
-            return;
+            return false;
         }
         try
         {
@@ -199,6 +209,7 @@ internal sealed class HandbookIndexCache
             }
         }
         Volatile.Write(ref loaded, new HandbookCacheLoad(buildId, mapped, others, watch.ElapsedMilliseconds));
+        return true;
     }
 
     // ---------- write ----------

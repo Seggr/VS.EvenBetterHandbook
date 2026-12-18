@@ -44,6 +44,28 @@ public sealed class HandbookTextFitTests
     public void TrailingWhiteSpaceBeforeTheEllipsisIsTrimmed(string text, double width, string expected)
         => Assert.Equal(expected, HandbookTextFit.Ellipsize(text, width, Measure));
 
+    // The scoped search placeholder ("Search in {tab}…") already ends with an ellipsis; 21 chars = 210 wide.
+    private const string ScopedPlaceholder = "Search in Components…";
+
+    [Theory]
+    [InlineData(210.0, ScopedPlaceholder)] // fits exactly: unchanged, its own ellipsis kept
+    [InlineData(209.0, "Search in Component…")] // the cut drops the placeholder's own ellipsis: never "……"
+    [InlineData(150.0, "Search in Comp…")] // 14 chars + "…"
+    [InlineData(110.0, "Search in…")] // "Search in " trimmed
+    [InlineData(100.0, "Search in…")]
+    [InlineData(70.0, "Search…")]
+    [InlineData(10.0, "…")]
+    public void LongScopedPlaceholderIsCutOnce(double width, string expected)
+    {
+        Assert.Equal(21, ScopedPlaceholder.Length);
+        string fitted = HandbookTextFit.Ellipsize(ScopedPlaceholder, width, Measure);
+        Assert.Equal(expected, fitted);
+        Assert.True(Measure(fitted) <= width, fitted);
+        Assert.DoesNotContain("……", fitted, StringComparison.Ordinal);
+        Assert.EndsWith(HandbookTextFit.Ellipsis, fitted, StringComparison.Ordinal);
+        Assert.StartsWith(fitted.Substring(0, fitted.Length - 1), ScopedPlaceholder, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(9.99)]
     [InlineData(5.0)]

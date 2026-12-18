@@ -386,6 +386,62 @@ public sealed class HandbookLayoutTests
     public void InitialPageScrollNullDelegateThrows()
         => Assert.Throws<ArgumentNullException>(() => HandbookLayout.InitialPageScroll(0f, 1000f, 500f, null!));
 
+    // ---- SearchOptionsMenu -------------------------------------------------------------------------------------------------------
+
+    public static readonly TheoryData<float, float, float> MenuGeometries = new()
+    {
+        { HandbookLayout.DefaultControlHeight, HandbookLayout.DefaultListHeight, 31f },
+        { 30f, 500f, 26f },
+        { 26f, 320f, 0f },
+        { 40f, 4096f, 31f },
+    };
+
+    [Theory]
+    [MemberData(nameof(MenuGeometries))]
+    public void SearchOptionsMenuIsTheSearchBoxRowRightAligned(float ch, float lh, float title)
+    {
+        HandbookGeometry g = HandbookLayout.Compute(ch, lh, title);
+        HandbookRect menu = HandbookLayout.SearchOptionsMenu(g, 160f);
+        Assert.Equal(160f, menu.Width);
+        Assert.Equal(g.SearchInput.Right, menu.Right);
+        Assert.Equal(g.SearchInput.Y, menu.Y);
+        Assert.Equal(g.SearchInput.Height, menu.Height);
+        Assert.Equal(g.SearchInput.Bottom, menu.Bottom); // the open list starts at the search box's bottom edge
+        Assert.Equal(g.SearchInput.Right - 160f, menu.X);
+    }
+
+    [Theory]
+    [MemberData(nameof(MenuGeometries))]
+    public void SearchOptionsMenuContainsTheOptionsButton(float ch, float lh, float title)
+    {
+        HandbookGeometry g = HandbookLayout.Compute(ch, lh, title);
+        HandbookRect menu = HandbookLayout.SearchOptionsMenu(g, 160f);
+        Assert.True(menu.X <= g.SearchOptions.X, $"{menu} / {g.SearchOptions}");
+        Assert.True(menu.Right >= g.SearchOptions.Right, $"{menu} / {g.SearchOptions}");
+        Assert.True(menu.Y <= g.SearchOptions.Y, $"{menu} / {g.SearchOptions}");
+        Assert.True(menu.Bottom >= g.SearchOptions.Bottom, $"{menu} / {g.SearchOptions}");
+    }
+
+    [Fact]
+    public void SearchOptionsMenuDefaultValues()
+        => Rect(HandbookLayout.SearchOptionsMenu(HandbookLayout.Compute(), 160f), 272, 37, 160, 30); // 202 + 230 - 160
+
+    [Theory]
+    [InlineData(-1f)]
+    [InlineData(-160f)]
+    [InlineData(float.NegativeInfinity)]
+    [InlineData(0f)]
+    public void SearchOptionsMenuNegativeWidthIsZero(float width)
+    {
+        HandbookGeometry g = HandbookLayout.Compute();
+        HandbookRect menu = HandbookLayout.SearchOptionsMenu(g, width);
+        Assert.Equal(0f, menu.Width);
+        Assert.Equal(g.SearchInput.Right, menu.X);
+        Assert.Equal(g.SearchInput.Right, menu.Right);
+        Assert.Equal(g.SearchInput.Y, menu.Y);
+        Assert.Equal(g.SearchInput.Height, menu.Height);
+    }
+
     [Fact]
     public void RectRightAndBottom()
     {

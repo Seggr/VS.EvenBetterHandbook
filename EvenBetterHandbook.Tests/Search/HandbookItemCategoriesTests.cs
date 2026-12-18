@@ -178,6 +178,89 @@ public sealed class HandbookItemCategoriesTests
         Assert.False(HandbookItemCategories.AppliesTo(HandbookTabs.Tutorial));
     }
 
+    // ---- ShowsOn / VisibleFor ----------------------------------------------------------------------------------------------------
+
+    public static readonly TheoryData<string?> AllTabs = new() { null, "stack", "bookmarks", "tutorial", "guide", "Guide", "mod-extra", "" };
+
+    [Theory]
+    [MemberData(nameof(AllTabs))]
+    public void AllShowsOnEveryTabIncludingGuides(string? tab)
+    {
+        Assert.True(HandbookItemCategories.ShowsOn(tab, null));
+        Assert.True(HandbookItemCategories.ShowsOn(tab, ""));
+    }
+
+    [Theory]
+    [MemberData(nameof(AllTabs))]
+    public void ModCategoriesShowOnEveryTabIncludingGuides(string? tab)
+    {
+        Assert.True(HandbookItemCategories.ShowsOn(tab, "mod:x"));
+        Assert.True(HandbookItemCategories.ShowsOn(tab, HandbookModCategories.Code("mymod")));
+    }
+
+    [Fact]
+    public void ItemCategoriesAreHiddenOnGuides()
+    {
+        Assert.False(HandbookItemCategories.ShowsOn(HandbookTabs.Guide, "tools"));
+        Assert.False(HandbookItemCategories.ShowsOn("guide", "blocks"));
+        Assert.False(HandbookItemCategories.ShowsOn("guide", "mod")); // not a mod category code: an item category
+        Assert.False(HandbookItemCategories.ShowsOn("guide", "mod:")); // "mod:" alone is not a mod category
+    }
+
+    [Theory]
+    [InlineData(null)] // Everything
+    [InlineData("stack")]
+    [InlineData("bookmarks")]
+    [InlineData("tutorial")]
+    [InlineData("mod-extra")] // a custom page category tab
+    [InlineData("Guide")] // ordinal: not the Guides tab
+    [InlineData("GUIDE")]
+    [InlineData("")]
+    public void ItemCategoriesShowEverywhereButGuides(string? tab)
+    {
+        Assert.True(HandbookItemCategories.ShowsOn(tab, "tools"));
+        Assert.True(HandbookItemCategories.ShowsOn(tab, "blocks"));
+    }
+
+    [Fact]
+    public void VisibleForGuidesDropsTheItemCategoriesInOrder()
+        => Assert.Equal(new string?[] { "", "mod:a", "mod:b" },
+            HandbookItemCategories.VisibleFor("guide", new string?[] { "", "blocks", "mod:a", "tools", "mod:b" }));
+
+    [Fact]
+    public void VisibleForGuidesKeepsNullAll()
+        => Assert.Equal(new string?[] { null, "mod:a" }, HandbookItemCategories.VisibleFor("guide", new string?[] { null, "tools", "mod:a" }));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("stack")]
+    [InlineData("bookmarks")]
+    [InlineData("tutorial")]
+    [InlineData("mod-extra")]
+    [InlineData("Guide")]
+    public void VisibleForOtherTabsIsUnchanged(string? tab)
+    {
+        var codes = new string?[] { "", "blocks", "mod:a", null, "tools", "mod:b" };
+        Assert.Equal(codes, HandbookItemCategories.VisibleFor(tab, codes));
+    }
+
+    [Fact]
+    public void VisibleForReturnsANewList()
+    {
+        var codes = new List<string?> { "", "tools" };
+        List<string?> visible = HandbookItemCategories.VisibleFor(null, codes);
+        Assert.NotSame(codes, visible);
+        Assert.Equal(codes, visible);
+        Assert.Empty(HandbookItemCategories.VisibleFor("guide", Array.Empty<string?>()));
+    }
+
+    [Fact]
+    public void VisibleForNullCodesThrows()
+    {
+        Assert.Throws<ArgumentNullException>(() => HandbookItemCategories.VisibleFor("guide", null!));
+        Assert.Throws<ArgumentNullException>(() => HandbookItemCategories.VisibleFor(null, null!));
+    }
+
     // ---- Mod categories through Keeps --------------------------------------------------------------------------------------------
 
     [Fact]

@@ -146,4 +146,42 @@ public sealed class HandbookTabsTests
 
     [Fact]
     public void IndexOfNullListThrows() => Assert.Throws<ArgumentNullException>(() => HandbookTabs.IndexOf(null!, "stack"));
+
+    [Fact]
+    public void BookmarksTabFollowsEverything()
+    {
+        IReadOnlyList<HandbookTab> tabs = HandbookTabs.For(new[] { "guide", "mod-extra" }, bookmarks: true);
+        Assert.Equal(new string?[] { "tutorial", null, "bookmarks", "guide", "mod-extra", "stack" }, Codes(tabs));
+        Assert.Equal(new HandbookTab("bookmarks", "evenbetterhandbook:tab-bookmarks"), tabs[2]);
+        Assert.Equal(0f, tabs[2].GapBefore);
+        Assert.Equal("bookmarks", HandbookTabs.Bookmarks);
+        Assert.Equal("evenbetterhandbook:tab-bookmarks", HandbookTabs.BookmarksLangKey);
+        Assert.Equal(2, HandbookTabs.IndexOf(tabs, HandbookTabs.Bookmarks));
+    }
+
+    [Fact]
+    public void BookmarksTabWithNoCustomPages()
+    {
+        Assert.Equal(new string?[] { "tutorial", null, "bookmarks", "stack" }, Codes(HandbookTabs.For(Array.Empty<string?>(), bookmarks: true)));
+    }
+
+    [Fact]
+    public void CustomBookmarksCategoryIsDroppedWhenTheBookmarksTabIsShown()
+    {
+        IReadOnlyList<HandbookTab> tabs = HandbookTabs.For(new[] { "bookmarks", "guide", "bookmarks" }, bookmarks: true);
+        Assert.Equal(new string?[] { "tutorial", null, "bookmarks", "guide", "stack" }, Codes(tabs));
+        Assert.Single(tabs, t => t.CategoryCode == "bookmarks");
+        Assert.DoesNotContain(tabs, t => t.LangKey == "handbook-category-bookmarks");
+    }
+
+    [Fact]
+    public void WithoutBookmarksTheTabsAreUnchanged()
+    {
+        string?[] categories = { "guide", "bookmarks", "tutorial", "mod-extra" };
+        IReadOnlyList<HandbookTab> plain = HandbookTabs.For(categories);
+        Assert.Equal(plain, HandbookTabs.For(categories, bookmarks: false));
+        Assert.Equal(new string?[] { "tutorial", null, "guide", "bookmarks", "mod-extra", "stack" }, Codes(plain));
+        Assert.Contains(new HandbookTab("bookmarks", "handbook-category-bookmarks"), plain);
+        Assert.DoesNotContain(plain, t => t.LangKey == HandbookTabs.BookmarksLangKey);
+    }
 }

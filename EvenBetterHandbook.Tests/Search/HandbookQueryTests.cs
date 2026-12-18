@@ -148,4 +148,26 @@ public sealed class HandbookQueryTests
     {
         Assert.Equal(expected, HandbookKinds.FromCategoryCode(code));
     }
+
+    [Fact]
+    public void KeysFilterIsOrdinalAndNullMeansAny()
+    {
+        var entry = new HandbookEntry { Key = "item-game-ingot-iron", Title = "t" };
+        Assert.True(new HandbookQuery { Keys = null }.Matches(entry));
+        Assert.True(new HandbookQuery { Keys = new HashSet<string>(StringComparer.Ordinal) { "item-game-ingot-iron", "x" } }.Matches(entry));
+        Assert.False(new HandbookQuery { Keys = new HashSet<string>(StringComparer.Ordinal) { "ITEM-game-ingot-iron" } }.Matches(entry));
+        Assert.False(new HandbookQuery { Keys = new HashSet<string>(StringComparer.Ordinal) }.Matches(entry));
+    }
+
+    [Fact]
+    public void KeysFilterCombinesWithTheOtherFilters()
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal) { "a", "b" };
+        var a = new HandbookEntry { Key = "a", Title = "t", CategoryCode = "guide", Kind = HandbookKind.Guide };
+        var b = new HandbookEntry { Key = "b", Title = "t", CategoryCode = "stack", Kind = HandbookKind.Stack, IsDuplicate = true };
+        Assert.True(new HandbookQuery { Keys = keys, CategoryCode = "guide" }.Matches(a));
+        Assert.False(new HandbookQuery { Keys = keys, CategoryCode = "stack" }.Matches(a));
+        Assert.False(new HandbookQuery { Keys = keys }.Matches(b)); // a key does not override the duplicate rule
+        Assert.True(new HandbookQuery { Keys = keys, IncludeDuplicates = true }.Matches(b));
+    }
 }

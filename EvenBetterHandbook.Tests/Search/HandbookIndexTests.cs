@@ -296,4 +296,81 @@ public sealed class HandbookIndexTests
         Assert.Empty(index.Search(new HandbookQuery { Text = "iron" }).Hits);
         Assert.Throws<ObjectDisposedException>(() => index.Upsert(new[] { Page("b", "x") }));
     }
+
+    private static HandbookIndex KeysIndex()
+    {
+        var index = new HandbookIndex();
+        index.Upsert(new[]
+        {
+            Page("a", "Iron ingot", order: 3),
+            Page("b", "Iron plate", order: 1),
+            Page("c", "Copper ingot", body: "iron free", order: 2),
+            Page("d", "Iron axe", order: 0),
+            // A whitespace-free run longer than MaxSafeRunLength: always a Lucene candidate.
+            Page("e", "Long", body: new string('x', 250) + "iron", order: 4),
+            Page("f", "Iron dup", order: 5, duplicate: true),
+        });
+        return index;
+    }
+
+    private static readonly HashSet<string> BookmarkKeys = new(StringComparer.Ordinal) { "b", "c", "f", "missing" };
+
+    private static string[] Sorted(IEnumerable<string> keys) => keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+
+    [Fact]
+    public void SearchWithKeysOnTheLucenePath()
+    {
+        using HandbookIndex index = KeysIndex();
+        var query = new HandbookQuery { Text = "iron", Keys = BookmarkKeys };
+        HandbookResults results = index.Search(query);
+        Assert.Equal(HandbookSearchPath.Lucene, results.Path);
+        Assert.Equal(new[] { "b", "c" }, Keys(results));
+        Assert.Equal(2, results.TotalHits);
+
+        // Same as the reference scan.
+        HandbookResults linear = index.Search(query, forceLinear: true);
+        Assert.Equal(HandbookSearchPath.Linear, linear.Path);
+        Assert.Equal(Keys(results), Keys(linear));
+
+        // The always-candidate page (long run) is filtered too.
+        Assert.Contains("e", SearchKeys(index, "iron"));
+        Assert.DoesNotContain("e", Keys(results));
+    }
+
+    [Fact]
+    public void SearchWithKeysOnTheLinearPath()
+    {
+        using HandbookIndex index = KeysIndex();
+        // More words than Lucene takes: the linear path without forcing it.
+        string text = "iron " + string.Join(" ", Enumerable.Range(0, HandbookIndex.MaxLuceneWords).Select(i => "zz" + i));
+        HandbookResults results = index.Search(new HandbookQuery { Text = text, Keys = BookmarkKeys });
+        Assert.Equal(HandbookSearchPath.Linear, results.Path);
+        Assert.Equal(new[] { "b", "c" }, Sorted(Keys(results)));
+
+        HandbookResults forced = index.Search(new HandbookQuery { Text = "iron", Keys = BookmarkKeys, IncludeDuplicates = true }, forceLinear: true);
+        Assert.Equal(HandbookSearchPath.Linear, forced.Path);
+        Assert.Equal(new[] { "b", "c", "f" }, Sorted(Keys(forced)));
+        Assert.Equal(Sorted(Keys(forced)), Sorted(Keys(index.Search(new HandbookQuery { Text = "iron", Keys = BookmarkKeys, IncludeDuplicates = true }))));
+    }
+
+    [Fact]
+    public void SearchWithEmptyKeysFindsNothing()
+    {
+        using HandbookIndex index = KeysIndex();
+        var none = new HashSet<string>(StringComparer.Ordinal);
+        Assert.Empty(index.Search(new HandbookQuery { Text = "iron", Keys = none }).Hits);
+        Assert.Empty(index.Search(new HandbookQuery { Text = "iron", Keys = none }, forceLinear: true).Hits);
+        Assert.Empty(index.Browse(new HandbookQuery { Keys = none }).Hits);
+    }
+
+    [Fact]
+    public void BrowseWithKeysKeepsPageOrder()
+    {
+        using HandbookIndex index = KeysIndex();
+        HandbookResults results = index.Browse(new HandbookQuery { Keys = BookmarkKeys });
+        Assert.Equal(HandbookSearchPath.Browse, results.Path);
+        Assert.Equal(new[] { "b", "c" }, Keys(results));
+        Assert.Equal(new[] { "b", "c" }, Keys(index.Search(new HandbookQuery { Keys = BookmarkKeys })));
+        Assert.Equal(new[] { "b", "c", "f" }, Keys(index.Browse(new HandbookQuery { Keys = BookmarkKeys, IncludeDuplicates = true })));
+    }
 }

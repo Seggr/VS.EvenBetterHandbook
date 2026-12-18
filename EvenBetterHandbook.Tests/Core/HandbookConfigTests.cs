@@ -1,0 +1,112 @@
+using EvenBetterHandbook.Core;
+using Xunit;
+
+namespace EvenBetterHandbook.Tests.Core;
+
+/// <summary><see cref="HandbookConfig.Normalized"/> and <see cref="HandbookConfig.NeedsNormalizing"/>: defaults, clamping, flags.</summary>
+public sealed class HandbookConfigTests
+{
+    [Fact]
+    public void DefaultsAreTheDocumentedOnes()
+    {
+        var config = new HandbookConfig();
+        Assert.True(config.Enabled);
+        Assert.True(config.RunForeignPagePatches);
+        Assert.True(config.RegisterReloadCommand);
+        Assert.True(config.UseIndexCache);
+        Assert.Equal(HandbookConfig.DefaultFrameBudgetMs, config.FrameBudgetMs);
+        Assert.Equal(HandbookConfig.DefaultIndexBatchSize, config.IndexBatchSize);
+        Assert.Equal("evenbetterhandbook.json", HandbookConfig.FileName);
+        Assert.False(HandbookConfig.NeedsNormalizing(config));
+    }
+
+    [Fact]
+    public void NullGivesDefaults()
+    {
+        HandbookConfig n = HandbookConfig.Normalized(null);
+        Assert.True(n.Enabled);
+        Assert.True(n.RunForeignPagePatches);
+        Assert.True(n.RegisterReloadCommand);
+        Assert.True(n.UseIndexCache);
+        Assert.Equal(3.0, n.FrameBudgetMs);
+        Assert.Equal(500, n.IndexBatchSize);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void NonFiniteBudgetBecomesTheDefault(double budget)
+    {
+        var config = new HandbookConfig { FrameBudgetMs = budget };
+        Assert.Equal(HandbookConfig.DefaultFrameBudgetMs, HandbookConfig.Normalized(config).FrameBudgetMs);
+        Assert.True(HandbookConfig.NeedsNormalizing(config));
+    }
+
+    [Theory]
+    [InlineData(-1.0, 0.5)]
+    [InlineData(0.0, 0.5)]
+    [InlineData(0.49, 0.5)]
+    [InlineData(0.5, 0.5)]
+    [InlineData(7.25, 7.25)]
+    [InlineData(50.0, 50.0)]
+    [InlineData(50.01, 50.0)]
+    [InlineData(1e9, 50.0)]
+    public void BudgetIsClampedToItsBounds(double budget, double expected)
+    {
+        var config = new HandbookConfig { FrameBudgetMs = budget };
+        Assert.Equal(expected, HandbookConfig.Normalized(config).FrameBudgetMs);
+        Assert.Equal(budget != expected, HandbookConfig.NeedsNormalizing(config));
+    }
+
+    [Theory]
+    [InlineData(int.MinValue, 25)]
+    [InlineData(0, 25)]
+    [InlineData(24, 25)]
+    [InlineData(25, 25)]
+    [InlineData(1234, 1234)]
+    [InlineData(5000, 5000)]
+    [InlineData(5001, 5000)]
+    [InlineData(int.MaxValue, 5000)]
+    public void BatchSizeIsClampedToItsBounds(int size, int expected)
+    {
+        var config = new HandbookConfig { IndexBatchSize = size };
+        Assert.Equal(expected, HandbookConfig.Normalized(config).IndexBatchSize);
+        Assert.Equal(size != expected, HandbookConfig.NeedsNormalizing(config));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FlagsAreCopied(bool value)
+    {
+        var config = new HandbookConfig
+        {
+            Enabled = value,
+            RunForeignPagePatches = value,
+            RegisterReloadCommand = value,
+            UseIndexCache = value,
+        };
+        HandbookConfig n = HandbookConfig.Normalized(config);
+        Assert.NotSame(config, n);
+        Assert.Equal(value, n.Enabled);
+        Assert.Equal(value, n.RunForeignPagePatches);
+        Assert.Equal(value, n.RegisterReloadCommand);
+        Assert.Equal(value, n.UseIndexCache);
+        // Flags never need rewriting the file.
+        Assert.False(HandbookConfig.NeedsNormalizing(config));
+    }
+
+    [Fact]
+    public void NormalizedDoesNotChangeTheInput()
+    {
+        var config = new HandbookConfig { FrameBudgetMs = double.NaN, IndexBatchSize = 1 };
+        HandbookConfig.Normalized(config);
+        Assert.True(double.IsNaN(config.FrameBudgetMs));
+        Assert.Equal(1, config.IndexBatchSize);
+    }
+
+    [Fact]
+    public void NeedsNormalizingNullThrows()
+        => Assert.Throws<System.ArgumentNullException>(() => HandbookConfig.NeedsNormalizing(null!));
+}

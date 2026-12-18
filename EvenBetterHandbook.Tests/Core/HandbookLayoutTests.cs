@@ -1,0 +1,227 @@
+using System;
+using EvenBetterHandbook.Core;
+using Xunit;
+
+namespace EvenBetterHandbook.Tests.Core;
+
+/// <summary>
+/// <see cref="HandbookLayout"/>: the window geometry, which mirrors BetterUIX's <c>UixHandbookLayout</c> (BetterUIX.Controls,
+/// <c>Vanilla/UixHandbookLayout.cs</c>, with <c>WithDetailHeader</c> for the detail page). The BetterUIX values below are copied from
+/// that source (not referenced): Padding 10, TitleBarHeight 26, ContentGap 6 (ContentTop 32), InsetPadding 4, NavWidth 180, NavGap 12,
+/// ListWidth 500, SearchWidth 230, CategoryGap 8, CategoryWidth 180, SearchGap 8, ResultGap 12, ScrollbarGap 4, ScrollbarWidth 14,
+/// ButtonRowGap 10, Back 110, CloseHandbook 150, Overview 130 (centred), Close 110, MaxListHeight 4096.
+/// </summary>
+public sealed class HandbookLayoutTests
+{
+    private static void Rect(HandbookRect actual, float x, float y, float w, float h)
+        => Assert.Equal(new HandbookRect(x, y, w, h), actual);
+
+    [Fact]
+    public void ConstantsMatchBetterUix()
+    {
+        Assert.Equal(10f, HandbookLayout.Padding);
+        Assert.Equal(6f, HandbookLayout.ContentGap);
+        Assert.Equal(4f, HandbookLayout.InsetPadding);
+        Assert.Equal(180f, HandbookLayout.NavWidth);
+        Assert.Equal(12f, HandbookLayout.NavGap);
+        Assert.Equal(500f, HandbookLayout.ListWidth);
+        Assert.Equal(500f, HandbookLayout.DefaultListHeight);
+        Assert.Equal(4096f, HandbookLayout.MaxListHeight);
+        Assert.Equal(230f, HandbookLayout.SearchWidth);
+        Assert.Equal(8f, HandbookLayout.StatusGap); // BetterUIX CategoryGap
+        Assert.Equal(180f, HandbookLayout.StatusWidth); // BetterUIX CategoryWidth
+        Assert.Equal(8f, HandbookLayout.SearchGap);
+        Assert.Equal(12f, HandbookLayout.ResultGap);
+        Assert.Equal(4f, HandbookLayout.ScrollbarGap);
+        Assert.Equal(14f, HandbookLayout.ScrollbarWidth);
+        Assert.Equal(10f, HandbookLayout.ButtonRowGap);
+        Assert.Equal(110f, HandbookLayout.BackWidth);
+        Assert.Equal(150f, HandbookLayout.CloseHandbookWidth);
+        Assert.Equal(130f, HandbookLayout.OverviewWidth);
+        Assert.Equal(110f, HandbookLayout.CloseWidth);
+        Assert.Equal(31f, HandbookLayout.VanillaTitleBarHeight);
+    }
+
+    [Fact]
+    public void WithBetterUixTitleBarTheRectsAreBetterUixRects()
+    {
+        // UixHandbookLayout.Compute(30, 500) + WithDetailHeader, derived by hand from its constants (top 32).
+        HandbookGeometry g = HandbookLayout.Compute(30f, 500f, titleBarHeight: 26f);
+        Assert.Equal(738f, g.Width);
+        Assert.Equal(628f, g.Height);
+        Rect(g.Nav, 10, 32, 180, 546);
+        Rect(g.Pause, 10, 588, 180, 30);
+        Rect(g.Search, 202, 32, 230, 30);
+        Rect(g.Status, 440, 32, 180, 30); // BetterUIX CategoryFilter
+        Rect(g.ResultCount, 632, 32, 96, 30);
+        Rect(g.ListWell, 202, 70, 508, 508);
+        Rect(g.List, 206, 74, 500, 500);
+        Rect(g.ListScrollbar, 714, 70, 14, 508);
+        Rect(g.Back, 202, 588, 110, 30);
+        Rect(g.CloseHandbook, 578, 588, 150, 30);
+        Rect(g.PageWell, 202, 70, 508, 508);
+        Rect(g.Page, 206, 74, 500, 500);
+        Rect(g.PageScrollbar, 714, 70, 14, 508);
+        Rect(g.Overview, 400, 588, 130, 30);
+        Rect(g.Close, 618, 588, 110, 30);
+    }
+
+    [Fact]
+    public void DefaultsUseVanillaTitleBar()
+    {
+        HandbookGeometry g = HandbookLayout.Compute();
+        Assert.Equal(HandbookLayout.Compute(30f, 500f, 31f), g);
+        Assert.Equal(738f, g.Width);
+        Assert.Equal(633f, g.Height);
+        Rect(g.Nav, 10, 37, 180, 546);
+        Rect(g.Search, 202, 37, 230, 30);
+        Rect(g.ListWell, 202, 75, 508, 508);
+        Rect(g.List, 206, 79, 500, 500);
+        Rect(g.Bookmark, 578, 37, 150, 30);
+        Rect(g.Back, 202, 593, 110, 30);
+    }
+
+    [Theory]
+    [InlineData(30f, 500f, 31f)]
+    [InlineData(26f, 320f, 26f)]
+    [InlineData(40f, 4096f, 0f)]
+    [InlineData(0f, 0f, 0f)]
+    public void RectsAreConsistent(float ch, float lh, float title)
+    {
+        HandbookGeometry g = HandbookLayout.Compute(ch, lh, title);
+        float top = title + HandbookLayout.ContentGap;
+        float mainRight = g.Width - HandbookLayout.Padding;
+
+        // Search row.
+        Assert.Equal(top, g.Search.Y);
+        Assert.Equal(top, g.Status.Y);
+        Assert.Equal(top, g.ResultCount.Y);
+        Assert.Equal(g.Search.Right + HandbookLayout.StatusGap, g.Status.X);
+        Assert.Equal(g.Status.Right + HandbookLayout.ResultGap, g.ResultCount.X);
+        Assert.Equal(mainRight, g.ResultCount.Right);
+
+        // Well, list and scrollbar.
+        Assert.Equal(g.Search.Bottom + HandbookLayout.SearchGap, g.ListWell.Y);
+        Assert.Equal(g.ListWell.X + HandbookLayout.InsetPadding, g.List.X);
+        Assert.Equal(g.ListWell.Y + HandbookLayout.InsetPadding, g.List.Y);
+        Assert.Equal(g.ListWell.Right - HandbookLayout.InsetPadding, g.List.Right);
+        Assert.Equal(g.ListWell.Bottom - HandbookLayout.InsetPadding, g.List.Bottom);
+        Assert.Equal(lh, g.List.Height);
+        Assert.Equal(HandbookLayout.ListWidth, g.List.Width);
+        Assert.Equal(g.ListWell.Right + HandbookLayout.ScrollbarGap, g.ListScrollbar.X);
+        Assert.Equal(g.ListWell.Y, g.ListScrollbar.Y);
+        Assert.Equal(g.ListWell.Height, g.ListScrollbar.Height);
+        Assert.Equal(mainRight, g.ListScrollbar.Right);
+
+        // Nav column spans the main area; buttons in one row under it.
+        Assert.Equal(g.Search.Y, g.Nav.Y);
+        Assert.Equal(g.ListWell.Bottom, g.Nav.Bottom);
+        Assert.Equal(g.Nav.Right + HandbookLayout.NavGap, g.Search.X);
+        float by = g.Nav.Bottom + HandbookLayout.ButtonRowGap;
+        foreach (HandbookRect button in new[] { g.Pause, g.Back, g.CloseHandbook, g.Overview, g.Close })
+        {
+            Assert.Equal(by, button.Y);
+            Assert.Equal(ch, button.Height);
+        }
+        Assert.Equal(g.Nav.X, g.Pause.X);
+        Assert.Equal(g.Nav.Width, g.Pause.Width);
+        Assert.Equal(g.Search.X, g.Back.X);
+        Assert.Equal(mainRight, g.CloseHandbook.Right);
+        Assert.Equal(mainRight, g.Close.Right);
+        Assert.Equal((g.Search.X + mainRight) / 2f, g.Overview.X + g.Overview.Width / 2f);
+        Assert.Equal(by + ch + HandbookLayout.Padding, g.Height);
+
+        // Detail page: same well as the list.
+        Assert.Equal(g.ListWell, g.PageWell);
+        Assert.Equal(g.List, g.Page);
+        Assert.Equal(g.ListScrollbar, g.PageScrollbar);
+
+        // Bookmark: right end of the search row.
+        Assert.Equal(top, g.Bookmark.Y);
+        Assert.Equal(ch, g.Bookmark.Height);
+        Assert.Equal(HandbookLayout.BookmarkWidth, g.Bookmark.Width);
+        Assert.Equal(mainRight, g.Bookmark.Right);
+        Assert.Equal(g.ResultCount.Right, g.Bookmark.Right);
+        Assert.True(g.Bookmark.X >= g.Search.Right);
+    }
+
+    [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(float.NegativeInfinity)]
+    [InlineData(-10f)]
+    public void NonFiniteOrNegativeSizesCountAsZero(float bad)
+    {
+        Assert.Equal(HandbookLayout.Compute(0f, 500f, 31f), HandbookLayout.Compute(bad, 500f, 31f));
+        Assert.Equal(HandbookLayout.Compute(30f, 0f, 31f), HandbookLayout.Compute(30f, bad, 31f));
+        Assert.Equal(HandbookLayout.Compute(30f, 500f, 0f), HandbookLayout.Compute(30f, 500f, bad));
+
+        HandbookGeometry g = HandbookLayout.Compute(bad, bad, bad);
+        foreach (float v in new[] { g.Width, g.Height, g.List.Height, g.ListWell.Height, g.Search.Height, g.Nav.Y })
+        {
+            Assert.True(float.IsFinite(v) && v >= 0f, v.ToString());
+        }
+        Assert.Equal(HandbookLayout.ContentGap, g.Search.Y);
+        Assert.Equal(0f, g.List.Height);
+    }
+
+    [Theory]
+    [InlineData(4096f)]
+    [InlineData(4097f)]
+    [InlineData(1e9f)]
+    [InlineData(float.MaxValue)]
+    public void ListHeightIsCapped(float lh)
+    {
+        HandbookGeometry g = HandbookLayout.Compute(30f, lh);
+        Assert.Equal(HandbookLayout.MaxListHeight, g.List.Height);
+        Assert.Equal(HandbookLayout.MaxListHeight, g.Page.Height);
+        Assert.Equal(HandbookLayout.Compute(30f, HandbookLayout.MaxListHeight), g);
+    }
+
+    [Fact]
+    public void InitialPageScrollKeepsARememberedPosition()
+    {
+        bool called = false;
+        Assert.Equal(123f, HandbookLayout.InitialPageScroll(123f, 1000f, 500f, () => { called = true; return 0.5f; }));
+        Assert.Equal(-4f, HandbookLayout.InitialPageScroll(-4f, 1000f, 500f, () => { called = true; return 0.5f; }));
+        Assert.False(called);
+    }
+
+    [Theory]
+    [InlineData(500f, 500f)]
+    [InlineData(300f, 500f)]
+    [InlineData(float.NaN, 500f)]
+    [InlineData(1000f, float.NaN)]
+    public void InitialPageScrollIsZeroWhenThePageFits(float pageHeight, float visible)
+    {
+        bool called = false;
+        Assert.Equal(0f, HandbookLayout.InitialPageScroll(0f, pageHeight, visible, () => { called = true; return 0.5f; }));
+        Assert.False(called);
+    }
+
+    [Theory]
+    [InlineData(0.5f, 490f)]
+    [InlineData(0f, 0f)]
+    [InlineData(1f, 980f)]
+    [InlineData(-0.3f, 0f)]
+    [InlineData(float.NaN, 0f)]
+    [InlineData(float.PositiveInfinity, 0f)]
+    public void InitialPageScrollUsesTheSearchTextPosition(float rel, float expected)
+    {
+        int calls = 0;
+        Assert.Equal(expected, HandbookLayout.InitialPageScroll(0f, 1000f, 500f, () => { calls++; return rel; }), 3);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void InitialPageScrollNullDelegateThrows()
+        => Assert.Throws<ArgumentNullException>(() => HandbookLayout.InitialPageScroll(0f, 1000f, 500f, null!));
+
+    [Fact]
+    public void RectRightAndBottom()
+    {
+        var r = new HandbookRect(1f, 2f, 3f, 4f);
+        Assert.Equal(4f, r.Right);
+        Assert.Equal(6f, r.Bottom);
+    }
+}

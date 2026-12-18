@@ -43,9 +43,6 @@ internal sealed class HandbookModOwners
         }
     }
 
-    /// <summary>The mod id owning <paramref name="assembly"/>, or null when no loaded mod's systems live in it.</summary>
-    public string? ModId(Assembly? assembly) => assembly is not null && byAssembly.TryGetValue(assembly, out var mod) ? mod.Id : null;
-
     /// <summary>"Name (modid)" of the mod owning <paramref name="assembly"/>, else the assembly's simple name ("?" for null).</summary>
     public string Describe(Assembly? assembly)
     {

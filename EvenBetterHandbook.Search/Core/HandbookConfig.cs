@@ -69,13 +69,6 @@ public sealed class HandbookConfig
     public bool ReuseUnchangedPages { get; set; } = true;
 
     /// <summary>
-    /// Tell the player once per game session, in the chat, which mods patch the vanilla handbook window (<c>GuiDialogHandbook</c> /
-    /// <c>GuiDialogSurvivalHandbook</c>) in ways that do nothing while EvenBetterHandbook replaces that window. The client log names
-    /// them either way. Default true.
-    /// </summary>
-    public bool NotifyInactivePatches { get; set; } = true;
-
-    /// <summary>
     /// Log load-time measurements to client-main.log (<c>[EBH-Timing]</c> lines, <see cref="HandbookTimingFormat"/>; summarized by
     /// <c>tools/Get-LoadTimings.ps1</c>): milestones in ms since the world's LevelFinalize and the frame times until every page is ready.
     /// Default false. Also works with <see cref="Enabled"/> false: EvenBetterHandbook then only observes the vanilla handbook's load
@@ -99,7 +92,6 @@ public sealed class HandbookConfig
         result.RegisterReloadCommand = config.RegisterReloadCommand;
         result.UseIndexCache = config.UseIndexCache;
         result.ReuseUnchangedPages = config.ReuseUnchangedPages;
-        result.NotifyInactivePatches = config.NotifyInactivePatches;
         result.LogLoadTimings = config.LogLoadTimings;
         double budget = config.FrameBudgetMs;
         result.FrameBudgetMs = double.IsFinite(budget) ? Math.Clamp(budget, MinFrameBudgetMs, MaxFrameBudgetMs) : DefaultFrameBudgetMs;

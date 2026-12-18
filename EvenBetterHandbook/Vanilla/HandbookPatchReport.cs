@@ -18,8 +18,7 @@ namespace EvenBetterHandbook.Vanilla;
 /// their source method). One Notification per owner and method per session: the other mod did nothing wrong, its patch simply has
 /// nothing to act on (or acts on our list). Methods EvenBetterHandbook still calls (constructors, which the stand-in runs,
 /// <c>TriggerOnInitCustomPages</c>, <c>SetupBehaviorAndGetItemStacks</c>, <c>CreateCachedMealRecipeStacks</c>, the mod system's own
-/// lifecycle, the dialog's <c>Dispose</c>) and their compiler-generated members are not reported. <see cref="InactiveWindowPatchOwners"/>
-/// names the mods whose patches on the handbook WINDOW classes are inactive, for the player's chat notice.
+/// lifecycle, the dialog's <c>Dispose</c>) and their compiler-generated members are not reported.
 /// <para>
 /// The replacing prefixes (<see cref="ForeignPagePass"/> on <c>onCreatePagesAsync</c>, <see cref="HandbookSuppression"/>'s fallback on
 /// <c>Event_LevelFinalize</c>) also skip every vanilla method the original body would have called: those callees are listed explicitly
@@ -30,9 +29,6 @@ namespace EvenBetterHandbook.Vanilla;
 internal static class HandbookPatchReport
 {
     private static readonly Type[] Types = { typeof(ModSystemSurvivalHandbook), typeof(GuiDialogHandbook), typeof(GuiDialogSurvivalHandbook) };
-
-    /// <summary>The handbook window classes (their patches are what the player's chat notice is about).</summary>
-    private static readonly Type[] WindowTypes = { typeof(GuiDialogHandbook), typeof(GuiDialogSurvivalHandbook) };
 
     private static readonly HashSet<string> StillCalled = new(StringComparer.Ordinal)
     {
@@ -154,41 +150,6 @@ internal static class HandbookPatchReport
                     }
                 }
             }
-        }
-    }
-
-    /// <summary>
-    /// The mods (named by <paramref name="owners"/>: "Name (modid)", else the patch's assembly or Harmony id) with a patch of any kind
-    /// on a handbook window method (<c>GuiDialogHandbook</c> / <c>GuiDialogSurvivalHandbook</c>, their compiler-generated members
-    /// included) that does nothing while EvenBetterHandbook replaces the window, distinct, sorted. Property accessors are left out (the
-    /// stand-in still answers them; a patch there is harmless either way). Never throws (empty on failure).
-    /// </summary>
-    public static IReadOnlyList<string> InactiveWindowPatchOwners(HandbookModOwners owners)
-    {
-        try
-        {
-            var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach ((MethodBase method, _) in BypassedMethods(WindowTypes))
-            {
-                if (method.IsSpecialName || Harmony.GetPatchInfo(method) is not { } info)
-                {
-                    continue;
-                }
-                foreach (Patch patch in info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers))
-                {
-                    if (string.IsNullOrEmpty(patch.owner) || string.Equals(patch.owner, EvenBetterHandbookModSystem.HarmonyId, StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-                    string? modId = owners.ModId(patch.PatchMethod?.DeclaringType?.Assembly);
-                    names.Add(modId is not null ? owners.Describe(patch.PatchMethod) : patch.owner);
-                }
-            }
-            return names.ToArray();
-        }
-        catch (Exception)
-        {
-            return Array.Empty<string>();
         }
     }
 

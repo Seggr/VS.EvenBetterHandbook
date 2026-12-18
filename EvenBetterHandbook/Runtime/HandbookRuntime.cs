@@ -398,45 +398,8 @@ internal sealed class HandbookRuntime : IDisposable
         RegisterReloadCommand();
         BetterHandbookCompat.OnHandbookBuilt(capi, logger, once);
         HandbookPatchReport.Log(logger, once, config.RunForeignPagePatches);
-        NotifyInactivePatches();
         NotifyChanged();
     }
-
-    /// <summary>
-    /// Once per game session (config <c>NotifyInactivePatches</c>, default on): a chat line naming the mods whose patches on the vanilla
-    /// handbook window do nothing under EvenBetterHandbook (<see cref="HandbookPatchReport.InactiveWindowPatchOwners"/>), a few seconds
-    /// after LevelFinalize so it lands in the chat the player sees. Never throws.
-    /// </summary>
-    private void NotifyInactivePatches()
-    {
-        if (!config.NotifyInactivePatches || !once.First("inactive-patches-chat"))
-        {
-            return;
-        }
-        try
-        {
-            modOwners ??= new HandbookModOwners(capi);
-            IReadOnlyList<string> mods = HandbookPatchReport.InactiveWindowPatchOwners(modOwners);
-            if (mods.Count == 0)
-            {
-                return;
-            }
-            string message = HandbookText.L("inactive-patches", string.Join(", ", mods));
-            capi.World.RegisterCallback(_ =>
-            {
-                if (!disposed && !fellBack)
-                {
-                    capi.ShowChatMessage(message);
-                }
-            }, InactivePatchNoticeDelayMs);
-        }
-        catch (Exception ex)
-        {
-            logger.VerboseDebug("[EvenBetterHandbook] the inactive patch notice failed: {0}", ex.Message);
-        }
-    }
-
-    private const int InactivePatchNoticeDelayMs = 3000;
 
     /// <summary>Separate and never inlined: the place that JIT-compiles against the Lucene-backed types.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]

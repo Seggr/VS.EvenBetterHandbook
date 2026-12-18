@@ -489,7 +489,18 @@ internal sealed class PlainHandbookDialog : GuiDialog
     {
         if (overview?.GetDropDown(CategoryKey) is { } dropdown)
         {
-            dropdown.Enabled = HandbookItemCategories.AppliesTo(category) && categoryValues.Length > 1;
+            bool enabled = HandbookItemCategories.AppliesTo(category) && categoryValues.Length > 1;
+            dropdown.Enabled = enabled;
+            // Vanilla 1.22.7 GuiElementDropDown.Enabled recomposes the shown value BEFORE it stores the new state, and that compose sets
+            // Font.Color alpha to 0.35 while the OLD state is disabled and never sets it back. So disabled -> enabled (the dropdown is
+            // disabled while the build has no categories yet, or on a tab the filter does not apply to) leaves the font dimmed for
+            // good, and the list menu shares that CairoFont instance: the open list and the shown value then draw greyed out, unlike
+            // the search options list. Undo it once enabled and recompose the shown value (the list recomposes when it opens).
+            if (enabled && dropdown.Font.Color[3] != GuiStyle.DialogDefaultTextColor[3])
+            {
+                dropdown.Font.Color[3] = GuiStyle.DialogDefaultTextColor[3];
+                dropdown.SetSelectedIndex(dropdown.listMenu.SelectedIndex);
+            }
         }
     }
 

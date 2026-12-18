@@ -686,9 +686,7 @@ API. EvenBetterHandbook replaces the handbook *window* and *search*, not the pag
   `OnTabClicked`, `initOverviewGui`, `initDetailGui`, `genTabs`, `initCustomPages`, `loadEntries`, `LoadPages_Async`,
   `OpenDetailPageFor`, `OnGuiOpened`, `OnGuiClosed` and `OnRenderGUI`, and their lambdas. It also covers patches on
   `GuiDialog.RegexFromSearchText` / `CountMatches` meant to change the handbook search: EvenBetterHandbook's search is its own
-  (Lucene). Each such patch is named once per session in the log. The player also gets one chat line per game session naming the
-  mods whose handbook-window patches are inactive. Turn it off with `NotifyInactivePatches: false` in
-  `ModConfig/evenbetterhandbook.json`. Calling the stand-in's non-virtual `Search`, `selectTab`, `ReloadPage` or `FilterItems` is not
+  (Lucene). Each such patch is named once per session in the log. Calling the stand-in's non-virtual `Search`, `selectTab`, `ReloadPage` or `FilterItems` is not
   supported (they work on vanilla's composers, which the stand-in never builds). Use `HandbookApi.Open(searchText)` /
   `SelectTab(tabCode)` instead.
 - **`capi.OpenedGuis`** contains EvenBetterHandbook's own window (`PlainHandbookDialog`) or the skin presenter's window, never a

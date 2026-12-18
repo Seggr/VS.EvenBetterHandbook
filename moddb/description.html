@@ -1,0 +1,104 @@
+<!-- Replace every IMAGE-HOST below with the URLs of the uploaded screenshots, and GITHUB-REPO with the repository URL. -->
+<h2>EvenBetterHandbook &ndash; a Lucene-powered handbook search. Client-side only.</h2>
+
+<p>The vanilla handbook is a fine book. It is just slow to open in a large modpack, and it reads every page again each time you type a letter. EvenBetterHandbook replaces the handbook window and its search with an indexed one, builds the pages progressively so you can search while they load, and keeps a cache between sessions so unchanged pages don't have to be built again.</p>
+
+<h3>Why it's faster</h3>
+
+<p>All numbers below are from one test setup: a large modpack with roughly 16,700 handbook stacks, Vintage Story 1.22.7.</p>
+
+<ul>
+<li><strong>Time to searchable</strong> &ndash; Vanilla lists and searches nothing until its entire page build has finished, which on that setup took 66&ndash;113 s after world load. EvenBetterHandbook makes page names searchable about 10&ndash;16 s in. With a warm cache, the full text of about 14,400 pages is searchable about 2 s after world load.</li>
+<li><strong>The search itself</strong> &ndash; Vanilla runs a regular expression over the title and body of every page on every search: a linear scan. EvenBetterHandbook keeps an in-memory Lucene.NET index (whitespace tokenizer, lower-casing, ASCII folding; fields for title, body, components, keywords and category) and uses it only to find candidate pages. Vanilla's exact match and sort rules are then applied to just those candidates, so you get the same results in the same order without scanning everything. In a synthetic test, 20,000 pages index in under 5 s and the median typical query takes under 50 ms.</li>
+<li><strong>Incremental on-disk cache</strong> &ndash; Every handbook stack gets an XxHash64 fingerprint of its inputs, stored in one shard per mod domain (about 2.85 MB for about 15,400 pages). The cache is shared by all your worlds. Item pages whose fingerprint hasn't changed are rebuilt from the cache without running the vanilla page constructor, which takes the item page stage from about 13&ndash;15 s down to about 2 s. Only the pages of new or changed mods are built again.</li>
+<li><strong>Work kept off the main thread</strong> &ndash; Titles and page stubs are made on the main thread under a per-frame time budget (3 ms by default). The recipe stage and the item pages run on worker threads, and index writes go through a dedicated writer thread. Recipe ingredient matches are cached per fingerprint too.</li>
+</ul>
+
+<p>To be clear about what this doesn't do: building every page still takes about as long as it always did, and your world doesn't load any faster. The difference is that you can use the handbook during the build, and searching doesn't scan every page. The search also isn't fuzzy: it matches what vanilla matches.</p>
+
+<p><em>These numbers come from one machine and will be refined.</em></p>
+
+<h3>Screenshots</h3>
+
+<p><img src="https://IMAGE-HOST/handbook-overview.png" alt="The EvenBetterHandbook window with the Tutorials, Everything, Bookmarks, Guides and Blocks and Items tabs and a counter of 15,386 pages"></p>
+<p><em>The handbook window. Tutorials are pinned at the top, and the counter shows 15,386 pages.</em></p>
+
+<p><img src="https://IMAGE-HOST/search-scope-menu.png" alt="The search options menu next to the search box, offering Everything, Title, Components and Body"></p>
+<p><em>The gear menu next to the search box picks what to search: Everything, Title, Components or Body.</em></p>
+
+<p><img src="https://IMAGE-HOST/category-filter.png" alt="The category dropdown listing the vanilla categories and one Mod entry per installed mod"></p>
+<p><em>The category filter: the vanilla categories, plus a "Mod: &lt;name&gt;" entry for each mod.</em></p>
+
+<p><img src="https://IMAGE-HOST/item-page.png" alt="An item page in the handbook with a Bookmark button"></p>
+<p><em>An item page with its Bookmark button.</em></p>
+
+<h3>Features</h3>
+
+<ul>
+<li><strong>Replacement handbook window</strong> &ndash; Same handbook, new window. The title bar shows how far the build has got (names, recipes, pages, components) until the full text is ready.</li>
+<li><strong>Tiered results</strong> &ndash; Results are grouped: tutorials first, then title matches, component matches and body matches. Each page appears only once, in the first group it qualifies for.</li>
+<li><strong>Search scope</strong> &ndash; Choose Everything, Title, Components or Body from the menu next to the search box.</li>
+<li><strong>Components search</strong> &ndash; Finds pages by recipe ingredient or output across grid, smithing, clayforming, knapping, barrel, cooking, meal and pie, alloy and smelting recipes. Search "copper" in Components and you get the pages whose recipes use or produce it, not every page that mentions it in passing.</li>
+<li><strong>Category filter</strong> &ndash; The vanilla categories, plus one "Mod: &lt;name&gt;" category per mod, for when you want to see everything a single mod adds.</li>
+<li><strong>Guides tab</strong> &ndash; The guide pages get their own tab.</li>
+<li><strong>Bookmarks</strong> &ndash; Bookmark any page and find it again on the Bookmarks tab. Bookmarks are global and shared across worlds; they're saved in <code>ModConfig/evenbetterhandbook-bookmarks.json</code>.</li>
+<li><strong>Everything else works as before</strong> &ndash; Back/forward history, <code>H</code> and <code>Shift+H</code>, and <code>handbook://</code> and <code>handbooksearch://</code> links all behave as they do in vanilla.</li>
+</ul>
+
+<h3>How vanilla does it vs. how this does it</h3>
+
+<table>
+<thead>
+<tr><th></th><th>Vanilla</th><th>EvenBetterHandbook</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>When pages become searchable</strong></td><td>After the whole page build has finished</td><td>Progressively: names first, then full text as pages are built (immediately for cached pages)</td></tr>
+<tr><td><strong>How a search runs</strong></td><td>A regex over the title and body of every page</td><td>A Lucene.NET index finds candidates; vanilla's match rules are applied to those candidates only</td></tr>
+<tr><td><strong>Result order</strong></td><td>Vanilla's ranking</td><td>The same ranking, grouped into tiers (Tutorials, Title, Components, Body)</td></tr>
+<tr><td><strong>Page building</strong></td><td>On a background thread pool; the handbook shows nothing until it ends</td><td>Titles under a per-frame budget, recipes and item pages on worker threads, index writes on their own thread</td></tr>
+<tr><td><strong>Between sessions and worlds</strong></td><td>Every page is rebuilt on every load</td><td>An on-disk cache shared by all worlds; unchanged item pages are restored from it</td></tr>
+<tr><td><strong>Filters and grouping</strong></td><td>Tabs and item categories</td><td>Tabs, item categories, per-mod categories, search scope, a Guides tab and a Bookmarks tab</td></tr>
+</tbody>
+</table>
+
+<p>Vanilla isn't doing anything wrong. It builds pages on a background thread pool too (<code>LoadPages_Async</code>), but it lists nothing until the whole build ends, rebuilds every page on every load because there's no cache, and answers each search with a linear regex scan. EvenBetterHandbook builds progressively, searches through an index while keeping vanilla's ranking, and only rebuilds what changed.</p>
+
+<h3>Compatibility</h3>
+
+<ul>
+<li><strong>Client-only</strong> &ndash; Not needed on the server, and it works on any server, with or without the mod.</li>
+<li><strong>Mods that add handbook content</strong> &ndash; Mods that use the normal handbook API keep working: custom pages, JSON pages, page subclasses, handbook attributes, and postfixes on <code>onCreatePagesAsync</code> (for example A Culinary Artillery and Combat Overhaul).</li>
+<li><strong>Mods that patch the vanilla handbook window</strong> &ndash; These are bypassed by design, because that window never opens. Each one is named once in the client log. Their other features aren't affected.</li>
+<li><strong>Attribute Rendering Library</strong> &ndash; Its handbook search exclusions are honoured: pages it excludes stay out of EvenBetterHandbook's lists, whether you search or browse.</li>
+<li><strong>Better Handbook</strong> &ndash; Can be installed alongside the other "Better Handbook" mod (mod id <code>betterhandbook</code>). Its features inside the handbook window are inactive while this mod runs.</li>
+<li><strong>Skins</strong> &ndash; BetterUIX skin support through a public API.</li>
+<li><strong>Safety net</strong> &ndash; If the handbook can't be built, the mod steps aside and the vanilla handbook comes back for that session.</li>
+</ul>
+
+<div class="spoiler"><div class="spoiler-toggle">Configuration</div><div class="spoiler-text">
+<p>The settings are in <code>ModConfig/evenbetterhandbook.json</code>, which is created on first run.</p>
+<ul>
+<li><strong>Enabled</strong> (default <code>true</code>) &ndash; The master switch. With <code>false</code> the mod does nothing at all and the vanilla handbook stays exactly as it is.</li>
+<li><strong>RunForeignPagePatches</strong> (default <code>true</code>) &ndash; Runs other mods' patches on vanilla's page list builder (<code>onCreatePagesAsync</code>, used by mods that add recipe pages or group item pages) once the pages are built, so those mods can still change the list. With <code>false</code> their changes are left out, and that is logged.</li>
+<li><strong>FrameBudgetMs</strong> (default <code>3</code>, range 0.5&ndash;50) &ndash; How many milliseconds per frame the main thread spends building and indexing pages.</li>
+<li><strong>IndexBatchSize</strong> (default <code>500</code>, range 25&ndash;5000) &ndash; How many pages go to the background indexer in each batch.</li>
+<li><strong>RegisterReloadCommand</strong> (default <code>true</code>) &ndash; Registers the <code>.debug reloadhandbook</code> command.</li>
+<li><strong>UseIndexCache</strong> (default <code>true</code>) &ndash; Keeps the indexed pages on disk and loads them at world load, so the full text of unchanged pages is searchable straight away while the pages are rebuilt. With <code>false</code> nothing is read or written and no fingerprints are computed.</li>
+<li><strong>ReuseUnchangedPages</strong> (default <code>true</code>) &ndash; Needs UseIndexCache. Makes item pages whose fingerprint is unchanged from the cached text instead of running vanilla's item page constructor. The result is still a genuine vanilla item page, and its description is rendered live when you open it. This turns itself off for the session, with a log line, if another mod patches the item page constructor.</li>
+<li><strong>LogLoadTimings</strong> (default <code>false</code>) &ndash; Writes load-time measurements (<code>[EBH-Timing]</code> lines) to <code>client-main.log</code>. This also works with Enabled set to <code>false</code>, in which case it only measures the vanilla handbook.</li>
+</ul>
+<p>Command: <code>.debug reloadhandbook [full|verifyrecipes]</code> reloads the handbook pages. <code>full</code> builds every page again without the cache. <code>verifyrecipes</code> checks the recipe ingredient cache against a full matching and writes the result to the client log; it only runs once the handbook build has finished.</p>
+</div></div>
+
+<h3>Installation</h3>
+
+<ol>
+<li>Download the zip.</li>
+<li>Put it, still zipped, in your <code>Mods</code> folder (<code>%appdata%\VintagestoryData\Mods</code> on Windows).</li>
+<li>Start the game. You only need it on the client; the server doesn't need it.</li>
+<li>Optional: once the game has run, adjust <code>ModConfig/evenbetterhandbook.json</code> to your liking.</li>
+</ol>
+
+<h3>For modders and skin authors</h3>
+
+<p>EvenBetterHandbook has a public, versioned API that skins and other mods can find by reflection, with no compile-time reference. It's documented in <a href="https://GITHUB-REPO/docs/API.md">docs/API.md</a>.</p>

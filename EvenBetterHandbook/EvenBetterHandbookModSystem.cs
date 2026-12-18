@@ -27,6 +27,9 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
     private Harmony? harmony;
     private HandbookRuntime? runtime;
 
+    /// <summary>EvenBetterHandbook's logger (<see cref="HandbookLog"/>: one <c>[EvenBetterHandbook]</c> prefix per line); null before StartClientSide.</summary>
+    private HandbookLog? log;
+
     public override bool ShouldLoad(EnumAppSide forSide) => forSide == EnumAppSide.Client;
 
     /// <summary>After vanilla's survival handbook mod system (default 0.1).</summary>
@@ -34,13 +37,14 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
 
     public override void StartClientSide(ICoreClientAPI api)
     {
-        ILogger logger = Mod.Logger;
+        // The raw client logger wrapped once: Mod.Logger would add its own [evenbetterhandbook] in front of EvenBetterHandbook's prefix.
+        ILogger logger = log = new HandbookLog(api.Logger);
 
         // Which build is loaded: version + git stamp (branch@hash[-dirty], see EvenBetterHandbook.csproj EvenBetterHandbookBuildStamp).
         // Builds from different checkouts share one zip name, so this line is the only way to tell them apart in client-main.log.
         string stamp = typeof(EvenBetterHandbookModSystem).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .FirstOrDefault(a => a.Key == "EvenBetterHandbook.BuildStamp")?.Value ?? "unknown";
-        logger.Notification("[EvenBetterHandbook] EvenBetterHandbook loaded (version {0}, build {1})", Mod.Info?.Version ?? "?", stamp);
+        logger.Notification("EvenBetterHandbook loaded (version {0}, build {1})", Mod.Info?.Version ?? "?", stamp);
 
         // Lucene.NET ships inside EvenBetterHandbook.dll (resources EvenBetterHandbook.Deps.*.dll); the module initializer already
         // installed the resolver, this binds the logger (a load failure leaves the vanilla handbook in place).
@@ -50,7 +54,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         string version = Mod.Info?.Version ?? "?";
         if (!config.Enabled)
         {
-            logger.Notification("[EvenBetterHandbook] disabled in ModConfig/{0}; the vanilla handbook runs.", HandbookConfig.FileName);
+            logger.Notification("disabled in ModConfig/{0}; the vanilla handbook runs.", HandbookConfig.FileName);
             if (config.LogLoadTimings)
             {
                 StartVanillaTimings(api, logger, version);
@@ -70,7 +74,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         }
         catch (Exception ex)
         {
-            logger.Error("[EvenBetterHandbook] starting failed; the vanilla handbook runs: {0}", ex);
+            logger.Error("starting failed; the vanilla handbook runs: {0}", ex);
             runtime = null;
             // Full restore: vanilla's LevelFinalize handler goes back into its slot if the suppression had replaced it (Reset alone would
             // leave vanilla's handbook unbuilt).
@@ -87,7 +91,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
             }
             catch (Exception undoEx)
             {
-                logger.Error("[EvenBetterHandbook] restoring the vanilla handbook build failed: {0}", undoEx);
+                logger.Error("restoring the vanilla handbook build failed: {0}", undoEx);
                 HandbookSuppression.Reset();
             }
         }
@@ -95,7 +99,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         {
             // EvenBetterHandbook did not start (vanilla builds the handbook): mode=ebh lines would be mislabelled.
             HandbookLoadTimings.Stop();
-            logger.Notification("[EvenBetterHandbook] load timings off: EvenBetterHandbook did not start (set Enabled false to measure vanilla).");
+            logger.Notification("load timings off: EvenBetterHandbook did not start (set Enabled false to measure vanilla).");
         }
     }
 
@@ -113,7 +117,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         }
         catch (Exception ex)
         {
-            logger.Warning("[EvenBetterHandbook] load timings could not start; the vanilla handbook is not affected: {0}", ex.Message);
+            logger.Warning("load timings could not start; the vanilla handbook is not affected: {0}", ex.Message);
         }
     }
 
@@ -124,7 +128,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
             HandbookConfig? loaded = api.LoadModConfig<HandbookConfig>(HandbookConfig.FileName);
             if (loaded is not null && HandbookConfig.NeedsNormalizing(loaded))
             {
-                logger.Warning("[EvenBetterHandbook] ModConfig/{0}: FrameBudgetMs / IndexBatchSize out of range; using the nearest allowed value.",
+                logger.Warning("ModConfig/{0}: FrameBudgetMs / IndexBatchSize out of range; using the nearest allowed value.",
                     HandbookConfig.FileName);
             }
             HandbookConfig config = HandbookConfig.Normalized(loaded);
@@ -134,7 +138,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         }
         catch (Exception ex)
         {
-            logger.Warning("[EvenBetterHandbook] ModConfig/{0} could not be read; using the defaults (the file is left as it is): {1}",
+            logger.Warning("ModConfig/{0} could not be read; using the defaults (the file is left as it is): {1}",
                 HandbookConfig.FileName, ex.Message);
             return new HandbookConfig();
         }
@@ -149,7 +153,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         }
         catch (Exception ex)
         {
-            Mod.Logger.Warning("[EvenBetterHandbook] disposing failed: {0}", ex.Message);
+            log?.Warning("disposing failed: {0}", ex.Message);
         }
         runtime = null;
         // The public API is per game session: registrations, presenters and event subscriptions (Changed included) end with it, also
@@ -162,7 +166,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         }
         catch (Exception ex)
         {
-            Mod.Logger.Warning("[EvenBetterHandbook] clearing the handbook API registrations failed: {0}", ex.Message);
+            log?.Warning("clearing the handbook API registrations failed: {0}", ex.Message);
         }
         if (harmony is not null)
         {
@@ -173,7 +177,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
             }
             catch (Exception ex)
             {
-                Mod.Logger.Warning("[EvenBetterHandbook] removing EvenBetterHandbook's patches failed: {0}", ex.Message);
+                log?.Warning("removing EvenBetterHandbook's patches failed: {0}", ex.Message);
             }
             ForeignPagePass.OnUnpatched();
             ForeignPassProbe.OnUnpatched();

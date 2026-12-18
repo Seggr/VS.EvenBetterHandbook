@@ -17,13 +17,12 @@ namespace EvenBetterHandbook.Ui;
 
 /// <summary>
 /// EvenBetterHandbook's own handbook window, used when no skin presenter is registered. Vanilla's survival handbook behaviour (VS
-/// 1.22.7 <c>GuiDialogHandbook</c> / <c>GuiDialogSurvivalHandbook</c>) in the LAYOUT of the BetterUIX handbook window
-/// (<see cref="HandbookLayout"/>: category tabs and the Pause game switch in a column inside the window, search row with the search
-/// options button inside the search box, category dropdown and result count, list or page well, one button row; the index status line
-/// in the title bar) with the plain
-/// vanilla look (vanilla dialog background, title bar, vertical tabs, text input, icon button, dropdown, inset, flat list, scrollbar and
-/// small buttons). Differences from vanilla: the list comes from the Lucene index, grouped (<see cref="HandbookSession.SearchGroups"/>:
-/// tutorials, title, component and text matches under small header rows; a browse lists tutorials first), is usable while the pages are
+/// 1.22.7 <c>GuiDialogHandbook</c> / <c>GuiDialogSurvivalHandbook</c>) on one grid (<see cref="HandbookLayout"/>: a left column with
+/// the category tabs and the Pause game switch under them at the same x and width; a main column with the top bar (search box with the
+/// search options button inside it, category dropdown), the list or page well and the button row (Back, result count, Close Handbook);
+/// the index status line in the title bar) with the plain vanilla look (vanilla dialog background, title bar, vertical tabs, text
+/// input, icon button, dropdown, inset, flat list, scrollbar and small buttons). Differences from vanilla: the list comes from the
+/// Lucene index, grouped (<see cref="HandbookSession.SearchGroups"/>: tutorials, title, component and text matches under small header rows; a browse lists tutorials first), is usable while the pages are
 /// still being built, refreshes itself as the index grows (keeping the first row in view), can be narrowed to an item category and to
 /// one searched field (both remembered in client settings), and the title bar shows how far the build is (nothing once it is ready).
 /// <list type="bullet">
@@ -68,6 +67,16 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private const string CategoryKey = "itemcategory";
     private const string SearchOptionsKey = "searchoptions";
     private const string SearchOptionsMenuKey = "searchoptionsmenu";
+    private const string SearchOptionsHoverKey = "searchoptionshover";
+
+    /// <summary>The search options button's icon (a gear drawn by <see cref="DrawSearchOptionsIcon"/>; vanilla has no options icon).</summary>
+    private const string SearchOptionsIcon = "evenbetterhandbook-searchoptions";
+
+    /// <summary>Width of the search options button's hover text.</summary>
+    private const int SearchOptionsHoverWidth = 250;
+
+    /// <summary>The result count's text top inside its button row cell (centres vanilla's detail font in a control-high row).</summary>
+    private const float CountTextTop = 7f;
 
     private const long PollIntervalMs = 250;
 
@@ -92,6 +101,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private HandbookSearchScope scope;
     private string[] categoryValues = { "" };
     private GuiElementListMenu? searchOptionsMenu;
+    /// <summary>The search options button asked to open the list; opened once the press is fully handled (<see cref="OpenPendingSearchOptions"/>).</summary>
+    private bool searchOptionsOpenPending;
     private long categoriesSeenRevision = -1;
 
     private long lastPollMs;
@@ -209,12 +220,46 @@ internal sealed class PlainHandbookDialog : GuiDialog
             {
                 DataInt = i,
                 Name = Lang.Get(tabs[i].LangKey),
-                PaddingTop = tabs[i].GapBefore,
+                // One contiguous column: vanilla's group gap before "Everything" (HandbookTab.GapBefore, 20 SCREEN pixels: the tabs
+                // add PaddingTop unscaled) is left out here; the tabs sit inside the window, not hanging off its left edge as in vanilla.
+                PaddingTop = 0,
                 CategoryCode = tabs[i].CategoryCode,
             };
         }
         return guiTabs;
     }
+
+    /// <summary>The Pause game switch's and the Bookmark switch's font: the button row's font (vanilla <c>AddSmallButton</c>).</summary>
+    private static CairoFont SwitchFont() => CairoFont.SmallButtonText();
+
+    /// <summary>
+    /// The nav column width for <paramref name="guiTabs"/> (<see cref="HandbookLayout.NavColumnWidth"/>): as wide as vanilla's vertical
+    /// tabs draw (measured with their font, vanilla <c>AddVerticalTabs</c>: detail text at 17), so they start on the column's left edge
+    /// like the Pause game switch under them. <see cref="HandbookLayout.NavWidth"/> when it cannot be measured.
+    /// </summary>
+    private float NavColumnWidth(GuiTab[] guiTabs)
+    {
+        try
+        {
+            double scale = RuntimeEnv.GUIScale;
+            CairoFont tabFont = CairoFont.WhiteDetailText().WithFontSize(17f);
+            double widest = 0;
+            foreach (GuiTab tab in guiTabs)
+            {
+                widest = Math.Max(widest, tabFont.GetTextExtents(tab.Name ?? "").Width);
+            }
+            double pause = ShowsPause ? SwitchFont().GetTextExtents(Lang.Get("Pause game")).Width : 0;
+            return HandbookLayout.NavColumnWidth(widest, pause, scale);
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the category tabs", ex);
+            return HandbookLayout.NavWidth;
+        }
+    }
+
+    /// <summary>Both pages' geometry: the default sizes with the nav column fitted to <paramref name="guiTabs"/>.</summary>
+    private HandbookGeometry Geometry(GuiTab[] guiTabs) => HandbookLayout.Compute(navWidth: NavColumnWidth(guiTabs));
 
     /// <summary>Background, title bar, category tabs and the Pause switch; leaves the composer inside the background's child elements.</summary>
     private GuiComposer BeginFrame(string key, HandbookGeometry g, GuiTab[] guiTabs, bool onDetail)
@@ -232,7 +277,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
         composer.AddDynamicText(TitleStatus(), titleStatusFont, B(titleStatusText), TitleStatusKey);
         if (ShowsPause)
         {
-            composer.AddToggleButton(Lang.Get("Pause game"), CairoFont.WhiteDetailText(), OnTogglePause, B(g.Pause), PauseKey);
+            composer.AddToggleButton(Lang.Get("Pause game"), SwitchFont(), OnTogglePause, B(g.Pause), PauseKey);
         }
         return composer;
     }
@@ -250,11 +295,14 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private void ComposeOverview()
     {
         overview = null;
-        HandbookGeometry g = HandbookLayout.Compute();
+        searchOptionsMenu = null;
+        searchOptionsOpenPending = false;
         GuiTab[] guiTabs = BuildTabs(out int selected);
+        HandbookGeometry g = Geometry(guiTabs);
         GuiComposer composer = BeginFrame(OverviewComposerKey, g, guiTabs, onDetail: false);
+        RegisterSearchOptionsIcon();
 
-        HandbookRect count = g.ResultCount with { Y = g.ResultCount.Y + 7f, Height = Math.Max(1f, g.ResultCount.Height - 7f) };
+        HandbookRect count = g.ResultCount with { Y = g.ResultCount.Y + CountTextTop, Height = Math.Max(1f, g.ResultCount.Height - CountTextTop) };
         ElementBounds listBounds = B(g.List);
         ElementBounds listClip = listBounds.ForkBoundingParent();
         (string[] categoryCodes, string[] categoryNames) = VisibleCategoryOptions();
@@ -271,16 +319,20 @@ internal sealed class PlainHandbookDialog : GuiDialog
             // the open options list, which is focused while open, then loses the focus and closes (vanilla: an element after the one
             // that handled the press loses its focus). Then the options list: its bounds are the search box row
             // (HandbookLayout.SearchOptionsMenu), so its open list starts BELOW the search box and never covers the input, and it takes
-            // no press while closed; it comes before the dropdown and the result list it opens over. The input's text stops left of
-            // the button (SetSearchTextSpacing, between AddTextInput and Compose).
-            .AddIconButton("menuicon", OnSearchOptions, B(g.SearchOptions), SearchOptionsKey)
+            // no press while closed; it comes before the dropdown and the result list it opens over. The button does NOT open the list
+            // inside its press: the composer goes on handing the same press to the elements after the one that handled it and takes
+            // the focus from each of them, which would close the list again at once (OnSearchOptions / OpenPendingSearchOptions).
+            // The input's text stops left of the button (SetSearchTextSpacing, between AddTextInput and Compose).
+            .AddIconButton(SearchOptionsIcon, OnSearchOptions, B(g.SearchOptions), SearchOptionsKey)
             .AddTextInput(B(g.SearchInput), OnSearchChanged, CairoFont.WhiteSmallishText(), SearchKey);
         searchTextSpacing = HandbookLayout.SearchTextSpacing(g);
         SetSearchTextSpacing(composer.GetTextInput(SearchKey), searchTextSpacing);
         composer
             .AddInteractiveElement(optionsMenu, SearchOptionsMenuKey)
+            // Takes no press (vanilla hover text), so its place in the press order does not matter.
+            .AddAutoSizeHoverText(HandbookText.L("search-options"), CairoFont.WhiteDetailText(), SearchOptionsHoverWidth, B(g.SearchOptions), SearchOptionsHoverKey)
             .AddDropDown(categoryCodes, categoryNames, categoryIndex, OnItemCategoryChanged, B(g.CategoryFilter), CairoFont.WhiteSmallText(), CategoryKey)
-            .AddDynamicText("", CairoFont.WhiteDetailText().WithOrientation(EnumTextOrientation.Right), B(count), CountKey)
+            .AddDynamicText("", CairoFont.WhiteDetailText().WithOrientation(EnumTextOrientation.Center), B(count), CountKey)
             .AddInset(B(g.ListWell), 3)
             .BeginClip(listClip)
             .AddInteractiveElement(new HandbookFlatList(capi, listBounds, OnListClick, shown), ListKey)
@@ -467,7 +519,14 @@ internal sealed class PlainHandbookDialog : GuiDialog
         search.SetPlaceHolderText(text);
     }
 
-    /// <summary>The search options button: opens the scope list under it (a vanilla list menu; it closes when it loses the focus).</summary>
+    /// <summary>
+    /// The search options button: closes the scope list when it is open, else asks for it to open under the button
+    /// (<see cref="OpenPendingSearchOptions"/>, once the press is fully handled).
+    /// Opening it here would not last: VS 1.22.7 <c>GuiComposer.OnMouseDown</c> hands the press to every interactive element in the
+    /// order they were added and, once one has handled it, calls <c>OnFocusLost</c> on every later element that has the focus. The
+    /// list comes after this button and closes in <c>OnFocusLost</c>, so a list opened and focused in this handler was closed again by
+    /// the same press (the button seemed to do nothing).
+    /// </summary>
     private void OnSearchOptions(bool on)
     {
         try
@@ -478,7 +537,34 @@ internal sealed class PlainHandbookDialog : GuiDialog
             }
             if (menu.IsOpened)
             {
+                searchOptionsOpenPending = false;
                 overview.UnfocusOwnElements();
+                return;
+            }
+            searchOptionsOpenPending = true;
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the search options", ex);
+        }
+    }
+
+    /// <summary>
+    /// Opens the scope list the search options button asked for (<see cref="OnSearchOptions"/>): after the composer's press handling
+    /// (<see cref="OnMouseDown"/>) or, for the keyboard, on the next frame. The list is a vanilla list menu: focused while open, it closes
+    /// when it loses the focus (a press anywhere else in the window).
+    /// </summary>
+    private void OpenPendingSearchOptions()
+    {
+        if (!searchOptionsOpenPending)
+        {
+            return;
+        }
+        searchOptionsOpenPending = false;
+        try
+        {
+            if (searchOptionsMenu is not { } menu || overview is null || !ReferenceEquals(SingleComposer, overview) || menu.IsOpened)
+            {
                 return;
             }
             menu.SetSelectedIndex(Math.Max(0, HandbookSearchScopes.Ordered.ToList().IndexOf(scope)));
@@ -489,6 +575,52 @@ internal sealed class PlainHandbookDialog : GuiDialog
         {
             LogFailure("the search options", ex);
         }
+    }
+
+    public override void OnMouseDown(MouseEvent args)
+    {
+        base.OnMouseDown(args);
+        OpenPendingSearchOptions();
+    }
+
+    /// <summary>Registers the search options icon with the client's icon set (idempotent; <see cref="DrawSearchOptionsIcon"/>).</summary>
+    private void RegisterSearchOptionsIcon()
+    {
+        try
+        {
+            capi.Gui.Icons.CustomIcons[SearchOptionsIcon] = DrawSearchOptionsIcon;
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the search options icon", ex);
+        }
+    }
+
+    /// <summary>The search options icon: a gear (<see cref="HandbookIconShapes.GearOutline"/> with its hole), filled in the button's text colour.</summary>
+    private static void DrawSearchOptionsIcon(Cairo.Context ctx, int x, int y, float width, float height, double[] rgba)
+    {
+        IReadOnlyList<(double X, double Y)> outline = HandbookIconShapes.GearOutline(x, y, width, height);
+        if (outline.Count == 0)
+        {
+            return;
+        }
+        (double hx, double hy, double hr) = HandbookIconShapes.GearHole(x, y, width, height);
+        ctx.Save();
+        ctx.NewPath();
+        ctx.MoveTo(outline[0].X, outline[0].Y);
+        for (int i = 1; i < outline.Count; i++)
+        {
+            ctx.LineTo(outline[i].X, outline[i].Y);
+        }
+        ctx.ClosePath();
+        ctx.NewSubPath();
+        ctx.Arc(hx, hy, hr, 0, 2 * Math.PI);
+        ctx.ClosePath();
+        ctx.FillRule = Cairo.FillRule.EvenOdd;
+        double[] color = rgba is { Length: >= 4 } ? rgba : GuiStyle.DialogDefaultTextColor;
+        ctx.SetSourceRGBA(color[0], color[1], color[2], color[3]);
+        ctx.Fill();
+        ctx.Restore();
     }
 
     private void OnSearchScopeSelected(string code, bool selected)
@@ -528,8 +660,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
             history.Back();
             return;
         }
-        HandbookGeometry g = HandbookLayout.Compute();
         GuiTab[] guiTabs = BuildTabs(out int selected);
+        HandbookGeometry g = Geometry(guiTabs);
 
         capi.World?.FrameProfiler?.Mark("evenbetterhandbook-opendetailpage-1");
         // CreateCompo disposes the previous composer of this name: drop our reference first, assign after a successful compose.
@@ -539,7 +671,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
         detailCode = null;
         GuiComposer composer = BeginFrame(DetailComposerKey, g, guiTabs, onDetail: true);
         // Header row: the Bookmark switch (pressed = bookmarked), like vanilla's Pause game switch.
-        composer.AddToggleButton(HandbookText.L("bookmark"), CairoFont.WhiteDetailText(), OnToggleBookmark, B(g.Bookmark), BookmarkKey);
+        composer.AddToggleButton(HandbookText.L("bookmark"), SwitchFont(), OnToggleBookmark, B(g.Bookmark), BookmarkKey);
         composer.AddInset(B(g.PageWell), 3);
         ElementBounds textBounds = B(g.Page);
         ElementBounds clip = textBounds.ForkBoundingParent();
@@ -883,6 +1015,13 @@ internal sealed class PlainHandbookDialog : GuiDialog
                 if (current.GetButton(BackKey) is { } back)
                 {
                     back.Enabled = history.CanGoBack;
+                }
+                // The search options button pressed with the keyboard (a press with the mouse opens the list in OnMouseDown).
+                OpenPendingSearchOptions();
+                // The button's hover text follows the mouse and would cover the open list's first rows.
+                if (current.GetElement(SearchOptionsHoverKey) is GuiElementHoverText hover)
+                {
+                    hover.SetAutoDisplay(searchOptionsMenu is not { IsOpened: true });
                 }
                 PollIndex();
             }

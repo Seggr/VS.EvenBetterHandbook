@@ -177,6 +177,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
             }
             ForeignPagePass.OnUnpatched();
             HandbookSuppression.OnUnpatched();
+            ItemStackPageHealPatch.OnUnpatched();
             harmony = null;
         }
         base.Dispose();

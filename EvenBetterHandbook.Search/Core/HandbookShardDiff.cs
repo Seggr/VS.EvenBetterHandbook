@@ -50,7 +50,7 @@ public static class HandbookShardDiff
     /// <summary>
     /// Whether the shard entries <paramref name="after"/> (what would be written) hold nothing new compared with <paramref name="before"/>
     /// (what the file holds; null: no file): the same page codes (ordinal; order ignored), and per page the same fingerprint, inactive
-    /// flag and indexed values (<see cref="SameContent"/>), and a last seen time that moved by less than
+    /// flag, hidden flag (<see cref="IsHidden"/>) and indexed values (<see cref="SameContent"/>), and a last seen time that moved by less than
     /// <see cref="HandbookReusePlanner.LastSeenRefresh"/>. <paramref name="before"/> holding a page code twice is never the same (the file
     /// must be rewritten deduplicated), nor is <paramref name="after"/> holding one twice. No file and nothing to write are the same; null
     /// entries are skipped. Pass the entries exactly as read from the file (<see cref="HandbookShard.Entries"/>), not a deduplicated view.
@@ -83,6 +83,7 @@ public static class HandbookShardDiff
             }
             if (was.Fingerprint != entry.Fingerprint
                 || was.Inactive != entry.Inactive
+                || IsHidden(was) != IsHidden(entry)
                 || (HandbookShardFormat.ToUtc(entry.LastSeenUtc) - HandbookShardFormat.ToUtc(was.LastSeenUtc)).Duration() >= HandbookReusePlanner.LastSeenRefresh
                 || !SameContent(was.Entry, entry.Entry))
             {
@@ -91,6 +92,9 @@ public static class HandbookShardDiff
         }
         return seen.Count == old.Count;
     }
+
+    /// <summary>The hidden flag as the shard format keeps it: only on an active entry (<see cref="HandbookShardFormat.EntryState"/>).</summary>
+    public static bool IsHidden(HandbookShardEntry entry) => entry is { Hidden: true, Inactive: false };
 
     private static bool Same(string? a, string? b) => string.Equals(a ?? "", b ?? "", StringComparison.Ordinal);
 

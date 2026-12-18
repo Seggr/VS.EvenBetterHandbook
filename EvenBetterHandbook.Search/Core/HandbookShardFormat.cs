@@ -20,7 +20,10 @@ namespace EvenBetterHandbook.Core;
 /// <param name="Inactive">Whether the page was absent (its owner gone or the page itself gone): kept for a later session, but not listed
 /// or indexed.</param>
 /// <param name="LastSeenUtc">When the entry was last active, or when it became inactive (UTC): pruning counts from it.</param>
-public sealed record HandbookShardEntry(HandbookEntry Entry, ulong? Fingerprint, bool Inactive, DateTime LastSeenUtc)
+/// <param name="Hidden">Whether the page is current but was removed from the page list by another mod's page list patch (the foreign
+/// pass, format 2): kept active with its fingerprint and texts, so its item page can be made from the cache next time (the foreign pass
+/// then decides again whether it goes), but never listed, indexed or shown from the cache. Only meaningful on an active entry.</param>
+public sealed record HandbookShardEntry(HandbookEntry Entry, ulong? Fingerprint, bool Inactive, DateTime LastSeenUtc, bool Hidden = false)
 {
     /// <summary>The page code (<see cref="HandbookEntry.Key"/> of <see cref="Entry"/>).</summary>
     public string PageCode => Entry.Key;
@@ -78,14 +81,25 @@ public sealed record HandbookShardReadResult(HandbookShardReadStatus Status, Han
 /// owner, the entry count (int32), the entries, the end marker <c>END!</c> (int32). An entry: page code, title, body, kind (int32),
 /// has-category (bool) [+ category], domain, creative tab count (int32) + tabs, duplicate (bool), order (int32), search weight (float),
 /// visible (bool), item page (bool), components, keywords, excluded from search (bool), custom categories, scope text count (int32) +
-/// (code, text) pairs, boost (float), has-fingerprint (bool) [+ fingerprint (uint64)], inactive (bool), last seen (int64 UTC ticks).
+/// (code, text) pairs, boost (float), has-fingerprint (bool) [+ fingerprint (uint64)], state (byte: bit 0 inactive, bit 1 hidden;
+/// <see cref="EntryState"/>; format 1 wrote the inactive flag as a bool in the same byte), last seen (int64 UTC ticks).
 /// </para>
 /// Writing to a temporary file and renaming it is the caller's job.
 /// </summary>
 public static class HandbookShardFormat
 {
-    /// <summary>The current format. Bump on any change of the layout or of what an entry means (it is part of the context key too).</summary>
-    public const int FormatVersion = 1;
+    /// <summary>
+    /// The current format. Bump on any change of the layout or of what an entry means (it is part of the context key too, so a new
+    /// version starts a new context and the old files are never read). 2: the entry's inactive bool became a state byte with the hidden
+    /// flag (<see cref="HandbookShardEntry.Hidden"/>).
+    /// </summary>
+    public const int FormatVersion = 2;
+
+    /// <summary>The state byte of an entry: bit 0 inactive, bit 1 hidden (only kept on an active entry); any other bit is damage.</summary>
+    public static byte EntryState(bool inactive, bool hidden) => (byte)((inactive ? 1 : 0) | (hidden && !inactive ? 2 : 0));
+
+    /// <summary>Largest valid state byte (<see cref="EntryState"/>).</summary>
+    public const byte MaxEntryState = 3;
 
     /// <summary>The shard file extension.</summary>
     public const string Extension = ".ebhshard";
@@ -356,7 +370,7 @@ public static class HandbookShardFormat
         {
             writer.Write(item.Fingerprint.Value);
         }
-        writer.Write(item.Inactive);
+        writer.Write(EntryState(item.Inactive, item.Hidden));
         writer.Write(ToUtc(item.LastSeenUtc).Ticks);
     }
 
@@ -404,7 +418,7 @@ public static class HandbookShardFormat
         }
         float boost = reader.ReadSingle();
         ulong? fingerprint = reader.ReadBoolean() ? reader.ReadUInt64() : null;
-        bool inactive = reader.ReadBoolean();
+        byte state = reader.ReadByte();
         long ticks = reader.ReadInt64();
         if (key.Length == 0)
         {
@@ -414,6 +428,11 @@ public static class HandbookShardFormat
         if (!Enum.IsDefined(typeof(HandbookKind), kind))
         {
             error = "bad page kind";
+            return null;
+        }
+        if (state > MaxEntryState)
+        {
+            error = "bad entry state";
             return null;
         }
         if (ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks)
@@ -448,7 +467,8 @@ public static class HandbookShardFormat
             ScopeTexts = scopes,
             Boost = boost,
         };
-        return new HandbookShardEntry(entry, fingerprint, inactive, new DateTime(ticks, DateTimeKind.Utc));
+        bool inactive = (state & 1) != 0;
+        return new HandbookShardEntry(entry, fingerprint, inactive, new DateTime(ticks, DateTimeKind.Utc), Hidden: !inactive && (state & 2) != 0);
     }
 
     /// <summary><paramref name="value"/> in UTC: local times converted, unspecified ones taken as UTC.</summary>

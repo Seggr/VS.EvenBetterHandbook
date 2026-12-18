@@ -136,4 +136,37 @@ public sealed class HandbookConfigTests
         Assert.True(HandbookConfig.NeedsNormalizing(bad));
         Assert.Equal(value, HandbookConfig.Normalized(bad).NotifyInactivePatches);
     }
+
+    // ---- ReuseUnchangedPages -------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void ReuseUnchangedPagesDefaultsToTrue()
+    {
+        Assert.True(new HandbookConfig().ReuseUnchangedPages);
+        Assert.True(HandbookConfig.Normalized(null).ReuseUnchangedPages);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReuseUnchangedPagesSurvivesNormalizedAndNeverNeedsNormalizing(bool value)
+    {
+        var config = new HandbookConfig { ReuseUnchangedPages = value };
+        Assert.Equal(value, HandbookConfig.Normalized(config).ReuseUnchangedPages);
+        Assert.False(HandbookConfig.NeedsNormalizing(config));
+        // Alongside a value that does need normalizing, it is still copied.
+        var bad = new HandbookConfig { ReuseUnchangedPages = value, IndexBatchSize = 0 };
+        Assert.True(HandbookConfig.NeedsNormalizing(bad));
+        Assert.Equal(value, HandbookConfig.Normalized(bad).ReuseUnchangedPages);
+    }
+
+    [Fact]
+    public void ReuseUnchangedPagesIsIndependentOfUseIndexCache()
+    {
+        // Normalized copies the flag as is; the UseIndexCache dependency is the guard's job, not the config's.
+        var config = new HandbookConfig { UseIndexCache = false, ReuseUnchangedPages = true };
+        HandbookConfig n = HandbookConfig.Normalized(config);
+        Assert.False(n.UseIndexCache);
+        Assert.True(n.ReuseUnchangedPages);
+    }
 }

@@ -60,6 +60,15 @@ public sealed class HandbookConfig
     public bool UseIndexCache { get; set; } = true;
 
     /// <summary>
+    /// With <see cref="UseIndexCache"/> on: an item page whose fingerprint is unchanged is made from its cached text without running
+    /// vanilla's item page constructor (whose item description is the slow part of the handbook build); it is a genuine vanilla item page
+    /// and its description is rendered live when it is opened. Turned off for the session (logged) when the page classes are not the
+    /// known ones or another mod patches the item page constructor. False: every item page is built by the constructor (the cache still
+    /// shows unchanged pages while the build runs). Default true.
+    /// </summary>
+    public bool ReuseUnchangedPages { get; set; } = true;
+
+    /// <summary>
     /// Tell the player once per game session, in the chat, which mods patch the vanilla handbook window (<c>GuiDialogHandbook</c> /
     /// <c>GuiDialogSurvivalHandbook</c>) in ways that do nothing while EvenBetterHandbook replaces that window. The client log names
     /// them either way. Default true.
@@ -89,6 +98,7 @@ public sealed class HandbookConfig
         result.RunForeignPagePatches = config.RunForeignPagePatches;
         result.RegisterReloadCommand = config.RegisterReloadCommand;
         result.UseIndexCache = config.UseIndexCache;
+        result.ReuseUnchangedPages = config.ReuseUnchangedPages;
         result.NotifyInactivePatches = config.NotifyInactivePatches;
         result.LogLoadTimings = config.LogLoadTimings;
         double budget = config.FrameBudgetMs;

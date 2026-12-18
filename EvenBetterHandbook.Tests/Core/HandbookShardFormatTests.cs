@@ -12,7 +12,9 @@ namespace EvenBetterHandbook.Tests.Core;
 /// <summary>
 /// <see cref="HandbookShardFormat"/>: Write / Read round trip of every entry field (API contract 3 extras included), UTC last seen
 /// times, every read status (damage never throws), <see cref="HandbookShardReadResult.ShouldDelete"/>, <see cref="HandbookShardFormat.FileName"/>,
-/// the gzip trailer check (cut, flipped, appended data, shards larger than the kept tail) and <see cref="HandbookShardFormat.ReadAnyOwner"/>.
+/// the gzip trailer check (cut, flipped, appended data, shards larger than the kept tail), <see cref="HandbookShardFormat.ReadAnyOwner"/>
+/// and the format 2 entry state byte (<see cref="HandbookShardFormat.EntryState"/>: bit 0 inactive, bit 1 hidden, hidden only kept on an
+/// active entry, any other value damage).
 /// </summary>
 public sealed class HandbookShardFormatTests
 {
@@ -81,6 +83,7 @@ public sealed class HandbookShardFormatTests
         Assert.Equal(BitConverter.SingleToInt32Bits(e.Boost), BitConverter.SingleToInt32Bits(a.Boost));
         Assert.Equal(expected.Fingerprint, actual.Fingerprint);
         Assert.Equal(expected.Inactive, actual.Inactive);
+        Assert.Equal(HandbookShardDiff.IsHidden(expected), actual.Hidden);
         Assert.Equal(HandbookShardFormat.ToUtc(expected.LastSeenUtc), actual.LastSeenUtc);
         Assert.Equal(DateTimeKind.Utc, actual.LastSeenUtc.Kind);
         Assert.Equal(expected.PageCode, actual.PageCode);
@@ -380,6 +383,126 @@ public sealed class HandbookShardFormatTests
         }));
         Assert.True(result.Status == HandbookShardReadStatus.Corrupt, damage + ": " + result.Status);
         AssertFailed(result, shouldDelete: true);
+    }
+
+    // ---- Entry state (format 2) ----
+
+    [Fact]
+    public void FormatVersionIsTwo() => Assert.Equal(2, HandbookShardFormat.FormatVersion);
+
+    [Theory]
+    [InlineData(false, false, 0)]
+    [InlineData(true, false, 1)]
+    [InlineData(false, true, 2)]
+    [InlineData(true, true, 1)]
+    public void EntryStateIsInactiveBitThenHiddenBitOnlyWhenActive(bool inactive, bool hidden, byte expected)
+        => Assert.Equal(expected, HandbookShardFormat.EntryState(inactive, hidden));
+
+    [Fact]
+    public void MaxEntryStateIsTheLargestEntryState()
+    {
+        Assert.Equal(3, HandbookShardFormat.MaxEntryState);
+        byte max = 0;
+        foreach (bool inactive in new[] { false, true })
+        {
+            foreach (bool hidden in new[] { false, true })
+            {
+                max = Math.Max(max, HandbookShardFormat.EntryState(inactive, hidden));
+            }
+        }
+        Assert.True(max <= HandbookShardFormat.MaxEntryState);
+    }
+
+    [Fact]
+    public void HiddenIsFalseByDefault()
+        => Assert.False(new HandbookShardEntry(new HandbookEntry { Key = "k", Title = "t" }, 1UL, false, Seen).Hidden);
+
+    [Fact]
+    public void HiddenRoundTrips()
+    {
+        HandbookShardEntry hidden = Sample[0] with { Hidden = true };
+        HandbookShardEntry shown = Sample[1] with { Hidden = false };
+        HandbookShardReadResult result = Read(Written(new[] { hidden, shown }));
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(2, result.Shard!.Entries.Count);
+        AssertSameEntry(hidden, result.Shard.Entries[0]);
+        Assert.True(result.Shard.Entries[0].Hidden);
+        Assert.False(result.Shard.Entries[0].Inactive);
+        AssertSameEntry(shown, result.Shard.Entries[1]);
+        Assert.False(result.Shard.Entries[1].Hidden);
+    }
+
+    [Fact]
+    public void InactiveHiddenEntryIsWrittenAsInactiveAndReadsNotHidden()
+    {
+        HandbookShardEntry entry = Sample[3] with { Inactive = true, Hidden = true };
+        HandbookShardReadResult result = Read(Written(new[] { entry }));
+        Assert.True(result.Success, result.Error);
+        HandbookShardEntry read = Assert.Single(result.Shard!.Entries);
+        Assert.True(read.Inactive);
+        Assert.False(read.Hidden);
+        // Same bytes as the plain inactive entry.
+        Assert.Equal(Gunzip(Written(new[] { Sample[3] with { Inactive = true, Hidden = false } })), Gunzip(Written(new[] { entry })));
+    }
+
+    [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(1, true, false)]
+    [InlineData(2, false, true)]
+    [InlineData(3, true, false)]
+    public void ValidStateBytesRead(byte state, bool inactive, bool hidden)
+    {
+        HandbookShardReadResult result = Read(Craft(w =>
+        {
+            w.Write(Owner);
+            w.Write(1);
+            RawEntry(w, state: state);
+            w.Write(EndMarker);
+        }));
+        Assert.True(result.Success, result.Error);
+        HandbookShardEntry read = Assert.Single(result.Shard!.Entries);
+        Assert.Equal(inactive, read.Inactive);
+        Assert.Equal(hidden, read.Hidden);
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(0x10)]
+    [InlineData(0x80)]
+    [InlineData(0xFE)]
+    [InlineData(0xFF)]
+    public void OtherStateBytesAreCorrupt(byte state)
+    {
+        HandbookShardReadResult result = Read(Craft(w =>
+        {
+            w.Write(Owner);
+            w.Write(1);
+            RawEntry(w, state: state);
+            w.Write(EndMarker);
+        }));
+        Assert.Equal(HandbookShardReadStatus.Corrupt, result.Status);
+        AssertFailed(result, shouldDelete: true);
+        Assert.Equal("bad entry state", result.Error);
+    }
+
+    [Fact]
+    public void EveryStateByteAboveMaxIsCorrupt()
+    {
+        for (int state = HandbookShardFormat.MaxEntryState + 1; state <= byte.MaxValue; state++)
+        {
+            byte b = (byte)state;
+            HandbookShardReadResult result = Read(Craft(w =>
+            {
+                w.Write(Owner);
+                w.Write(1);
+                RawEntry(w, state: b);
+                w.Write(EndMarker);
+            }));
+            Assert.True(result.Status == HandbookShardReadStatus.Corrupt, "state " + state + ": " + result.Status);
+        }
     }
 
     [Fact]
@@ -889,6 +1012,16 @@ public sealed class HandbookShardFormatTests
 
     private const int EndMarker = 0x21444E45; // "END!"
 
+    /// <summary>The decompressed payload of a shard written by <see cref="Written"/> (the header skipped).</summary>
+    private static byte[] Gunzip(byte[] shard)
+    {
+        using var input = new MemoryStream(shard, HandbookShardFormat.HeaderSize, shard.Length - HandbookShardFormat.HeaderSize);
+        using var gzip = new GZipStream(input, CompressionMode.Decompress);
+        using var output = new MemoryStream();
+        gzip.CopyTo(output);
+        return output.ToArray();
+    }
+
     private static byte[] Gzip(byte[] data)
     {
         using var ms = new MemoryStream();
@@ -958,7 +1091,7 @@ public sealed class HandbookShardFormatTests
 
     /// <summary>One entry in the shard layout, valid unless a parameter says otherwise.</summary>
     private static void RawEntry(BinaryWriter w, string key = "k", int kind = (int)HandbookKind.Stack, int tabCount = 0,
-        int scopeCount = -2, (string Code, string Text)[]? scopes = null, long ticks = 0)
+        int scopeCount = -2, (string Code, string Text)[]? scopes = null, long ticks = 0, byte state = 0)
     {
         w.Write(key);
         w.Write("title");
@@ -991,7 +1124,7 @@ public sealed class HandbookShardFormatTests
         w.Write(0f); // boost
         w.Write(true);
         w.Write(7UL); // fingerprint
-        w.Write(false); // inactive
+        w.Write(state); // state (format 2): bit 0 inactive, bit 1 hidden
         w.Write(ticks);
     }
 

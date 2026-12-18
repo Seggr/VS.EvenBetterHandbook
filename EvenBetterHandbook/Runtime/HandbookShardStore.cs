@@ -17,6 +17,19 @@ namespace EvenBetterHandbook.Runtime;
 /// <param name="Entry">The cached index entry (full text).</param>
 internal readonly record struct HandbookCachedStack(int Index, ItemStack Stack, HandbookEntry Entry);
 
+/// <summary>What a cache write needs of a build besides its load (<see cref="HandbookBuilder.WriteSnapshot"/>, main thread).</summary>
+/// <param name="Entries">A snapshot of the index after the build reached "ready".</param>
+/// <param name="RealItemPages">The page codes whose real item page was indexed (they may keep their stack's fingerprint).</param>
+/// <param name="FactoryItemPages">Of those, the ones made from the cache without the constructor (their texts are the cached ones unless
+/// healed).</param>
+/// <param name="HiddenItemPages">Real item pages the foreign pass removed from the list, by page code, with the entry they had when first
+/// indexed: stored as hidden entries (DES-0002 P3b).</param>
+/// <param name="UnstableCodes">Page codes of item pages whose code changed while they were built: never stored.</param>
+/// <param name="Full">The build ignored the reuse plan (<c>.debug reloadhandbook full</c>): every shard is rewritten.</param>
+internal sealed record HandbookWriteSnapshot(IReadOnlyCollection<HandbookEntry> Entries, IReadOnlySet<string> RealItemPages,
+    IReadOnlySet<string> FactoryItemPages, IReadOnlyDictionary<string, HandbookEntry> HiddenItemPages, IReadOnlySet<string> UnstableCodes,
+    bool Full);
+
 /// <summary>
 /// What <see cref="HandbookShardStore.BeginLoad"/> produced for one build: the context, the loaded shards, the stacks' fingerprints and
 /// the reuse plan over the stack pages (<see cref="Plan"/>; the preview and, from P3 on, the item page construction follow it).
@@ -85,6 +98,15 @@ internal sealed class HandbookShardStore
     /// <summary>Process-wide: a load or write of an ended session (still running in the background) must not overlap the next session's.</summary>
     private static readonly object Gate = new();
 
+    /// <summary>
+    /// Process-wide, under <see cref="TailGate"/>: the last queued write (cache write or heal write). Writes run one after the other in the
+    /// order they were queued (a heal write never lands before the build write queued earlier), and a load waits for the writes queued
+    /// before it started (it reads what they wrote).
+    /// </summary>
+    private static Task tail = Task.CompletedTask;
+
+    private static readonly object TailGate = new();
+
     private static int legacyCleaned;
 
     private readonly ILogger logger;
@@ -125,11 +147,12 @@ internal sealed class HandbookShardStore
         }
         Interlocked.Exchange(ref loadingBuild, buildId);
         long started = Stopwatch.GetTimestamp();
+        Task before = Tail;
         Task.Run(() =>
         {
             try
             {
-                HandbookStoreLoad? result = Load(buildId, build, stacks, fingerprinter, context, preview, started, cancel.Token);
+                HandbookStoreLoad? result = Load(buildId, build, stacks, fingerprinter, context, preview, started, before, cancel.Token);
                 lock (publishGate)
                 {
                     // A cancelled (older) load never publishes: it must not take the newer load's place.
@@ -190,7 +213,7 @@ internal sealed class HandbookShardStore
         => buildId != 0 && (Interlocked.Read(ref loadingBuild) == buildId || Volatile.Read(ref loaded)?.BuildId == buildId);
 
     private HandbookStoreLoad? Load(long buildId, int build, ItemStack[] stacks, HandbookFingerprinter fingerprinter, HandbookContextKey context,
-        bool preview, long started, CancellationToken cancel)
+        bool preview, long started, Task writesBefore, CancellationToken cancel)
     {
         HandbookStackFingerprints? prints = fingerprinter.Compute(stacks, cancel);
         if (prints is null || cancel.IsCancellationRequested)
@@ -209,6 +232,8 @@ internal sealed class HandbookShardStore
             }
         }
 
+        // The writes queued before this load (the last build's cache write, heals) go first: the shards are read as they wrote them.
+        WaitQuietly(writesBefore);
         var readWatch = Stopwatch.StartNew();
         string directory = Path.Combine(root, context.DirectoryName);
         var shards = new List<HandbookShard>();
@@ -407,21 +432,59 @@ internal sealed class HandbookShardStore
 
     // ---------- write ----------
 
-    /// <summary>
-    /// Plans every shard of <paramref name="load"/>'s context over <paramref name="entries"/> (a snapshot of the index after a build reached
-    /// "ready") and writes the changed ones on a background thread (temp file, then replace; empty shards are deleted). An item page gets
-    /// its stack's fingerprint only when its real page was indexed this build (<paramref name="realItemPages"/>; a page reduced to its
-    /// name must not be reused); every other page is stored without one (preview only). Logs one line with the counts.
-    /// </summary>
-    public void BeginWrite(HandbookStoreLoad load, IReadOnlyCollection<HandbookEntry> entries, IReadOnlySet<string> realItemPages)
+    /// <summary>The last queued write (see <see cref="tail"/>).</summary>
+    private static Task Tail
     {
-        Task.Run(() =>
+        get
+        {
+            lock (TailGate)
+            {
+                return tail;
+            }
+        }
+    }
+
+    /// <summary>Queues <paramref name="work"/> after every write queued before (background; it must contain its failures).</summary>
+    private static void Enqueue(Action work)
+    {
+        lock (TailGate)
+        {
+            tail = tail.ContinueWith(_ => work(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+    }
+
+    /// <summary>Waits for <paramref name="task"/> (a queued write: it contains its failures); never throws.</summary>
+    private static void WaitQuietly(Task task)
+    {
+        try
+        {
+            task.Wait();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Plans every shard of <paramref name="load"/>'s context over the build's <paramref name="snapshot"/> (the index after the build reached
+    /// "ready", plus what the builder knows of its pages) and writes the changed ones on a background thread, after every write queued
+    /// before (temp file, then replace; empty shards are deleted). An item page gets its stack's fingerprint only when its real page was
+    /// indexed this build (a page reduced to its name must not be reused); every other page is stored without one (preview only). Item
+    /// pages made from their cached texts without the constructor (DES-0002 P3) were not described this build: a difference of their texts
+    /// from the cached entry is a heal (the page was opened and its live text differed), any other difference a change of their other
+    /// values; neither is a stale text. Real item pages the foreign pass removed are stored hidden (P3b); item pages whose code changed while
+    /// they were built are not stored. A full rebuild (<see cref="HandbookWriteSnapshot.Full"/>) rewrites every shard. Logs one line with
+    /// the counts and, at VerboseDebug, the page codes that came and went per owner.
+    /// </summary>
+    public void BeginWrite(HandbookStoreLoad load, HandbookWriteSnapshot snapshot)
+    {
+        Enqueue(() =>
         {
             try
             {
                 lock (Gate)
                 {
-                    Write(load, entries, realItemPages);
+                    Write(load, snapshot);
                 }
             }
             catch (Exception ex)
@@ -434,59 +497,110 @@ internal sealed class HandbookShardStore
         });
     }
 
-    private void Write(HandbookStoreLoad load, IReadOnlyCollection<HandbookEntry> entries, IReadOnlySet<string> realItemPages)
+    private void Write(HandbookStoreLoad load, HandbookWriteSnapshot snapshot)
     {
         var watch = Stopwatch.StartNew();
         DateTime now = DateTime.UtcNow;
         HandbookStackFingerprints prints = load.Stacks;
-        var pages = new List<HandbookCurrentPage>(entries.Count);
-        var live = new Dictionary<string, HandbookEntry>(entries.Count, StringComparer.Ordinal);
-        foreach (HandbookEntry entry in entries)
+        var pages = new List<HandbookCurrentPage>(snapshot.Entries.Count + snapshot.HiddenItemPages.Count);
+        var live = new Dictionary<string, HandbookEntry>(snapshot.Entries.Count, StringComparer.Ordinal);
+        int unstable = 0;
+        foreach (HandbookEntry entry in snapshot.Entries)
         {
             if (entry is null || string.IsNullOrEmpty(entry.Key))
             {
                 continue;
             }
+            if (snapshot.UnstableCodes.Contains(entry.Key))
+            {
+                // A page code that changes every load (see HandbookBuilder.CheckCodeStable): stored, it would be deactivated and replaced
+                // by a new code at every load.
+                unstable++;
+                continue;
+            }
             live[entry.Key] = entry;
             if (entry.IsItemPage && prints.IndexByCode.TryGetValue(entry.Key, out int index))
             {
-                ulong? fingerprint = realItemPages.Contains(entry.Key) ? prints.Fingerprints[index] : null;
-                pages.Add(new HandbookCurrentPage(entry.Key, prints.Owners[index] ?? "", fingerprint));
+                ulong? fingerprint = snapshot.RealItemPages.Contains(entry.Key) ? prints.Fingerprints[index] : null;
+                pages.Add(new HandbookCurrentPage(entry.Key, prints.Owners[index] ?? "", fingerprint, Hidden: false));
             }
             else
             {
-                pages.Add(new HandbookCurrentPage(entry.Key, entry.Domain ?? "", null));
+                pages.Add(new HandbookCurrentPage(entry.Key, entry.Domain ?? "", null, Hidden: false));
             }
+        }
+        // The real item pages another mod's page list patch removed: current, but kept out of the list and the index (hidden).
+        var hidden = new HashSet<string>(StringComparer.Ordinal);
+        foreach ((string code, HandbookEntry entry) in snapshot.HiddenItemPages)
+        {
+            if (entry is null || live.ContainsKey(code) || snapshot.UnstableCodes.Contains(code)
+                || !prints.IndexByCode.TryGetValue(code, out int index) || prints.Fingerprints[index] is not { } fingerprint)
+            {
+                continue;
+            }
+            live[code] = entry;
+            hidden.Add(code);
+            pages.Add(new HandbookCurrentPage(code, prints.Owners[index] ?? "", fingerprint, Hidden: true));
         }
         HandbookReusePlan plan = HandbookReusePlanner.Plan(load.Shards, load.PresentOwners, pages, now);
 
-        // The new entries per owner: every rebuilt page, and every reused page whose live entry differs from the cached one (in P2 every
-        // page is still built for real, so a difference is a change the fingerprint did not see: the live entry wins).
+        // The new entries per owner: every rebuilt page, and every reused page whose live entry differs from the cached one (the live
+        // entry wins). A reused page built by the constructor that differs is a change the fingerprint did not see (stale); one made from
+        // the cache without the constructor has the cached texts unless it was healed when opened (texts differ: a heal), else only its
+        // other values (components, API values, creative tabs, flags) can differ (updated besides the text).
         var rebuilt = new Dictionary<string, List<HandbookShardEntry>>(StringComparer.Ordinal);
         int stale = 0;
+        int constructedReused = 0;
+        int factoryReused = 0;
+        int factoryUpdated = 0;
+        int healed = 0;
         foreach (HandbookPageDecision decision in plan.Pages)
         {
             if (!live.TryGetValue(decision.PageCode, out HandbookEntry? entry))
             {
                 continue;
             }
+            bool isHidden = hidden.Contains(decision.PageCode);
             if (decision.Action == HandbookReuseAction.Reuse && decision.Cached is { } cached)
             {
+                bool factory = snapshot.FactoryItemPages.Contains(decision.PageCode);
+                if (factory)
+                {
+                    factoryReused++;
+                }
+                else if (snapshot.RealItemPages.Contains(decision.PageCode))
+                {
+                    constructedReused++;
+                }
                 if (HandbookShardDiff.SameContent(cached.Entry, entry))
                 {
                     continue;
                 }
-                stale++;
-                logger.VerboseDebug("[EvenBetterHandbook] handbook cache: the page {0} changed although its fingerprint did not; the cached text is replaced.",
-                    decision.PageCode);
+                if (factory && !SameTexts(cached.Entry, entry))
+                {
+                    healed++;
+                }
+                else if (factory)
+                {
+                    factoryUpdated++;
+                    logger.VerboseDebug("[EvenBetterHandbook] handbook cache: the page {0} (made from the cache) has new values besides its text; the cached entry is updated.",
+                        decision.PageCode);
+                }
+                else
+                {
+                    stale++;
+                    logger.VerboseDebug("[EvenBetterHandbook] handbook cache: the page {0} changed although its fingerprint did not; the cached text is replaced.",
+                        decision.PageCode);
+                }
             }
             if (!rebuilt.TryGetValue(decision.Owner, out List<HandbookShardEntry>? list))
             {
                 list = new List<HandbookShardEntry>();
                 rebuilt[decision.Owner] = list;
             }
-            list.Add(new HandbookShardEntry(entry, decision.Fingerprint, false, now));
+            list.Add(new HandbookShardEntry(entry, decision.Fingerprint, false, now, isHidden));
         }
+        LogChurn(load, pages);
 
         // What the files of each owner hold, as read (duplicates included, every file of the owner): SameShard then sees a duplicate page
         // and the shard is rewritten deduplicated.
@@ -525,8 +639,8 @@ internal sealed class HandbookShardStore
                 continue;
             }
             // Loaded from another file than the owner's own one (or from several): the merged shard goes to the owner's file, whatever
-            // the entries say.
-            if (before is not null && extras.Count == 0 && HandbookShardDiff.SameShard(before, final))
+            // the entries say. A full rebuild rewrites every shard.
+            if (!snapshot.Full && before is not null && extras.Count == 0 && HandbookShardDiff.SameShard(before, final))
             {
                 unchanged++;
                 continue;
@@ -548,10 +662,132 @@ internal sealed class HandbookShardStore
             }
         }
         Touch(load.Directory);
-        logger.Notification("[EvenBetterHandbook] handbook cache (build {0}): context {1} ({2} kept), {3} shards loaded ({4} entries); {5} pages reused, {6} rebuilt, {7} reactivated, {8} deactivated, {9} pruned, {10} reused texts stale; {11} shards written ({12:N0} KB), {13} unchanged, {14} deleted, {15} failed in {16} ms; fingerprints {17} ms ({18} stacks, {19} failed).",
-            load.Build, load.Context.DirectoryName, load.ContextCount, load.Shards.Count, load.ShardEntryCount, plan.ReuseCount, plan.RebuildCount,
-            plan.ReactivatedCount, plan.DeactivatedCount, plan.PrunedCount, stale, written, bytes / 1024, unchanged, deleted, failed,
-            watch.ElapsedMilliseconds, prints.ElapsedMs, prints.Computed, prints.Failed);
+        HandbookRebuildCounts rebuilds = HandbookShardChurn.CountRebuilds(plan, load.Shards);
+        logger.Notification("[EvenBetterHandbook] handbook cache (build {0}{1}): context {2} ({3} kept), {4} shards loaded ({5} entries); {6} pages reused ({7} item pages made without their constructor: {8} texts healed when opened, {9} updated besides the text; {10} built by the constructor, {11} of their texts stale; {12} hidden by other mods' page list patches); {13} item pages rebuilt ({14} fingerprint miss, {15} new); {16} pages without fingerprint (recipes, guides, other mods' pages: stored for the preview only); {17} item pages with an unstable page code left out; {18} reactivated, {19} deactivated, {20} pruned; {21} shards written ({22:N0} KB), {23} unchanged, {24} deleted, {25} failed in {26} ms; fingerprints {27} ms ({28} stacks, {29} failed).",
+            load.Build, snapshot.Full ? ", full rebuild" : "", load.Context.DirectoryName, load.ContextCount, load.Shards.Count, load.ShardEntryCount,
+            plan.ReuseCount, factoryReused, healed, factoryUpdated, constructedReused, stale, plan.HiddenCount, rebuilds.ItemPages,
+            rebuilds.FingerprintMiss, rebuilds.New, rebuilds.WithoutFingerprint, unstable, plan.ReactivatedCount, plan.DeactivatedCount,
+            plan.PrunedCount, written, bytes / 1024, unchanged, deleted, failed, watch.ElapsedMilliseconds, prints.ElapsedMs, prints.Computed,
+            prints.Failed);
+    }
+
+    /// <summary>Whether two entries hold the same search texts (title and body, ordinal; null counts as "").</summary>
+    private static bool SameTexts(HandbookEntry a, HandbookEntry b)
+        => string.Equals(a.Title ?? "", b.Title ?? "", StringComparison.Ordinal) && string.Equals(a.Body ?? "", b.Body ?? "", StringComparison.Ordinal);
+
+    /// <summary>How many page codes per owner and list the churn lines name (VerboseDebug).</summary>
+    private const int ChurnLogCap = 20;
+
+    /// <summary>
+    /// VerboseDebug, per owner: the page codes whose active cached entry this write deactivates and the page codes no loaded shard held
+    /// (<see cref="HandbookShardChurn"/>), at most <see cref="ChurnLogCap"/> of each. A code that comes and goes every load forces its
+    /// shard to be rewritten every load.
+    /// </summary>
+    private void LogChurn(HandbookStoreLoad load, List<HandbookCurrentPage> pages)
+    {
+        try
+        {
+            foreach (HandbookOwnerChurn churn in HandbookShardChurn.Compute(load.Shards, pages))
+            {
+                if (churn.Deactivated.Count > 0)
+                {
+                    logger.VerboseDebug("[EvenBetterHandbook] handbook cache (build {0}): {1}: {2} page codes deactivated since the loaded shards: {3}",
+                        load.Build, churn.Owner, churn.Deactivated.Count, HandbookShardChurn.Summarize(churn.Deactivated, ChurnLogCap));
+                }
+                if (churn.Added.Count > 0)
+                {
+                    logger.VerboseDebug("[EvenBetterHandbook] handbook cache (build {0}): {1}: {2} page codes new since the loaded shards: {3}",
+                        load.Build, churn.Owner, churn.Added.Count, HandbookShardChurn.Summarize(churn.Added, ChurnLogCap));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] handbook cache: listing the changed page codes failed: {0}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Writes heals found after the build's cache write (or not written by it) into the shards of context <paramref name="contextHash"/>
+    /// in <paramref name="directory"/> (DES-0002 P3b heal on open), on a background thread after every write queued before: per owner the
+    /// shard is read, every active entry of a healed page with the heal's fingerprint gets the live texts (<see cref="HandbookShardHeal"/>),
+    /// and the shard is written when anything changed. A shard that is missing or cannot be read is skipped (the page heals again when
+    /// opened next time). Logs one VerboseDebug line.
+    /// </summary>
+    public void BeginHeal(string directory, ulong contextHash, IReadOnlyList<HandbookPageHeal> heals)
+    {
+        if (heals.Count == 0)
+        {
+            return;
+        }
+        Enqueue(() =>
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    WriteHeals(directory, contextHash, heals);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (once.First("store-heal-failed"))
+                {
+                    logger.Warning("[EvenBetterHandbook] writing healed page texts to the handbook cache failed (they heal again when opened): {0}", ex.Message);
+                }
+            }
+        });
+    }
+
+    private void WriteHeals(string directory, ulong contextHash, IReadOnlyList<HandbookPageHeal> heals)
+    {
+        var watch = Stopwatch.StartNew();
+        int applied = 0;
+        int written = 0;
+        int skipped = 0;
+        var byOwner = new Dictionary<string, List<HandbookPageHeal>>(StringComparer.Ordinal);
+        foreach (HandbookPageHeal heal in heals)
+        {
+            if (heal is null)
+            {
+                continue;
+            }
+            if (!byOwner.TryGetValue(heal.Owner ?? "", out List<HandbookPageHeal>? list))
+            {
+                list = new List<HandbookPageHeal>();
+                byOwner[heal.Owner ?? ""] = list;
+            }
+            list.Add(heal);
+        }
+        foreach ((string owner, List<HandbookPageHeal> list) in byOwner)
+        {
+            string path = Path.Combine(directory, HandbookShardFormat.FileName(owner));
+            if (!File.Exists(path))
+            {
+                skipped += list.Count;
+                continue;
+            }
+            HandbookShardReadResult result;
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
+            {
+                result = HandbookShardFormat.Read(stream, contextHash, owner);
+            }
+            if (!result.Success)
+            {
+                skipped += list.Count;
+                continue;
+            }
+            List<HandbookShardEntry>? healedEntries = HandbookShardHeal.Apply(result.Shard!.Entries, list, out int count);
+            if (healedEntries is null)
+            {
+                continue;
+            }
+            WriteShard(path, contextHash, owner, healedEntries);
+            applied += count;
+            written++;
+        }
+        logger.VerboseDebug("[EvenBetterHandbook] handbook cache: {0} healed page texts, {1} written into {2} shards ({3} without a readable shard) in {4} ms.",
+            heals.Count, applied, written, skipped, watch.ElapsedMilliseconds);
     }
 
     /// <summary>

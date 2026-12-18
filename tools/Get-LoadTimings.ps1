@@ -16,7 +16,8 @@
     One CSV row per run: the last value of every metric, the frame stats, and the run's cache state (from its last line: the cache
     state is only final once the cache load ended). The handbook cache's counts are columns of their own: fingerprintsPages (stacks
     fingerprinted; the fingerprints metric is the time they were done), reusePages and rebuildPages (item pages whose cached entry is
-    unchanged / that are built from scratch; count-only metrics, their ms is not kept). A run is flagged contaminated=true when the same log run contains BetterUIX's own
+    unchanged / that are built from scratch), factoryPages and constructedPages (item pages made from the cache without vanilla's
+    constructor / built by it, logged when the item pages are done); count-only metrics, their ms is not kept. A run is flagged contaminated=true when the same log run contains BetterUIX's own
     Lucene page-name indexing ("[BetterUIX] handbook search: <n> page names indexed in"), i.e. BetterUIX indexed the handbook itself
     and loaded the machine during the measurement. Logs without timing lines are skipped.
 
@@ -53,8 +54,8 @@ $timestampPattern = '^(?<ts>\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2})'
 # Known metrics in milestone order (ms since LevelFinalize); unknown metric names found in the logs are appended.
 $knownMetrics = @('fingerprints', 'cacheApplied', 'cacheQueued', 'names', 'itemPages', 'components', 'foreignPass', 'build', 'ready', 'incomplete')
 # Metrics whose pages= value is a count worth a column of its own (<metric>Pages); count-only metrics keep no ms column.
-$countMetrics = @('fingerprints', 'reuse', 'rebuild')
-$countOnlyMetrics = @('reuse', 'rebuild')
+$countMetrics = @('fingerprints', 'reuse', 'rebuild', 'factory', 'constructed')
+$countOnlyMetrics = @('reuse', 'rebuild', 'factory', 'constructed')
 $frameFields = @('count', 'p50', 'p95', 'p99', 'max', 'over33', 'over50', 'first')
 
 function ConvertTo-Timestamp([string]$text) {

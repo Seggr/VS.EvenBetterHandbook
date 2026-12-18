@@ -11,7 +11,7 @@ namespace EvenBetterHandbook.Tests.Core;
 /// <summary>
 /// <see cref="HandbookShardDiff"/>: <see cref="HandbookShardDiff.SameContent"/> compares every indexed field (API contract 3 extras
 /// included) but <see cref="HandbookEntry.Order"/>; <see cref="HandbookShardDiff.SameShard"/> compares page codes, fingerprints, inactive
-/// flags, content and last seen drift (tolerated below <see cref="HandbookReusePlanner.LastSeenRefresh"/>), and rejects duplicates.
+/// flags, hidden flags (<see cref="HandbookShardDiff.IsHidden"/>: only on active entries), content and last seen drift (tolerated below <see cref="HandbookReusePlanner.LastSeenRefresh"/>), and rejects duplicates.
 /// </summary>
 public sealed class HandbookShardDiffTests
 {
@@ -40,8 +40,8 @@ public sealed class HandbookShardDiffTests
     };
 
     private static HandbookShardEntry E(string code, ulong? fingerprint = 1UL, bool inactive = false, DateTime? lastSeen = null,
-        HandbookEntry? entry = null)
-        => new(entry ?? Full(code), fingerprint, inactive, lastSeen ?? Seen);
+        HandbookEntry? entry = null, bool hidden = false)
+        => new(entry ?? Full(code), fingerprint, inactive, lastSeen ?? Seen, hidden);
 
     // ---- SameContent ----
 
@@ -345,6 +345,44 @@ public sealed class HandbookShardDiffTests
     [Fact]
     public void InactiveOnBothSidesIsSame()
         => Assert.True(HandbookShardDiff.SameShard(new[] { E("a", inactive: true) }, new[] { E("a", inactive: true) }));
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    public void IsHiddenOnlyOnActiveEntries(bool hidden, bool inactive, bool expected)
+        => Assert.Equal(expected, HandbookShardDiff.IsHidden(E("a", inactive: inactive, hidden: hidden)));
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void HiddenChangeOfActiveEntryDiffers(bool before, bool after)
+        => Assert.False(HandbookShardDiff.SameShard(new[] { E("a", hidden: before) }, new[] { E("a", hidden: after) }));
+
+    [Fact]
+    public void HiddenOnBothSidesIsSame()
+        => Assert.True(HandbookShardDiff.SameShard(new[] { E("a", hidden: true), E("b") }, new[] { E("b"), E("a", hidden: true) }));
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void InactiveEntriesDifferingOnlyByHiddenAreSame(bool before, bool after)
+        => Assert.True(HandbookShardDiff.SameShard(new[] { E("a", inactive: true, hidden: before) },
+            new[] { E("a", inactive: true, hidden: after) }));
+
+    [Fact]
+    public void HiddenEntriesWrittenAndReadBackAreSame()
+    {
+        HandbookShardEntry[] after = { E("a", hidden: true), E("b"), E("c", inactive: true, hidden: true) };
+        using var ms = new MemoryStream();
+        HandbookShardFormat.Write(ms, 1UL, "mymod", after);
+        ms.Position = 0;
+        HandbookShardReadResult read = HandbookShardFormat.Read(ms, 1UL, "mymod");
+        Assert.True(read.Success, read.Error);
+        Assert.True(HandbookShardDiff.SameShard(read.Shard!.Entries, after));
+    }
 
     [Fact]
     public void ContentChangeDiffers()

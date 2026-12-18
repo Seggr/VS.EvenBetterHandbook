@@ -217,7 +217,7 @@ not a page category: no page has it as its `CategoryCode`. A custom page categor
 | `OpenPage` | `public static bool OpenPage(string pageCode)` | Opens at a page (like `handbook://code`); false when unknown. |
 | `SelectTab` | `public static void SelectTab(string tabCode)` | Opens on a tab (like `handbook://tab-code`). |
 | `Close` | `public static void Close()` | Closes. |
-| `Rebuild` | `public static void Rebuild()` | Rebuilds every page (like `.debug reloadhandbook`, without the asset reload). |
+| `Rebuild` | `public static void Rebuild()` | Rebuilds every page (like `.debug reloadhandbook`, without the asset reload; unchanged item pages are made from the [index cache](#index-cache), as on a world load). |
 
 ### Presenter slot (skin windows)
 
@@ -721,7 +721,19 @@ EvenBetterHandbook keeps an index cache in its data folder (`Cache/evenbetterhan
 hotkeys, extended debug info, other mods' patches on the item description methods; nothing world-specific, so every world shares one
 context; the three most recently used contexts are kept) one file per mod domain holds that mod's pages, each with a fingerprint of its inputs (the collectible's properties,
 attributes, behaviors, code and patches, the language entries it can use). A page whose fingerprint is unchanged is shown from the cache
-while the build runs; pages of a removed mod are kept inactive (never listed or searched) for 30 days, so re-adding the mod finds them.
+while the build runs, and its item page is made from the cached text without running vanilla's item page constructor
+(`ReuseUnchangedPages`, default true; it is still a genuine `GuiHandbookItemStackPage`, and its description is rendered live when the page
+is opened). That is turned off for the session, with one log line saying why, when vanilla's page classes are not the known ones or
+another mod patches the item page constructor; an item page whose text another mod's page list patches change is always built by the
+constructor. Such a page is checked the first time it is opened in a session (any window: EvenBetterHandbook's, a skin's, a mod
+composing the page itself): its search text is computed as the constructor would, and when it differs from the cached one the search and
+the cache take the live text (the fingerprint missed something; logged at VerboseDebug and counted as healed). An item page that another
+mod's page list patch removes from the list (e.g. one merged into a grouped page) is kept in the cache as a hidden entry: never listed or
+searched, but made from the cache next time, and that mod's patch then decides again whether it goes. An item page whose page code
+changes while it is built (its stack's attributes change in its own description, e.g. vanilla's cluttered bookshelves pick random
+book types) is not cached: its code differs every load. `.debug reloadhandbook full` rebuilds once without the cache: every item page
+is built by the constructor and every cache file is rewritten (plain `.debug reloadhandbook` uses the cache as a world load does).
+Pages of a removed mod are kept inactive (never listed or searched) for 30 days, so re-adding the mod finds them.
 The old single-file caches (`*.ebhcache`) are deleted. Every value of a page is stored, the contract 3 values (search keywords,
 exclusions, domain, custom categories, custom scope texts, ranking boosts) included, but a page taken from the cache gets them from the
 current session's registrations and attributes again. Component names from [recipe component sources](#recipe-component-sources) are

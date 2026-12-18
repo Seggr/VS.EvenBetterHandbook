@@ -15,7 +15,7 @@
   "status-indexing-components": "Indexing components… {0} / {1}",
   "result-count": "{0} pages",
   "unavailable": "EvenBetterHandbook: the handbook is not available right now (see client-main.log).",
-  "command-reload-desc": "Reload handbook pages",
+  "command-reload-desc": "Reload handbook pages (add 'full' to build every page again without the handbook cache)",
   "command-reload-done": "Lang file and handbook entries now reloaded",
   "tab-bookmarks": "Bookmarks",
   "bookmark": "Bookmark",

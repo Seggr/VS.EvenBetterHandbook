@@ -10,18 +10,19 @@ namespace EvenBetterHandbook.Tests.Core;
 /// <summary>
 /// <see cref="HandbookReusePlanner.Plan"/>: reuse vs rebuild, owner moves, reactivation / deactivation / pruning, duplicates, merged
 /// shards, <see cref="HandbookShardPlan.Changed"/>, <see cref="HandbookShardPlan.Complete"/>, <see cref="HandbookReusePlan.TryGetDecision"/>
-/// and the counts.
+/// and the counts, hidden pages included (<see cref="HandbookCurrentPage.Hidden"/>, <see cref="HandbookReusePlan.HiddenCount"/>).
 /// </summary>
 public sealed class HandbookReusePlannerTests
 {
     private static readonly DateTime Now = new(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
 
-    private static HandbookShardEntry E(string code, ulong? fingerprint, bool inactive = false, DateTime? lastSeen = null, string? title = null)
-        => new(new HandbookEntry { Key = code, Title = title ?? code }, fingerprint, inactive, lastSeen ?? Now.AddHours(-1));
+    private static HandbookShardEntry E(string code, ulong? fingerprint, bool inactive = false, DateTime? lastSeen = null, string? title = null,
+        bool hidden = false)
+        => new(new HandbookEntry { Key = code, Title = title ?? code }, fingerprint, inactive, lastSeen ?? Now.AddHours(-1), hidden);
 
     private static HandbookShard S(string owner, params HandbookShardEntry[] entries) => new(owner, entries);
 
-    private static HandbookCurrentPage P(string code, string owner, ulong? fingerprint) => new(code, owner, fingerprint);
+    private static HandbookCurrentPage P(string code, string owner, ulong? fingerprint, bool? hidden = null) => new(code, owner, fingerprint, hidden);
 
     private static HandbookReusePlan Plan(HandbookShard[] shards, HandbookCurrentPage[] pages, string[]? present = null, DateTime? now = null,
         TimeSpan? retention = null)
@@ -402,6 +403,126 @@ public sealed class HandbookReusePlannerTests
         Assert.Equal(DateTimeKind.Utc, plan.Pages[0].Cached!.LastSeenUtc.Kind);
     }
 
+    // ---- Hidden pages ----
+
+    [Fact]
+    public void CurrentPageHiddenIsUnknownByDefault() => Assert.Null(new HandbookCurrentPage("p", "game", 1).Hidden);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnknownHiddenKeepsTheCachedFlagOnReuse(bool cachedHidden)
+    {
+        HandbookReusePlan plan = Plan(new[] { S("game", E("p", 1, hidden: cachedHidden)) }, new[] { P("p", "game", 1) });
+        HandbookPageDecision decision = Assert.Single(plan.Pages);
+        Assert.Equal(HandbookReuseAction.Reuse, decision.Action);
+        Assert.Equal(cachedHidden, decision.Cached!.Hidden);
+        Assert.False(decision.Cached.Inactive);
+        Assert.False(plan.Shards["game"].Changed);
+        Assert.Equal(0, plan.HiddenCount);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public void KnownHiddenOverridesTheCachedFlagOnReuse(bool cachedHidden, bool pageHidden, bool changed)
+    {
+        HandbookReusePlan plan = Plan(new[] { S("game", E("p", 1, hidden: cachedHidden)) }, new[] { P("p", "game", 1, pageHidden) });
+        HandbookPageDecision decision = Assert.Single(plan.Pages);
+        Assert.Equal(HandbookReuseAction.Reuse, decision.Action);
+        Assert.Equal(pageHidden, decision.Cached!.Hidden);
+        Assert.Same(decision.Cached, plan.Shards["game"].Entries[0]);
+        Assert.Equal(changed, plan.Shards["game"].Changed);
+    }
+
+    [Fact]
+    public void ReactivatedEntryWithUnknownHiddenIsNotHidden()
+    {
+        // An inactive entry never carries the hidden flag (the format drops it); a stale one in memory is not revived.
+        HandbookReusePlan plan = Plan(new[] { S("game", E("p", 1, inactive: true, hidden: true)) }, new[] { P("p", "game", 1) });
+        HandbookShardEntry reused = plan.Pages[0].Cached!;
+        Assert.False(reused.Inactive);
+        Assert.False(reused.Hidden);
+        Assert.Equal(1, plan.ReactivatedCount);
+    }
+
+    [Fact]
+    public void ReactivatedEntryTakesAKnownHiddenFlag()
+    {
+        HandbookReusePlan plan = Plan(new[] { S("game", E("p", 1, inactive: true)) }, new[] { P("p", "game", 1, true) });
+        HandbookShardEntry reused = plan.Pages[0].Cached!;
+        Assert.False(reused.Inactive);
+        Assert.True(reused.Hidden);
+        Assert.True(plan.Shards["game"].Changed);
+    }
+
+    [Fact]
+    public void HiddenCurrentPagesAreNeverDeactivated()
+    {
+        HandbookReusePlan plan = Plan(new[] { S("game", E("same", 1), E("changed", 1)) },
+            new[] { P("same", "game", 1, true), P("changed", "game", 2, true) });
+        Assert.Equal(0, plan.DeactivatedCount);
+        HandbookShardPlan shard = plan.Shards["game"];
+        HandbookShardEntry same = Assert.Single(shard.Entries);
+        Assert.Equal("same", same.PageCode);
+        Assert.False(same.Inactive);
+        Assert.True(same.Hidden);
+        Assert.Equal(new[] { "changed" }, shard.PendingPageCodes);
+        Assert.Equal(HandbookReuseAction.Rebuild, plan.Pages[1].Action);
+        Assert.Equal(2, plan.HiddenCount);
+    }
+
+    [Fact]
+    public void DeactivationClearsHidden()
+    {
+        HandbookReusePlan plan = Plan(new[] { S("game", E("gone", 1, hidden: true), E("p", 2)) }, new[] { P("p", "game", 2) });
+        Assert.Equal(1, plan.DeactivatedCount);
+        HandbookShardEntry gone = plan.Shards["game"].Entries.Single(e => e.PageCode == "gone");
+        Assert.True(gone.Inactive);
+        Assert.False(gone.Hidden);
+        Assert.Equal(Now, gone.LastSeenUtc);
+        Assert.True(plan.Shards["game"].Changed);
+    }
+
+    [Fact]
+    public void HiddenCountCountsKnownHiddenPagesOnce()
+    {
+        HandbookReusePlan plan = Plan(new[] { S("game", E("a", 1, hidden: true)) },
+            new[]
+            {
+                P("a", "game", 1), // unknown: not counted, though the cached entry is hidden
+                P("b", "game", 1, true),
+                P("c", "game", null, true), // rebuilt hidden pages count too
+                P("d", "game", 1, false),
+                P("e", "game", 1, true),
+                P("e", "game", 1, true), // duplicate: the last wins, counted once
+                P("f", "game", 1, true),
+                P("f", "game", 1, false), // the last one is not hidden
+            });
+        Assert.Equal(3, plan.HiddenCount);
+    }
+
+    [Fact]
+    public void HiddenFlagChangeAloneChangesTheShard()
+    {
+        HandbookShard[] shards = { S("game", E("a", 1), E("b", 2, hidden: true)) };
+        Assert.False(Plan(shards, new[] { P("a", "game", 1, false), P("b", "game", 2, true) }).Shards["game"].Changed);
+        Assert.True(Plan(shards, new[] { P("a", "game", 1, true), P("b", "game", 2, true) }).Shards["game"].Changed);
+        Assert.True(Plan(shards, new[] { P("a", "game", 1, false), P("b", "game", 2, false) }).Shards["game"].Changed);
+    }
+
+    [Fact]
+    public void KeptInactiveEntriesWithAStaleHiddenFlagDoNotChangeTheShard()
+    {
+        // Hidden on an inactive entry is not kept by the format (HandbookShardDiff.IsHidden), so it is no change.
+        HandbookReusePlan plan = Plan(new[] { S("game", E("p", 1), E("old", 2, inactive: true, lastSeen: Now.AddDays(-2), hidden: true)) },
+            new[] { P("p", "game", 1) });
+        Assert.False(plan.Shards["game"].Changed);
+        Assert.Equal(0, plan.DeactivatedCount);
+    }
+
     // ---- Shards, Complete, TryGetDecision, counts ----
 
     [Fact]
@@ -497,6 +618,7 @@ public sealed class HandbookReusePlannerTests
         HandbookReusePlan plan = Plan(Array.Empty<HandbookShard>(), Array.Empty<HandbookCurrentPage>());
         Assert.Empty(plan.Pages);
         Assert.Empty(plan.Shards);
-        Assert.Equal(0, plan.ReuseCount + plan.RebuildCount + plan.ReactivatedCount + plan.DeactivatedCount + plan.PrunedCount);
+        Assert.Equal(0, plan.ReuseCount + plan.RebuildCount + plan.ReactivatedCount + plan.DeactivatedCount + plan.PrunedCount
+            + plan.HiddenCount);
     }
 }

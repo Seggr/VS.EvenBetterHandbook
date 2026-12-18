@@ -18,7 +18,10 @@ public enum HandbookReuseAction
 /// <param name="PageCode">The page code.</param>
 /// <param name="Owner">The page's owner (shard): the domain of its collectible, or the resolved owner of another page. Null counts as "".</param>
 /// <param name="Fingerprint">The fingerprint of the page's inputs; null when fingerprinting is unavailable or disabled (always rebuilt).</param>
-public readonly record struct HandbookCurrentPage(string PageCode, string Owner, ulong? Fingerprint);
+/// <param name="Hidden">Whether the page exists this session but another mod's page list patch removed it from the list (kept active as a
+/// hidden entry: <see cref="HandbookShardEntry.Hidden"/>); null when not known yet (the plan made before the build: a reused entry keeps
+/// its cached flag).</param>
+public readonly record struct HandbookCurrentPage(string PageCode, string Owner, ulong? Fingerprint, bool? Hidden = null);
 
 /// <summary>The planner's decision for one page.</summary>
 /// <param name="PageCode">The page code.</param>
@@ -116,7 +119,7 @@ public sealed class HandbookReusePlan
     private readonly Dictionary<string, int> pageIndex;
 
     internal HandbookReusePlan(List<HandbookPageDecision> pages, Dictionary<string, HandbookShardPlan> shards, int reactivated,
-        int deactivated, int pruned)
+        int deactivated, int pruned, int hidden)
     {
         Pages = pages;
         Shards = shards;
@@ -136,6 +139,7 @@ public sealed class HandbookReusePlan
         ReactivatedCount = reactivated;
         DeactivatedCount = deactivated;
         PrunedCount = pruned;
+        HiddenCount = hidden;
     }
 
     /// <summary>One decision per distinct page code, in the order of each code's last occurrence among the current pages.</summary>
@@ -159,6 +163,9 @@ public sealed class HandbookReusePlan
     /// <summary>The inactive entries dropped for being older than the retention.</summary>
     public int PrunedCount { get; }
 
+    /// <summary>The current pages planned as hidden (<see cref="HandbookCurrentPage.Hidden"/> true).</summary>
+    public int HiddenCount { get; }
+
     /// <summary>The decision for <paramref name="pageCode"/> (ordinal), when it is a current page.</summary>
     public bool TryGetDecision(string pageCode, out HandbookPageDecision decision)
     {
@@ -179,8 +186,10 @@ public sealed class HandbookReusePlan
 /// reactivated); otherwise it is rebuilt. The entry is looked up in the page owner's shard first, then in the other loaded shards
 /// (owners in ordinal order), so a page that changed owner can still reuse it; it moves to the page owner's shard.</item>
 /// <item>Every other cached entry of a current page code is dropped (the page lives in its owner's shard).</item>
-/// <item>A cached entry whose page code is not current (its owner absent, or the page gone) becomes inactive, its last seen time set to
-/// now; an inactive entry whose last seen time is more than the retention ago is pruned.</item>
+/// <item>A cached entry whose page code is not current (its owner absent, or the page gone) becomes inactive (no longer hidden), its last
+/// seen time set to now; an inactive entry whose last seen time is more than the retention ago is pruned. A hidden page
+/// (<see cref="HandbookCurrentPage.Hidden"/>) is current: never deactivated; a reused entry takes the page's hidden flag (the cached one
+/// when the page's is not known).</item>
 /// <item>Current pages sharing a page code: the last one wins.</item>
 /// </list>
 /// </summary>
@@ -296,6 +305,7 @@ public static class HandbookReusePlanner
         var pendingByOwner = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var decisions = new List<HandbookPageDecision>(lastOf.Count);
         int reactivated = 0;
+        int hiddenPages = 0;
         for (int i = 0; i < pageList.Count; i++)
         {
             HandbookCurrentPage page = pageList[i];
@@ -304,6 +314,10 @@ public static class HandbookReusePlanner
                 continue;
             }
             present.Add(page.Owner);
+            if (page.Hidden == true)
+            {
+                hiddenPages++;
+            }
             HandbookShardEntry? candidate = null;
             if (ownersOfCode.TryGetValue(page.PageCode, out List<string>? holders))
             {
@@ -320,7 +334,12 @@ public static class HandbookReusePlanner
             }
             if (candidate is not null && page.Fingerprint.HasValue && candidate.Fingerprint == page.Fingerprint)
             {
-                HandbookShardEntry reused = candidate with { Inactive = false, LastSeenUtc = now };
+                HandbookShardEntry reused = candidate with
+                {
+                    Inactive = false,
+                    LastSeenUtc = now,
+                    Hidden = page.Hidden ?? (!candidate.Inactive && candidate.Hidden),
+                };
                 GetList(reusedByOwner, page.Owner).Add(reused);
                 decisions.Add(new HandbookPageDecision(page.PageCode, page.Owner, page.Fingerprint, HandbookReuseAction.Reuse, reused));
             }
@@ -346,7 +365,7 @@ public static class HandbookReusePlanner
                 }
                 if (!entry.Inactive)
                 {
-                    kept.Add(entry with { Inactive = true, LastSeenUtc = now });
+                    kept.Add(entry with { Inactive = true, LastSeenUtc = now, Hidden = false });
                     deactivated++;
                 }
                 else if (now - HandbookShardFormat.ToUtc(entry.LastSeenUtc) > keep)
@@ -383,7 +402,7 @@ public static class HandbookReusePlanner
             bool shardChanged = Differs(before, entries);
             plans[owner] = new HandbookShardPlan(owner, isLoaded, present.Contains(owner), entries, pending, shardChanged);
         }
-        return new HandbookReusePlan(decisions, plans, reactivated, deactivated, pruned);
+        return new HandbookReusePlan(decisions, plans, reactivated, deactivated, pruned, hiddenPages);
     }
 
     private static List<T> GetList<T>(Dictionary<string, List<T>> map, string key)
@@ -398,7 +417,7 @@ public static class HandbookReusePlanner
 
     /// <summary>
     /// Whether <paramref name="entries"/> differs from the loaded shard <paramref name="before"/> (null: none loaded): a page code added
-    /// or removed, or an entry with another <see cref="HandbookEntry"/> instance, fingerprint or inactive flag, or a last seen time moved
+    /// or removed, or an entry with another <see cref="HandbookEntry"/> instance, fingerprint, inactive or hidden flag, or a last seen time moved
     /// by at least <see cref="LastSeenRefresh"/>. Pending rebuilds do not count (their old entries are gone from
     /// <paramref name="entries"/>, which counts).
     /// </summary>
@@ -418,6 +437,7 @@ public static class HandbookReusePlanner
                 || !ReferenceEquals(old.Entry, entry.Entry)
                 || old.Fingerprint != entry.Fingerprint
                 || old.Inactive != entry.Inactive
+                || HandbookShardDiff.IsHidden(old) != HandbookShardDiff.IsHidden(entry)
                 || (HandbookShardFormat.ToUtc(entry.LastSeenUtc) - HandbookShardFormat.ToUtc(old.LastSeenUtc)).Duration() >= LastSeenRefresh)
             {
                 return true;

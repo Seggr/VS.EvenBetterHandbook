@@ -111,9 +111,11 @@ internal sealed class HandbookSession : IRenderer, IDisposable
 
     /// <summary>
     /// A rebuild (<c>.debug reloadhandbook</c>, hotkey changes): custom pages again, then every other page. The handbook cache is loaded
-    /// again (the context may have changed, e.g. the hotkeys) but, as before, not shown while the rebuild runs. Main thread.
+    /// again (the context may have changed, e.g. the hotkeys) but, as before, not shown while the rebuild runs. <paramref name="full"/>
+    /// (<c>.debug reloadhandbook full</c>): the reuse plan is ignored, every item page is built by vanilla's constructor and every cache
+    /// shard rewritten. Heals on open of the previous build are written first. Main thread.
     /// </summary>
-    public void Rebuild()
+    public void Rebuild(bool full = false)
     {
         if (disposed)
         {
@@ -122,7 +124,8 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         ItemStack[] stacks = VanillaHandbook.AllStacks(capi)
             ?? ObjectCacheUtil.GetOrCreate(capi, VanillaHandbook.AllStacksKey, () => VanillaHandbook.SetupBehaviorAndGetItemStacks(system).ToArray())
             ?? Array.Empty<ItemStack>();
-        Builder.StartBuild(LoadCustomPages(), stacks);
+        MaybeWriteHeals(capi.ElapsedMilliseconds, force: true);
+        Builder.StartBuild(LoadCustomPages(), stacks, full);
         BeginStoreLoad(stacks, preview: false);
         Revision++;
     }
@@ -518,6 +521,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             lastChangeCheckMs = now;
             CheckChanged();
             MaybeWriteCache();
+            MaybeWriteHeals(now, force: false);
             MaybeSyncStandIn(now);
         }
         if (Pages.RetiredCount > 0 && now - lastFlushMs >= FlushIntervalMs)
@@ -645,12 +649,43 @@ internal sealed class HandbookSession : IRenderer, IDisposable
                 return;
             }
             cacheWrittenForBuild = plan.BuildId;
-            store.BeginWrite(load, Indexer.Index.GetEntries(), Builder.RealItemPagesSnapshot());
+            store.BeginWrite(load, Builder.WriteSnapshot(Indexer.Index.GetEntries()));
             Builder.ReleaseStoreLoad();
         }
         catch (Exception ex)
         {
             logger.Warning("[EvenBetterHandbook] writing the handbook cache could not start: {0}", ex.Message);
+        }
+    }
+
+    /// <summary>How long after the last heal on open the pending heals are written to the cache (ms): opening pages in a row is one write.</summary>
+    private const long HealWriteDelayMs = 30_000;
+
+    /// <summary>
+    /// Writes the heals on open found so far (<see cref="HandbookBuilder.TakeHeals"/>) into the handbook cache (background,
+    /// <see cref="HandbookShardStore.BeginHeal"/>): with <paramref name="force"/> (a rebuild starts, the session ends) at once, else once
+    /// the build's own cache write was queued and <see cref="HealWriteDelayMs"/> passed since the last heal. Main thread. Never throws.
+    /// </summary>
+    private void MaybeWriteHeals(long now, bool force)
+    {
+        if (store is null || !Builder.HasPendingHeals)
+        {
+            return;
+        }
+        if (!force && (cacheWrittenForBuild != Builder.Plan.BuildId || now - Builder.LastHealMs < HealWriteDelayMs))
+        {
+            return;
+        }
+        try
+        {
+            if (Builder.TakeHeals() is { } batch)
+            {
+                store.BeginHeal(batch.Directory, batch.ContextHash, batch.Heals);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] writing healed page texts to the handbook cache could not start: {0}", ex.Message);
         }
     }
 
@@ -714,6 +749,13 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             logger.VerboseDebug("[EvenBetterHandbook] dialog cleanup: {0}", ex.Message);
         }
         store?.CancelLoad();
+        // Heals on open not written yet go now (background; the healed pages are gone with the session).
+        MaybeWriteHeals(capi.ElapsedMilliseconds, force: true);
+        if (Builder.HealChecks > 0)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] heal on open this session: {0} item pages made from the handbook cache checked when opened, {1} texts healed.",
+                Builder.HealChecks, Builder.HealCount);
+        }
         Builder.Dispose();
         // The plain window is closed above; the runtime closes an open presenter first and disposes the pages once nothing shows them.
         try

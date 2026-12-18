@@ -496,14 +496,17 @@ internal sealed class HandbookRuntime : IDisposable
         }, "evenbetterhandbook-rebuild");
     }
 
-    /// <summary>Rebuilds every page (keeps the index until the new build replaced it). Main thread.</summary>
-    public void Rebuild()
+    /// <summary>
+    /// Rebuilds every page (keeps the index until the new build replaced it). <paramref name="full"/>: without the handbook cache's reuse
+    /// plan (every item page by vanilla's constructor, every cache shard rewritten; <c>.debug reloadhandbook full</c>). Main thread.
+    /// </summary>
+    public void Rebuild(bool full = false)
     {
         if (Session is not { } session)
         {
             return;
         }
-        session.Rebuild();
+        session.Rebuild(full);
         BetterHandbookCompat.OnHandbookBuilt(capi, logger, once);
         HandbookPatchReport.Log(logger, once, config.RunForeignPagePatches);
         NotifyChanged();
@@ -578,14 +581,17 @@ internal sealed class HandbookRuntime : IDisposable
         commandRegistered = true;
         try
         {
+            // ".debug reloadhandbook [full]": full ignores the handbook cache's reuse plan for this rebuild (DES-0002 P3b).
             capi.ChatCommands.GetOrCreate("debug").BeginSub("reloadhandbook").WithDesc(HandbookText.L("command-reload-desc"))
-                .HandleWith(_ =>
+                .WithArgs(capi.ChatCommands.Parsers.OptionalWordRange("mode", "full"))
+                .HandleWith(args =>
                 {
                     try
                     {
+                        bool full = string.Equals(args[0] as string, "full", StringComparison.OrdinalIgnoreCase);
                         capi.Assets.Reload(AssetCategory.config);
                         Lang.Load(capi.World.Logger, capi.Assets, capi.Settings.String["language"]);
-                        Rebuild();
+                        Rebuild(full);
                         return TextCommandResult.Success(HandbookText.L("command-reload-done"));
                     }
                     catch (Exception ex)

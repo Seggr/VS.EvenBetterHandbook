@@ -28,12 +28,15 @@ namespace EvenBetterHandbook.Runtime;
 /// <c>World.Rand</c> and the ObjectCache). Like vanilla (recipes, then item pages, one thread) they never run alongside item page
 /// construction: the stage waits until a cancelled older build's worker / foreign pass has ended.</item>
 /// <item>ItemPages: a background worker builds <c>new GuiHandbookItemStackPage(capi, stack)</c> per stack (vanilla built them on a
-/// worker too) and publishes them through a concurrent queue; the main thread drains it, swaps each stub for its page and indexes
-/// the full text.</item>
+/// worker too), or, for a stack whose page the handbook cache's reuse plan reuses (fingerprint unchanged), makes the page from the cached
+/// texts without the constructor (<see cref="ItemStackPageFactory"/>, DES-0002 P3), and publishes them through a concurrent queue; the
+/// main thread drains it, swaps each stub for its page and indexes the full text.</item>
 /// <item>ForeignPages (only when another mod patches vanilla's page list builder and the config allows it): the builder runs once on a
 /// worker over our list (<see cref="ForeignPagePass"/>); the difference is applied on the main thread and the whole list is
 /// re-indexed in the final order (Reindex). When the list itself is unchanged, the pages whose indexed values (text, category,
-/// duplicate flag, weight, visibility; read before and after the pass) the patches changed in place are re-indexed (partial Reindex).</item>
+/// duplicate flag, weight, visibility; read before and after the pass) the patches changed in place are re-indexed (partial Reindex).
+/// Real item pages the pass removed are kept for the handbook cache as hidden entries (DES-0002 P3b), so the next build makes them
+/// without the constructor and the pass, which always runs over them, decides again.</item>
 /// </list>
 /// Alongside the item pages (from the end of the recipe stage, never alongside the recipe stage's main-thread work), a background scan
 /// builds the recipe component index (<see cref="HandbookComponentScan"/>); when it arrives, every entry indexed so far gets its
@@ -75,7 +78,10 @@ internal sealed class HandbookBuilder : IDisposable
     private CookingRecipe[]? pieRecipes;
 
     // Item pages.
-    private sealed record Built(long BuildId, int Index, GuiHandbookPage? Page, Exception? Error);
+    // Factory: the page was made from the cached texts without the constructor; FactoryError: making it so failed (the constructor
+    // built it instead), logged on the main thread.
+    private sealed record Built(long BuildId, int Index, GuiHandbookPage? Page, Exception? Error, bool Factory = false,
+        Exception? FactoryError = null);
     private readonly ConcurrentQueue<Built> builtQueue = new();
     private CancellationTokenSource? workerCancel;
     private long workerFinishedBuild;
@@ -129,6 +135,37 @@ internal sealed class HandbookBuilder : IDisposable
     private bool storePending;
     private readonly HashSet<string> realItemPages = new(StringComparer.Ordinal);
 
+    // DES-0002 P3: the item page factory (no constructor; guarded once per session) and, of the current build: the page codes whose
+    // indexed real page the factory made, the entry each real item page had when it was first indexed (a page whose texts another mod
+    // changes later, i.e. in the foreign pass, loses its fingerprint: its cached text would not be the constructor's), the pages made each
+    // way, and the item pages whose texts the foreign pass changed.
+    private readonly ItemStackPageFactory pageFactory;
+    private readonly HashSet<string> factoryItemPages = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HandbookEntry> firstEntries = new(StringComparer.Ordinal);
+    private int factoryCount;
+    private int constructedCount;
+    private int foreignTextChanges;
+
+    // DES-0002 P3b, of the current build: the real item pages the foreign pass removed from the list (by page code, with the entry they
+    // had when first indexed: the cache keeps them hidden, so the factory can make them next time and the foreign pass decide again), the
+    // item pages whose page code changed while they were built (the stack's attributes changed in its description, e.g. vanilla's
+    // cluttered bookshelves pick random types: the code differs every load, so the cache must not keep them), and whether this build
+    // ignores the reuse plan (`.debug reloadhandbook full`).
+    private readonly Dictionary<string, HandbookEntry> hiddenItemPages = new(StringComparer.Ordinal);
+    private readonly HashSet<string> unstableCodes = new(StringComparer.Ordinal);
+    private readonly List<string> unstableLog = new();
+    private bool fullRebuild;
+
+    // DES-0002 P3b heal on open: the item pages the factory made that were not composed yet (page -> its code, owner and fingerprint),
+    // the heals not written to the cache yet, where they go (the context of the build whose pages they are), and the session's counts.
+    private readonly Dictionary<GuiHandbookItemStackPage, (string Code, string Owner, ulong Fingerprint)> unverified =
+        new(ReferenceEqualityComparer.Instance);
+    private readonly List<HandbookPageHeal> pendingHeals = new();
+    private (string Directory, ulong ContextHash)? healTarget;
+    private long lastHealMs;
+    private bool healPatchTried;
+    private bool healPatched;
+
     /// <summary>How long the item pages wait for the cache load (fingerprints) after the build started (ms).</summary>
     private const long StoreWaitLimitMs = 30_000;
 
@@ -175,6 +212,7 @@ internal sealed class HandbookBuilder : IDisposable
         this.harmony = harmony;
         this.once = once;
         extras = new HandbookPageExtras(capi, logger, once, pages.Domains);
+        pageFactory = new ItemStackPageFactory(capi, logger, config);
         budgetTicks = (long)(config.FrameBudgetMs * Stopwatch.Frequency / 1000.0);
         batcher = new HandbookBatcher<HandbookEntry>(config.IndexBatchSize, batch => indexer.Enqueue(batch, batchGeneration));
     }
@@ -194,7 +232,8 @@ internal sealed class HandbookBuilder : IDisposable
     /// The reuse plan of the current build (DES-0002): per stack page code reuse (its cached entry's fingerprint matches) or rebuild,
     /// from the handbook cache load (<see cref="ApplyStore"/>); null until it arrived, or without the cache (config
     /// <c>UseIndexCache</c> off, the load failed). Only the stack pages are planned here; the other pages are planned when the cache is
-    /// written. In P2 it only decides the preview: every item page is still built for real.
+    /// written. It decides the preview and, when it arrived before the item pages started (and <see cref="ItemStackPageFactory"/> is
+    /// available), which item pages are made from the cache without their constructor.
     /// </summary>
     public HandbookReusePlan? ReusePlan { get; private set; }
 
@@ -225,8 +264,100 @@ internal sealed class HandbookBuilder : IDisposable
     /// <summary>The cache load was handed to the cache writer: drops it (its shards are large); the plan stays for the build.</summary>
     public void ReleaseStoreLoad() => storeLoad = null;
 
-    /// <summary>The page codes whose real item page was indexed in the current build (a snapshot for the cache writer).</summary>
-    public HashSet<string> RealItemPagesSnapshot() => new(realItemPages, StringComparer.Ordinal);
+    /// <summary>
+    /// What the cache writer needs of the current build besides the index snapshot <paramref name="entries"/> (main thread, when the
+    /// build reached ready): the real / factory-made item pages, the real item pages the foreign pass removed (kept hidden), the page codes
+    /// that changed while their page was built (never stored) and whether the build ignored the reuse plan.
+    /// </summary>
+    public HandbookWriteSnapshot WriteSnapshot(IReadOnlyCollection<HandbookEntry> entries) => new(entries,
+        new HashSet<string>(realItemPages, StringComparer.Ordinal),
+        new HashSet<string>(factoryItemPages, StringComparer.Ordinal),
+        new Dictionary<string, HandbookEntry>(hiddenItemPages, StringComparer.Ordinal),
+        new HashSet<string>(unstableCodes, StringComparer.Ordinal),
+        fullRebuild);
+
+    /// <summary>Item pages made from the cache whose texts were found stale when opened, this session (<see cref="HealOnCompose"/>).</summary>
+    public int HealCount { get; private set; }
+
+    /// <summary>Item pages made from the cache checked when opened, this session (healed or not).</summary>
+    public int HealChecks { get; private set; }
+
+    /// <summary>Whether heals wait to be written to the cache (<see cref="TakeHeals"/>).</summary>
+    public bool HasPendingHeals => pendingHeals.Count > 0;
+
+    /// <summary>The game time (ms) of the last heal.</summary>
+    public long LastHealMs => lastHealMs;
+
+    /// <summary>
+    /// The heals not written yet with the cache context they belong to (the directory and context hash of the build whose pages they
+    /// are), emptied; null when there are none (or no context is known, then they are dropped). Main thread.
+    /// </summary>
+    public (string Directory, ulong ContextHash, List<HandbookPageHeal> Heals)? TakeHeals()
+    {
+        if (pendingHeals.Count == 0)
+        {
+            return null;
+        }
+        var heals = new List<HandbookPageHeal>(pendingHeals);
+        pendingHeals.Clear();
+        return healTarget is { } target ? (target.Directory, target.ContextHash, heals) : null;
+    }
+
+    /// <summary>
+    /// Heal on open (DES-0002 section 6; <see cref="ItemStackPageHealPatch"/>, after vanilla's <c>ComposePage</c>): an item page the
+    /// factory made from its cached texts, composed for the first time this build, gets its search texts computed exactly as vanilla's
+    /// constructor does (<c>TextCacheTitle = GetName().ToSearchFriendly()</c>, <c>TextCacheAll = (GetName() + " " +
+    /// GetDescription(world, dummySlot)).ToSearchFriendly()</c>, with the page's own dummy slot). When they differ from the cached ones
+    /// the page takes them, its entry is re-indexed (<see cref="RefreshPages"/>: now, or once the build is done) and the heal waits to be
+    /// written to its shard with the fingerprint kept (<see cref="TakeHeals"/>; a cache write of this build that has not run yet takes the
+    /// live text anyway). Once per page per build; every other page returns at once. Main thread. Contains its failures.
+    /// </summary>
+    public void HealOnCompose(GuiHandbookItemStackPage page)
+    {
+        if (disposed || page is null || unverified.Count == 0 || !unverified.Remove(page, out (string Code, string Owner, ulong Fingerprint) info))
+        {
+            return;
+        }
+        HealChecks++;
+        string title;
+        string body;
+        try
+        {
+            ItemStack stack = page.Stack;
+            title = stack.GetName().ToSearchFriendly();
+            body = (stack.GetName() + " " + stack.GetDescription(capi.World, page.dummySlot)).ToSearchFriendly();
+        }
+        catch (Exception ex)
+        {
+            if (once.First("heal-failed"))
+            {
+                logger.VerboseDebug("[EvenBetterHandbook] checking the cached text of the opened page {0} failed (further failures are not logged): {1}",
+                    info.Code, ex.Message);
+            }
+            return;
+        }
+        if (string.Equals(title, page.TextCacheTitle, StringComparison.Ordinal) && string.Equals(body, page.TextCacheAll, StringComparison.Ordinal))
+        {
+            return;
+        }
+        page.TextCacheTitle = title;
+        page.TextCacheAll = body;
+        HealCount++;
+        lastHealMs = capi.ElapsedMilliseconds;
+        // The foreign pass's re-index compares a page's texts with the ones first indexed: a heal is not another mod's change.
+        if (firstEntries.TryGetValue(info.Code, out HandbookEntry? first))
+        {
+            firstEntries[info.Code] = first with { Title = title, Body = body };
+        }
+        if (hiddenItemPages.TryGetValue(info.Code, out HandbookEntry? hidden))
+        {
+            hiddenItemPages[info.Code] = hidden with { Title = title, Body = body };
+        }
+        pendingHeals.Add(new HandbookPageHeal(info.Owner, info.Code, info.Fingerprint, title, body));
+        logger.VerboseDebug("[EvenBetterHandbook] handbook cache: the cached text of the page {0} was stale (opened now); the live text replaces it in the search and the cache ({1} healed this session).",
+            info.Code, HealCount);
+        RefreshPages(new[] { info.Code });
+    }
 
     /// <summary>
     /// Takes the handbook cache load of the current build (main thread; dropped when another build runs by now): records its reuse plan
@@ -251,6 +382,7 @@ internal sealed class HandbookBuilder : IDisposable
         storePending = false;
         ReusePlan = load.Plan;
         reuseStacks = load.Stacks;
+        healTarget = (load.Directory, load.Context.Hash);
         Revision++;
         if (!load.Preview || Plan.Stage is not (HandbookBuildStage.Titles or HandbookBuildStage.Recipes or HandbookBuildStage.ItemPages))
         {
@@ -261,8 +393,10 @@ internal sealed class HandbookBuilder : IDisposable
         var reused = new List<HandbookCachedStack>(load.Plan.ReuseCount);
         for (int i = 0; i < stacks.Length; i++)
         {
+            // A hidden entry (another mod's page list patch removed the page last time) is not previewed: the foreign pass decides at the
+            // end of the build whether the page stays, and its item page is still made from the cache.
             if (prints.PageCodes[i] is { } code && prints.IndexByCode[code] == i && load.Plan.TryGetDecision(code, out HandbookPageDecision decision)
-                && decision.Action == HandbookReuseAction.Reuse && decision.Cached is { } cachedEntry)
+                && decision.Action == HandbookReuseAction.Reuse && decision.Cached is { Hidden: false } cachedEntry)
             {
                 reused.Add(new HandbookCachedStack(i, stacks[i], cachedEntry.Entry));
             }
@@ -273,7 +407,7 @@ internal sealed class HandbookBuilder : IDisposable
         {
             foreach (HandbookShardEntry cached in shard.Entries)
             {
-                if (!cached.Inactive && !prints.IndexByCode.ContainsKey(cached.PageCode) && hiddenCodes.Add(cached.PageCode))
+                if (!cached.Inactive && !cached.Hidden && !prints.IndexByCode.ContainsKey(cached.PageCode) && hiddenCodes.Add(cached.PageCode))
                 {
                     others.Add(cached.Entry);
                 }
@@ -380,9 +514,11 @@ internal sealed class HandbookBuilder : IDisposable
 
     /// <summary>
     /// Starts a (re)build over <paramref name="customPages"/> (built and raised through <c>OnInitCustomPages</c> by the session) and
-    /// the handbook <paramref name="allStacks"/>. A running build is abandoned (its worker cancelled, its results dropped). Main thread.
+    /// the handbook <paramref name="allStacks"/>. A running build is abandoned (its worker cancelled, its results dropped).
+    /// <paramref name="full"/>: every item page is built by vanilla's constructor, whatever the reuse plan says (<c>.debug reloadhandbook
+    /// full</c>). Main thread.
     /// </summary>
-    public void StartBuild(IReadOnlyList<GuiHandbookPage> customPages, ItemStack[] allStacks)
+    public void StartBuild(IReadOnlyList<GuiHandbookPage> customPages, ItemStack[] allStacks, bool full = false)
     {
         CancelWorker();
         CancelComponents();
@@ -409,6 +545,19 @@ internal sealed class HandbookBuilder : IDisposable
         ReusePlan = null;
         reuseStacks = null;
         realItemPages.Clear();
+        factoryItemPages.Clear();
+        firstEntries.Clear();
+        hiddenItemPages.Clear();
+        unstableCodes.Clear();
+        unstableLog.Clear();
+        // The old build's pages leave the list: only its heals already found are kept (the session writes them before this build's load).
+        unverified.Clear();
+        pendingHeals.Clear();
+        healTarget = null;
+        fullRebuild = full;
+        factoryCount = 0;
+        constructedCount = 0;
+        foreignTextChanges = 0;
         ClearForeignStates();
         foreignPassStarted = false;
         reindexList = new List<GuiHandbookPage>();
@@ -426,7 +575,8 @@ internal sealed class HandbookBuilder : IDisposable
         buildStartedMs = capi.ElapsedMilliseconds;
         Plan.SetProgress(0, customPages.Count + stacks.Length);
         Revision++;
-        logger.VerboseDebug("[EvenBetterHandbook] build {0} started: {1} custom pages, {2} handbook stacks.", Plan.Builds, customPages.Count, stacks.Length);
+        logger.VerboseDebug("[EvenBetterHandbook] build {0} started: {1} custom pages, {2} handbook stacks{3}.", Plan.Builds, customPages.Count, stacks.Length,
+            full ? " (full rebuild: every item page by vanilla's constructor, every cache shard rewritten)" : "");
     }
 
     /// <summary>One frame of work within the frame budget. Main thread. Contains its failures (the build is settled, logged).</summary>
@@ -683,8 +833,9 @@ internal sealed class HandbookBuilder : IDisposable
         workerCancel = cancel;
         long buildId = Plan.BuildId;
         ItemStack[] list = stacks;
+        HandbookEntry?[]? reuse = ReusedEntries(list);
         Plan.SetProgress(0, list.Length);
-        var thread = new Thread(() => BuildItemPages(buildId, list, cancel.Token))
+        var thread = new Thread(() => BuildItemPages(buildId, list, reuse, cancel.Token))
         {
             IsBackground = true,
             Name = "EvenBetterHandbook pages",
@@ -702,8 +853,57 @@ internal sealed class HandbookBuilder : IDisposable
         }
     }
 
-    /// <summary>Background thread: vanilla's item page constructor per stack, published in order.</summary>
-    private void BuildItemPages(long buildId, ItemStack[] list, CancellationToken cancel)
+    /// <summary>
+    /// Per stack of <paramref name="list"/>, the cached entry its page is made from without the constructor: the stack's decision in the
+    /// reuse plan is Reuse (<see cref="TryGetStackDecision"/>) and the factory passed its guards (evaluated here, once per session). Null
+    /// when no page is made so (no plan yet, nothing to reuse, the factory unavailable). Main thread, when the item pages start.
+    /// </summary>
+    private HandbookEntry?[]? ReusedEntries(ItemStack[] list)
+    {
+        if (fullRebuild)
+        {
+            logger.Notification("[EvenBetterHandbook] build {0} is a full rebuild: every item page is built by vanilla's constructor and every handbook cache shard is rewritten.",
+                Plan.Builds);
+            return null;
+        }
+        if (ReusePlan is not { ReuseCount: > 0 } || reuseStacks is null || !pageFactory.Available)
+        {
+            return null;
+        }
+        var reuse = new HandbookEntry?[list.Length];
+        int count = 0;
+        for (int i = 0; i < list.Length; i++)
+        {
+            if (list[i]?.Collectible is not null && TryGetStackDecision(i, out HandbookPageDecision decision)
+                && decision.Action == HandbookReuseAction.Reuse && decision.Cached?.Entry is { IsItemPage: true } cached
+                && string.Equals(cached.Key, decision.PageCode, StringComparison.Ordinal))
+            {
+                reuse[i] = cached;
+                count++;
+            }
+        }
+        // The skipped constructor's description methods are not skipped in effect (the cached text is their output, and their foreign
+        // patch owners are part of the cache context): named once per session all the same, as for a replacing prefix's callees.
+        if (count > 0 && storeLoad?.Context.PatchOwners is { Count: > 0 } owners && once.First("page-factory-surface-owners"))
+        {
+            logger.Notification("[EvenBetterHandbook] unchanged item pages are made from the handbook cache without vanilla's item page constructor; their search text is what the item description gave with these patches when it was cached (a change of them rebuilds every page): {0}.",
+                string.Join(", ", owners));
+        }
+        if (count > 0 && !healPatchTried)
+        {
+            // Heal on open: the pages made from the cache are checked when first composed (once per Harmony id lifetime).
+            healPatchTried = true;
+            healPatched = ItemStackPageHealPatch.EnsurePatched(harmony, logger);
+        }
+        return count > 0 ? reuse : null;
+    }
+
+    /// <summary>
+    /// Background thread: per stack, vanilla's item page constructor or, when <paramref name="reuse"/> holds the stack's cached entry, the
+    /// page made from its texts without the constructor (<see cref="ItemStackPageFactory.Create"/>; a failure falls back to the
+    /// constructor), published in order.
+    /// </summary>
+    private void BuildItemPages(long buildId, ItemStack[] list, HandbookEntry?[]? reuse, CancellationToken cancel)
     {
         try
         {
@@ -719,14 +919,27 @@ internal sealed class HandbookBuilder : IDisposable
                     builtQueue.Enqueue(new Built(buildId, i, null, null));
                     continue;
                 }
-                GuiHandbookItemStackPage page;
+                GuiHandbookItemStackPage? page = null;
+                Exception? factoryError = null;
+                if (reuse is not null && reuse[i] is { } cached)
+                {
+                    try
+                    {
+                        page = pageFactory.Create(stack, cached.Title ?? "", cached.Body ?? "");
+                    }
+                    catch (Exception ex)
+                    {
+                        factoryError = ex;
+                    }
+                }
+                bool factory = page is not null;
                 try
                 {
-                    page = new GuiHandbookItemStackPage(capi, stack) { Visible = true };
+                    page ??= new GuiHandbookItemStackPage(capi, stack) { Visible = true };
                 }
                 catch (Exception ex)
                 {
-                    builtQueue.Enqueue(new Built(buildId, i, null, ex));
+                    builtQueue.Enqueue(new Built(buildId, i, null, ex, FactoryError: factoryError));
                     continue;
                 }
                 if (cancel.IsCancellationRequested)
@@ -735,7 +948,7 @@ internal sealed class HandbookBuilder : IDisposable
                     DisposeQuietly(page);
                     return;
                 }
-                builtQueue.Enqueue(new Built(buildId, i, page, null));
+                builtQueue.Enqueue(new Built(buildId, i, page, null, factory, factoryError));
             }
         }
         catch (Exception ex)
@@ -777,8 +990,21 @@ internal sealed class HandbookBuilder : IDisposable
                 continue;
             }
             done++;
+            if (built.FactoryError is { } factoryError && once.First("page-factory-failed"))
+            {
+                logger.Warning("[EvenBetterHandbook] making the item page of {0} from the handbook cache failed; vanilla's constructor built it (further failures are not logged): {1}",
+                    built.Index >= 0 && built.Index < stacks.Length ? stacks[built.Index]?.Collectible?.Code : "?", factoryError);
+            }
             if (built.Page is { } page)
             {
+                if (built.Factory)
+                {
+                    factoryCount++;
+                }
+                else
+                {
+                    constructedCount++;
+                }
                 GuiHandbookPage kept = pages.SetItemPage(built.Index, page);
                 if (Entry(kept, HandbookOrder.Stack(built.Index)) is { } entry)
                 {
@@ -789,10 +1015,22 @@ internal sealed class HandbookBuilder : IDisposable
                     }
                     batcher.Add(entry);
                     pendingCached.Remove(entry.Key);
-                    if (kept is GuiHandbookItemStackPage)
+                    if (kept is GuiHandbookItemStackPage keptPage)
                     {
-                        // Its live text is indexed: the cache may store it with its stack's fingerprint.
+                        // Its live text is indexed: the cache may store it with its stack's fingerprint. A page the factory made carries
+                        // the cached texts (the cache writer must not count it stale: it was not described now).
                         realItemPages.Add(entry.Key);
+                        firstEntries[entry.Key] = entry;
+                        if (built.Factory && ReferenceEquals(kept, page))
+                        {
+                            factoryItemPages.Add(entry.Key);
+                            TrackUnverified(keptPage, entry.Key, built.Index);
+                        }
+                        else
+                        {
+                            factoryItemPages.Remove(entry.Key);
+                        }
+                        CheckCodeStable(entry.Key, built.Index);
                     }
                 }
             }
@@ -814,9 +1052,18 @@ internal sealed class HandbookBuilder : IDisposable
             return;
         }
         batcher.Flush();
-        logger.Notification("[EvenBetterHandbook] {0} item pages built and indexed, {1} ms after build {2} started.",
-            stacks.Length, SinceBuildStartMs, Plan.Builds);
+        logger.Notification("[EvenBetterHandbook] {0} item pages built and indexed ({1} made from the handbook cache without their constructor, {2} by the constructor), {3} ms after build {4} started.",
+            stacks.Length, factoryCount, constructedCount, SinceBuildStartMs, Plan.Builds);
         HandbookLoadTimings.Metric(Plan.Builds, "itemPages", SinceBuildStartMs, stacks.Length);
+        HandbookLoadTimings.Metric(Plan.Builds, "factory", SinceBuildStartMs, factoryCount);
+        HandbookLoadTimings.Metric(Plan.Builds, "constructed", SinceBuildStartMs, constructedCount);
+        if (unstableCodes.Count > 0)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] build {0}: {1} item pages got another page code while they were built (their stack's attributes changed in the item description); the handbook cache does not keep them: {2}",
+                Plan.Builds, unstableCodes.Count, HandbookShardChurn.Summarize(unstableLog, 20) + (unstableCodes.Count > unstableLog.Count
+                    ? " (+" + (unstableCodes.Count - unstableLog.Count) + " more)"
+                    : ""));
+        }
         bool foreign = ForeignPassWanted();
         Plan.ItemPagesDone(foreign);
         if (foreign)
@@ -828,6 +1075,38 @@ internal sealed class HandbookBuilder : IDisposable
             Finish();
         }
         Revision++;
+    }
+
+    /// <summary>
+    /// A page the factory made (from the cached entry of stack <paramref name="index"/>) waits for its first compose (heal on open). Only
+    /// when the heal patch is in place and the stack has a fingerprint (it must, to have been made so).
+    /// </summary>
+    private void TrackUnverified(GuiHandbookItemStackPage page, string code, int index)
+    {
+        if (healPatched && reuseStacks is { } prints && (uint)index < (uint)prints.Fingerprints.Length && prints.Fingerprints[index] is { } fingerprint)
+        {
+            unverified[page] = (code, prints.Owners[index] ?? "", fingerprint);
+        }
+    }
+
+    /// <summary>
+    /// Whether the item page of stack <paramref name="index"/> was indexed under the page code its stack had when it was fingerprinted
+    /// (before any page was built). Otherwise its stack's attributes changed while its page was built (vanilla's cluttered bookshelves give
+    /// their handbook stacks random <c>type1</c> / <c>type2</c> attributes the first time their shape is asked for, e.g. by the item
+    /// description): the code is different every load, so the cache must not keep the page (it would be deactivated and replaced by a new
+    /// code, rewriting its shard, every load). Logged at the end of the item pages (VerboseDebug).
+    /// </summary>
+    private void CheckCodeStable(string code, int index)
+    {
+        if (reuseStacks is not { } prints || (uint)index >= (uint)prints.PageCodes.Length || prints.PageCodes[index] is not { } before
+            || string.Equals(before, code, StringComparison.Ordinal))
+        {
+            return;
+        }
+        if (unstableCodes.Add(code) && unstableLog.Count < 20)
+        {
+            unstableLog.Add(before + " -> " + code);
+        }
     }
 
     // ---------- recipe component index ----------
@@ -1216,13 +1495,51 @@ internal sealed class HandbookBuilder : IDisposable
         }
         ClearForeignStates();
         pages.ApplyForeign(result.Result, diff.Removed);
+        int hidden = KeepRemovedItemPages(diff.Removed);
         logger.Notification("[EvenBetterHandbook] other mods' handbook page patches ({0}) changed the page list: {1} added, {2} removed{3}; re-indexing.",
             string.Join(", ", owners), diff.Added.Count, diff.Removed.Count, diff.Reordered ? ", reordered" : "");
+        if (hidden > 0)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] build {0}: {1} of the removed pages are item pages the handbook cache keeps hidden (made from the cache next time; the page list patches decide again).",
+                Plan.Builds, hidden);
+        }
         Plan.ForeignPagesDone(changedList: true);
         reindexList = pages.AllPages();
         reindexOrders = null;
         cursor = 0;
         Plan.SetProgress(0, reindexList.Count);
+    }
+
+    /// <summary>
+    /// DES-0002 P3b: of the pages the foreign pass removed (<paramref name="removed"/>, the list applied already), the real item pages
+    /// whose page code no page of the new list has are kept for the cache as hidden entries, with the entry they had when first indexed
+    /// (the constructor's texts, or the cached ones the factory used): the next load makes them from the cache (no constructor) and the
+    /// foreign pass, which always runs over them, decides again. A stub, an item page another mod made, and a page whose code changed while
+    /// it was built are not kept. Returns how many were kept. Main thread.
+    /// </summary>
+    private int KeepRemovedItemPages(IReadOnlyList<GuiHandbookPage> removed)
+    {
+        int kept = 0;
+        foreach (GuiHandbookPage page in removed)
+        {
+            if (page is GuiHandbookItemStackPage removedPage)
+            {
+                // Out of the list: not waited for (heal on open), so the retired page is not held until the next build.
+                unverified.Remove(removedPage);
+            }
+            if (page is not GuiHandbookItemStackPage || SafeCode(page) is not { } code || pages.Knows(code) || unstableCodes.Contains(code)
+                || !realItemPages.Contains(code) || !firstEntries.TryGetValue(code, out HandbookEntry? first))
+            {
+                continue;
+            }
+            // Component names depend on when the component index arrived: left out, so the hidden entry does not change from load to
+            // load (it is never indexed; a page shown again is indexed live).
+            if (hiddenItemPages.TryAdd(code, first with { Components = "" }))
+            {
+                kept++;
+            }
+        }
+        return kept;
     }
 
     /// <summary>Drops the foreign pass's page snapshot and states.</summary>
@@ -1285,13 +1602,20 @@ internal sealed class HandbookBuilder : IDisposable
             {
                 batcher.Add(entry);
                 pendingCached.Remove(entry.Key);
-                if (page is GuiHandbookItemStackPage)
+                if (page is GuiHandbookItemStackPage && firstEntries.TryGetValue(entry.Key, out HandbookEntry? first)
+                    && string.Equals(first.Title, entry.Title, StringComparison.Ordinal) && string.Equals(first.Body, entry.Body, StringComparison.Ordinal))
                 {
                     realItemPages.Add(entry.Key);
                 }
-                else if (page is StackStubPage)
+                else if (page is GuiHandbookItemStackPage or StackStubPage)
                 {
-                    realItemPages.Remove(entry.Key);
+                    // A stub, an item page another mod added, or one whose texts the foreign pass changed in place: its text is not
+                    // (only) the constructor's, so the cache keeps it without a fingerprint (never made by the factory, always built).
+                    if (realItemPages.Remove(entry.Key) && page is GuiHandbookItemStackPage)
+                    {
+                        foreignTextChanges++;
+                    }
+                    factoryItemPages.Remove(entry.Key);
                 }
                 if (customStates.ContainsKey(page))
                 {
@@ -1317,6 +1641,13 @@ internal sealed class HandbookBuilder : IDisposable
     private void Finish()
     {
         batcher.Flush();
+        firstEntries.Clear();
+        if (foreignTextChanges > 0)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] build {0}: other mods' handbook page patches changed the texts of {1} item pages; the cache keeps them without a fingerprint (always built by the constructor).",
+                Plan.Builds, foreignTextChanges);
+            foreignTextChanges = 0;
+        }
         ReplaceStaleCachedEntries();
         indexer.EnqueueDeleteStale(Plan.FinalGeneration);
         indexer.EnqueueMilestone(HandbookSearchPhase.FullTextReady);
@@ -1788,6 +2119,9 @@ internal sealed class HandbookBuilder : IDisposable
         batcher.Clear();
         pendingCached.Clear();
         cachedStubs.Clear();
+        firstEntries.Clear();
+        hiddenItemPages.Clear();
+        unverified.Clear();
         storeLoad = null;
         storePending = false;
     }

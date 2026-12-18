@@ -9,7 +9,7 @@ namespace EvenBetterHandbook.Core;
 /// <c>tools/Get-LoadTimings.ps1</c>. Format version <see cref="Version"/>; every value is a single token (no spaces, no <c>=</c>),
 /// numbers use the invariant culture, a missing value is <c>-</c>. Pure.
 /// <code>
-/// [EBH-Timing] v=1 mode=vanilla|ebh ebh=&lt;version&gt; cache=cold|warm|off|pending metric=&lt;name&gt; ms=&lt;n&gt; sinceBuildMs=&lt;n|-&gt; pages=&lt;n|-&gt; [src=&lt;token&gt;]
+/// [EBH-Timing] v=1 mode=vanilla|ebh ebh=&lt;version&gt; cache=cold|warm|off|pending metric=&lt;name&gt; ms=&lt;n&gt; sinceBuildMs=&lt;n|-&gt; pages=&lt;n|-&gt; [durMs=&lt;n&gt;] [src=&lt;token&gt;]
 /// [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=frames ms=&lt;window&gt; count=.. p50=.. p95=.. p99=.. max=.. over33=.. over50=.. first=.. end=ready|incomplete|cap|left
 /// </code>
 /// </summary>
@@ -22,15 +22,21 @@ public static class HandbookTimingFormat
     public const int Version = 1;
 
     /// <summary>A metric line: <paramref name="ms"/> since the world's LevelFinalize, <paramref name="sinceBuildMs"/> since
-    /// EvenBetterHandbook's build started (null: <c>-</c>), <paramref name="pages"/> (null: <c>-</c>), an optional
-    /// <paramref name="source"/> field (<c>src=</c>, left out when null).</summary>
+    /// EvenBetterHandbook's build started (null: <c>-</c>), <paramref name="pages"/> (null: <c>-</c>), an optional duration
+    /// <paramref name="durationMs"/> (<c>durMs=</c>: the time the measured work itself took, e.g. a stage's work or a worker's time; left
+    /// out when null; an optional field of format 1, readers ignore fields they do not know) and an optional <paramref name="source"/> field
+    /// (<c>src=</c>, left out when null).</summary>
     public static string Metric(string mode, string ebhVersion, string cache, string metric, long ms, long? sinceBuildMs, int? pages,
-        string? source = null)
+        string? source = null, long? durationMs = null)
     {
         StringBuilder sb = Head(mode, ebhVersion, cache, metric);
         sb.Append(" ms=").Append(ms.ToString(CultureInfo.InvariantCulture));
         sb.Append(" sinceBuildMs=").Append(sinceBuildMs is { } b ? b.ToString(CultureInfo.InvariantCulture) : "-");
         sb.Append(" pages=").Append(pages is { } p ? p.ToString(CultureInfo.InvariantCulture) : "-");
+        if (durationMs is { } d)
+        {
+            sb.Append(" durMs=").Append(d.ToString(CultureInfo.InvariantCulture));
+        }
         if (source is not null)
         {
             sb.Append(" src=").Append(Token(source));
@@ -71,6 +77,24 @@ public static class HandbookTimingFormat
         foreach (char c in value.Trim())
         {
             sb.Append(char.IsWhiteSpace(c) || c is '=' or '{' or '}' ? '_' : c);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// A metric name made of <paramref name="prefix"/>, a dot and <paramref name="id"/> (e.g. a Harmony owner id) reduced to the characters
+    /// <c>[A-Za-z0-9._:-]</c> (any other becomes <c>_</c>; null or blank gives <c>-</c>), so it stays one token and a usable CSV column.
+    /// </summary>
+    public static string MetricName(string prefix, string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            return prefix + ".-";
+        }
+        var sb = new StringBuilder(prefix.Length + 1 + id.Length).Append(prefix).Append('.');
+        foreach (char c in id.Trim())
+        {
+            sb.Append(c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '.' or '_' or ':' or '-' ? c : '_');
         }
         return sb.ToString();
     }

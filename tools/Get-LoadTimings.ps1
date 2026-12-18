@@ -8,7 +8,7 @@
     "LogLoadTimings": true - with "Enabled": true it measures its own handbook build (mode=ebh), with "Enabled": false the
     unmodified vanilla handbook (mode=vanilla). Format (v=1, one metric per line, ms since the world's LevelFinalize):
 
-        [EBH-Timing] v=1 mode=vanilla|ebh ebh=<version> cache=cold|warm|off|pending metric=<name> ms=<n> sinceBuildMs=<n|-> pages=<n|-> [src=<token>]
+        [EBH-Timing] v=1 mode=vanilla|ebh ebh=<version> cache=cold|warm|off|pending metric=<name> ms=<n> sinceBuildMs=<n|-> pages=<n|-> [durMs=<n>] [src=<token>]
         [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=frames ms=<window> count=.. p50=.. p95=.. p99=.. max=.. over33=.. over50=.. first=.. end=..
 
     Every client-main.log (the current one and, by default, every Logs\Archive\<folder>\client-main.log) is scanned. A run starts at
@@ -17,7 +17,11 @@
     state is only final once the cache load ended). The handbook cache's counts are columns of their own: fingerprintsPages (stacks
     fingerprinted; the fingerprints metric is the time they were done), reusePages and rebuildPages (item pages whose cached entry is
     unchanged / that are built from scratch), factoryPages and constructedPages (item pages made from the cache without vanilla's
-    constructor / built by it, logged when the item pages are done); count-only metrics, their ms is not kept. A run is flagged contaminated=true when the same log run contains BetterUIX's own
+    constructor / built by it, logged when the item pages are done), valstacksRestoredPages / valstacksFullPages (recipe ingredients
+    taken from the recipe ingredient cache / matched in full); count-only metrics, their ms is not kept. A metric with the optional
+    durMs field (the measured work's own duration: setup, titles, recipes, recipesMain, recipeWorker, pieRecipes, recipePages, valstacks,
+    foreignPass, foreignPass.<owner>, foreignStates, reindex) also gets a <metric>DurMs column. Metric names the script does not know
+    (e.g. one foreignPass.<owner> per foreign page list patch owner) get columns of their own, appended in the order first seen. A run is flagged contaminated=true when the same log run contains BetterUIX's own
     Lucene page-name indexing ("[BetterUIX] handbook search: <n> page names indexed in"), i.e. BetterUIX indexed the handbook itself
     and loaded the machine during the measurement. Logs without timing lines are skipped.
 
@@ -52,10 +56,11 @@ $contaminationPattern = '\[BetterUIX\] handbook search: \d+ page names indexed i
 $timestampPattern = '^(?<ts>\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2})'
 
 # Known metrics in milestone order (ms since LevelFinalize); unknown metric names found in the logs are appended.
-$knownMetrics = @('fingerprints', 'cacheApplied', 'cacheQueued', 'names', 'itemPages', 'components', 'foreignPass', 'build', 'ready', 'incomplete')
+$knownMetrics = @('setup', 'fingerprints', 'cacheApplied', 'cacheQueued', 'names', 'titles', 'pieRecipes', 'recipePages', 'valstacks', 'recipeWorker',
+    'recipes', 'recipesMain', 'itemPages', 'components', 'foreignStates', 'foreignPass', 'reindex', 'build', 'ready', 'incomplete')
 # Metrics whose pages= value is a count worth a column of its own (<metric>Pages); count-only metrics keep no ms column.
-$countMetrics = @('fingerprints', 'reuse', 'rebuild', 'factory', 'constructed')
-$countOnlyMetrics = @('reuse', 'rebuild', 'factory', 'constructed')
+$countMetrics = @('fingerprints', 'reuse', 'rebuild', 'factory', 'constructed', 'valstacksRestored', 'valstacksFull')
+$countOnlyMetrics = @('reuse', 'rebuild', 'factory', 'constructed', 'valstacksRestored', 'valstacksFull')
 $frameFields = @('count', 'p50', 'p95', 'p99', 'max', 'over33', 'over50', 'first')
 
 function ConvertTo-Timestamp([string]$text) {
@@ -110,6 +115,7 @@ function New-Run([string]$session, [int]$number, $start, [string]$logFile) {
         Pages        = $null
         Contaminated = $false
         Metrics      = [ordered]@{}
+        Durations    = [ordered]@{}
         Counts       = [ordered]@{}
         Frames       = [ordered]@{}
         FramesEnd    = $null
@@ -165,6 +171,9 @@ function Get-Runs([string]$path, [string]$session) {
                 if ($metric -notin $countOnlyMetrics) {
                     $run.Metrics[$metric] = $f['ms']
                 }
+                if ($f['durMs'] -and $f['durMs'] -ne '-') {
+                    $run.Durations[$metric] = $f['durMs']
+                }
                 if ($metric -in @('ready', 'build', 'incomplete') -and $f['pages'] -and $f['pages'] -ne '-') {
                     if ($metric -eq 'ready' -or -not $run.Pages) { $run.Pages = $f['pages'] }
                 }
@@ -214,11 +223,18 @@ if ($runs.Count -eq 0) {
 
 $metricNames = [Collections.Generic.List[string]]::new()
 $knownMetrics | ForEach-Object { $metricNames.Add($_) }
+$durationNames = [Collections.Generic.List[string]]::new()
 foreach ($r in $runs) {
     foreach ($name in $r.Metrics.Keys) {
         if (-not $metricNames.Contains($name)) { $metricNames.Add($name) }
     }
+    foreach ($name in $r.Durations.Keys) {
+        if (-not $durationNames.Contains($name)) { $durationNames.Add($name) }
+    }
 }
+# Duration columns follow the metric order (known metrics first), then any others.
+$durationNames = [Collections.Generic.List[string]]@(@($metricNames | Where-Object { $durationNames.Contains($_) }) +
+    @($durationNames | Where-Object { -not $metricNames.Contains($_) }))
 
 $rows = foreach ($r in ($runs | Sort-Object { $_.Start ?? [datetime]::MinValue })) {
     $row = [ordered]@{
@@ -231,6 +247,7 @@ $rows = foreach ($r in ($runs | Sort-Object { $_.Start ?? [datetime]::MinValue }
         pages        = $r.Pages
     }
     foreach ($name in $metricNames) { $row[$name] = $r.Metrics[$name] }
+    foreach ($name in $durationNames) { $row["${name}DurMs"] = $r.Durations[$name] }
     foreach ($name in $countMetrics) { $row["${name}Pages"] = $r.Counts[$name] }
     $row['framesWindowMs'] = $r.FramesWindow
     foreach ($k in $frameFields) { $row["frames_$k"] = $r.Frames[$k] }
@@ -253,7 +270,8 @@ function Get-Median([double[]]$values) {
     return ($sorted[$n / 2 - 1] + $sorted[$n / 2]) / 2
 }
 
-$summaryColumns = @($metricNames) + @($countMetrics | ForEach-Object { "${_}Pages" }) + @('framesWindowMs') + @($frameFields | ForEach-Object { "frames_$_" })
+$summaryColumns = @($metricNames) + @($durationNames | ForEach-Object { "${_}DurMs" }) + @($countMetrics | ForEach-Object { "${_}Pages" }) +
+    @('framesWindowMs') + @($frameFields | ForEach-Object { "frames_$_" })
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 $clean = @($rows | Where-Object { $_.contaminated -ne 'true' })
 $excluded = @($rows).Count - $clean.Count

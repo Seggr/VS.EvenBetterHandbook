@@ -162,4 +162,57 @@ public sealed class HandbookTimingFormatTests
         Assert.Equal(expected, HandbookTimingFormat.Ms(ms));
         UnderCulture("de-DE", () => Assert.Equal(expected, HandbookTimingFormat.Ms(ms)));
     }
+
+    // ---- durMs ----
+
+    [Fact]
+    public void MetricDurationComesAfterPagesAndBeforeSource()
+    {
+        Assert.Equal(
+            "[EBH-Timing] v=1 mode=ebh ebh=0.3.0 cache=warm metric=stage ms=10 sinceBuildMs=5 pages=3 durMs=7 src=survival",
+            HandbookTimingFormat.Metric("ebh", "0.3.0", "warm", "stage", 10, 5, 3, "survival", 7));
+        Assert.Equal(
+            "[EBH-Timing] v=1 mode=ebh ebh=0.3.0 cache=warm metric=stage ms=10 sinceBuildMs=- pages=- durMs=0",
+            HandbookTimingFormat.Metric("ebh", "0.3.0", "warm", "stage", 10, null, null, durationMs: 0));
+        Assert.EndsWith(" pages=3 durMs=-12", HandbookTimingFormat.Metric("ebh", "1", "cold", "m", 1, 2, 3, null, -12));
+    }
+
+    [Fact]
+    public void MetricDurationIsOmittedWhenNull()
+    {
+        Assert.DoesNotContain("durMs=", HandbookTimingFormat.Metric("ebh", "0.3.0", "warm", "stage", 10, 5, 3, "survival", null));
+        Assert.DoesNotContain("durMs=", HandbookTimingFormat.Metric("ebh", "0.3.0", "warm", "stage", 10, 5, 3));
+        Assert.EndsWith(" pages=3 src=x", HandbookTimingFormat.Metric("ebh", "1", "cold", "m", 1, 2, 3, "x"));
+    }
+
+    [Fact]
+    public void MetricDurationUsesTheInvariantCultureUnderGerman()
+        => UnderCulture("de-DE", () => Assert.EndsWith(" durMs=1234567",
+            HandbookTimingFormat.Metric("ebh", "1", "cold", "m", 1, 2, 3, null, 1234567)));
+
+    // ---- MetricName ----
+
+    [Theory]
+    [InlineData("foreignPass", "mymod", "foreignPass.mymod")]
+    [InlineData("foreignPass", "Com.Example:Mod-2_x.y", "foreignPass.Com.Example:Mod-2_x.y")]
+    [InlineData("foreignPass", "my mod", "foreignPass.my_mod")]
+    [InlineData("foreignPass", "a=b{c}/d\\e,f;g", "foreignPass.a_b_c__d_e_f_g")]
+    [InlineData("foreignPass", "épée", "foreignPass._p_e")]
+    [InlineData("foreignPass", "  trimmed  ", "foreignPass.trimmed")]
+    [InlineData("foreignPass", "a\tb", "foreignPass.a_b")]
+    [InlineData("foreignPass", null, "foreignPass.-")]
+    [InlineData("foreignPass", "", "foreignPass.-")]
+    [InlineData("foreignPass", "   ", "foreignPass.-")]
+    [InlineData("foreignPass", "\t\r\n", "foreignPass.-")]
+    [InlineData("", "x", ".x")]
+    public void MetricNameKeepsOnlySafeCharacters(string prefix, string? id, string expected)
+        => Assert.Equal(expected, HandbookTimingFormat.MetricName(prefix, id));
+
+    [Fact]
+    public void MetricNameIsOneTokenInAMetricLine()
+    {
+        string name = HandbookTimingFormat.MetricName("foreignPass", "odd id=x {y}");
+        Assert.Equal(name, HandbookTimingFormat.Token(name));
+        Assert.Contains(" metric=foreignPass.odd_id_x__y_ ms=", HandbookTimingFormat.Metric("ebh", "1", "cold", name, 1, 2, 3));
+    }
 }

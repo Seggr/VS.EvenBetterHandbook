@@ -12,7 +12,7 @@ public enum HandbookBuildStage
     /// <summary>The custom pages' full text and every handbook stack's name are indexed (main thread, per-frame chunks).</summary>
     Titles,
 
-    /// <summary>Meal and pie recipe pages are built and indexed (main thread, per-frame chunks).</summary>
+    /// <summary>Meal and pie recipe pages are built (background worker) and indexed as they arrive (main thread, per-frame chunks).</summary>
     Recipes,
 
     /// <summary>Item / block pages are built on a background worker and indexed as they arrive (main thread drains them).</summary>

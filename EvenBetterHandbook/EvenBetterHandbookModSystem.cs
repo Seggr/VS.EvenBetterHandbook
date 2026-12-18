@@ -176,6 +176,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
                 Mod.Logger.Warning("[EvenBetterHandbook] removing EvenBetterHandbook's patches failed: {0}", ex.Message);
             }
             ForeignPagePass.OnUnpatched();
+            ForeignPassProbe.OnUnpatched();
             HandbookSuppression.OnUnpatched();
             ItemStackPageHealPatch.OnUnpatched();
             harmony = null;

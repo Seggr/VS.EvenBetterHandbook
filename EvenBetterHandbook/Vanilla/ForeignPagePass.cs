@@ -72,12 +72,17 @@ internal static class ForeignPagePass
 
     /// <summary>
     /// Runs the builder over <paramref name="ours"/> (mutated in place by the foreign patches, or replaced: the returned list is the
-    /// result). Background thread. Exceptions of the foreign patches propagate (unwrapped).
+    /// result). Background thread. Exceptions of the foreign patches propagate (unwrapped). With <paramref name="timings"/> (load timings),
+    /// what each foreign patch took and did is added to it (<see cref="ForeignPassProbe"/>, installed beforehand on the main thread).
     /// </summary>
-    public static List<GuiHandbookPage> Run(ModSystemSurvivalHandbook system, List<GuiHandbookPage> ours)
+    public static List<GuiHandbookPage> Run(ModSystemSurvivalHandbook system, List<GuiHandbookPage> ours, List<ForeignOwnerTiming>? timings = null)
     {
         MethodInfo method = VanillaHandbook.CreatePagesMethod ?? throw new MissingMethodException("ModSystemSurvivalHandbook", "onCreatePagesAsync");
         injected = ours;
+        if (timings is not null)
+        {
+            ForeignPassProbe.Begin();
+        }
         try
         {
             return method.Invoke(system, null) as List<GuiHandbookPage> ?? ours;
@@ -90,6 +95,10 @@ internal static class ForeignPagePass
         finally
         {
             injected = null;
+            if (timings is not null)
+            {
+                timings.AddRange(ForeignPassProbe.End());
+            }
         }
     }
 

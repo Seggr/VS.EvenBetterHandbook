@@ -101,7 +101,7 @@ internal static class HandbookPatchReport
         (AccessTools.Method(typeof(ApiAdditions), nameof(ApiAdditions.GetCookingRecipes), new[] { typeof(ICoreAPI) }),
             "ApiAdditions.GetCookingRecipes", "EvenBetterHandbook's build calls it for the meal recipe pages and the component scan"),
         (VanillaHandbook.CacheMealStacksMethod, "ModSystemSurvivalHandbook.CreateCachedMealRecipeStacks",
-            "EvenBetterHandbook's build calls it for every meal and pie recipe page"),
+            "EvenBetterHandbook's build does its work itself (incremental, with the recipe ingredient cache) and calls it instead while another mod patches it"),
         (AccessTools.Constructor(typeof(GuiHandbookMealRecipePage), new[] { typeof(ICoreClientAPI), typeof(CookingRecipe), typeof(int), typeof(bool) }),
             "GuiHandbookMealRecipePage..ctor", "EvenBetterHandbook's build creates the meal and pie recipe pages with it"),
         (AccessTools.PropertySetter(typeof(GuiHandbookPage), nameof(GuiHandbookPage.Visible)),

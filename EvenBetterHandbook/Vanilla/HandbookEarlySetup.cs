@@ -54,9 +54,15 @@ internal static class HandbookEarlySetup
     /// </summary>
     public static ItemStack[] Execute(ICoreClientAPI api, ModSystemSurvivalHandbook handbook)
     {
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
         List<ItemStack> setup = VanillaHandbook.SetupBehaviorAndGetItemStacks(handbook);
-        return ObjectCacheUtil.GetOrCreate(api, VanillaHandbook.AllStacksKey, setup.ToArray) ?? Array.Empty<ItemStack>();
+        ItemStack[] stacks = ObjectCacheUtil.GetOrCreate(api, VanillaHandbook.AllStacksKey, setup.ToArray) ?? Array.Empty<ItemStack>();
+        LastElapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000 / System.Diagnostics.Stopwatch.Frequency;
+        return stacks;
     }
+
+    /// <summary>How long the last <see cref="Execute"/> took (ms; load timings).</summary>
+    public static long LastElapsedMs { get; private set; }
 
     /// <summary>
     /// Runs the early step in vanilla's slot unless it already ran this round. A failure is logged and leaves the round open (the

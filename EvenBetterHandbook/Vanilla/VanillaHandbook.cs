@@ -26,6 +26,12 @@ internal static class VanillaHandbook
     /// <summary>The ObjectCache key of the pie recipes the handbook shows.</summary>
     public const string PieRecipesKey = "handbookpierecipes";
 
+    /// <summary>
+    /// The ObjectCache key prefix of a meal / pie recipe's matched ingredient stacks (vanilla <c>CreateCachedMealRecipeStacks</c>:
+    /// <c>"valstacksbying-" + recipe.Code</c>, a <c>Dictionary&lt;CookingRecipeIngredient, HashSet&lt;ItemStack&gt;&gt;</c>).
+    /// </summary>
+    public const string ValstacksKeyPrefix = "valstacksbying-";
+
     /// <summary>The config asset folder of the text pages.</summary>
     public const string TextPagesPath = "config/handbook";
 
@@ -38,6 +44,15 @@ internal static class VanillaHandbook
         new[] { typeof(List<GuiHandbookPage>) });
     public static readonly MethodInfo? CreatePagesMethod = AccessTools.Method(typeof(ModSystemSurvivalHandbook), "onCreatePagesAsync");
     public static readonly MethodInfo? HotkeyMethod = AccessTools.Method(typeof(ModSystemSurvivalHandbook), "OnSurvivalHandbookHotkey");
+
+    /// <summary>Vanilla's internal <c>CookingRecipeIngredient.Resolve(IWorldAccessor, string)</c>, or null when not found.</summary>
+    public static readonly MethodInfo? IngredientResolveMethod = AccessTools.Method(typeof(CookingRecipeIngredient), "Resolve",
+        new[] { typeof(IWorldAccessor), typeof(string) });
+
+    /// <summary>A delegate of <see cref="IngredientResolveMethod"/> (patches on it still run), or null when not found.</summary>
+    public static readonly Action<CookingRecipeIngredient, IWorldAccessor, string>? ResolveIngredient = IngredientResolveMethod is { } resolve
+        ? (Action<CookingRecipeIngredient, IWorldAccessor, string>?)Delegate.CreateDelegate(typeof(Action<CookingRecipeIngredient, IWorldAccessor, string>), resolve, throwOnBindFailure: false)
+        : null;
 
     /// <summary>
     /// The dialog's page list (<c>GuiDialogHandbook.allHandbookPages</c>, internal to the game assembly, so by reflection). Optional:

@@ -74,6 +74,16 @@ internal sealed class HandbookStoreLoad
 
     /// <summary>Time spent reading the shards (background).</summary>
     public required long ReadMs { get; init; }
+
+    /// <summary>
+    /// The meal recipe ingredient matching cache of the context (<see cref="HandbookValstacksFormat"/>, DES-0003 step 2), or null when
+    /// there is none or it could not be read.
+    /// </summary>
+    public HandbookValstacksCache? Valstacks { get; init; }
+
+    /// <summary>The matching key of this session (<see cref="HandbookFingerprinter.MatchingKey"/>), or null when it could not be made (then
+    /// no recipe matching is restored or stored).</summary>
+    public ulong? ValstacksKey { get; init; }
 }
 
 /// <summary>
@@ -239,11 +249,25 @@ internal sealed class HandbookShardStore
         var shards = new List<HandbookShard>();
         var shardFiles = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         int contexts;
+        HandbookValstacksCache? valstacks;
         lock (Gate)
         {
             CleanLegacy();
             contexts = RetainContexts(context.DirectoryName);
             ReadShards(directory, context.Hash, shards, shardFiles);
+            valstacks = ReadValstacks(directory, context.Hash);
+        }
+        ulong? valstacksKey = null;
+        try
+        {
+            valstacksKey = fingerprinter.MatchingKey();
+        }
+        catch (Exception ex)
+        {
+            if (once.First("valstacks-key-failed"))
+            {
+                logger.Warning("[EvenBetterHandbook] the recipe ingredient cache key could not be made; the meal recipes are matched without the cache: {0}", ex);
+            }
         }
         int entries = 0;
         foreach (HandbookShard shard in shards)
@@ -283,7 +307,97 @@ internal sealed class HandbookShardStore
             PresentOwners = present,
             Plan = plan,
             ReadMs = readWatch.ElapsedMilliseconds,
+            Valstacks = valstacks,
+            ValstacksKey = valstacksKey,
         };
+    }
+
+    /// <summary>
+    /// Reads the meal recipe ingredient matching cache of a context directory (under <see cref="Gate"/>): null when there is none; a
+    /// damaged file or one of another context / format is deleted (logged once), one that cannot be read now is kept (logged once).
+    /// </summary>
+    private HandbookValstacksCache? ReadValstacks(string directory, ulong contextHash)
+    {
+        string path = Path.Combine(directory, HandbookValstacksFormat.FileName);
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+        HandbookValstacksReadResult result;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+            result = HandbookValstacksFormat.Read(stream, contextHash);
+        }
+        catch (Exception ex)
+        {
+            if (once.First("valstacks-unavailable"))
+            {
+                logger.Notification("[EvenBetterHandbook] the recipe ingredient cache could not be read now and is kept ({0}); the meal recipes are matched in full.", ex.Message);
+            }
+            return null;
+        }
+        if (result.Success)
+        {
+            return result.Cache;
+        }
+        if (result.ShouldDelete)
+        {
+            TryDelete(path);
+            if (once.First("valstacks-unreadable"))
+            {
+                logger.Notification("[EvenBetterHandbook] the recipe ingredient cache could not be used and was deleted ({0}); the meal recipes are matched in full.", result.Error);
+            }
+        }
+        else if (once.First("valstacks-unavailable"))
+        {
+            logger.Notification("[EvenBetterHandbook] the recipe ingredient cache could not be read now and is kept ({0}); the meal recipes are matched in full.", result.Error);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Writes the meal recipe ingredient matching cache of the context <paramref name="directory"/> / <paramref name="contextHash"/> on a
+    /// background thread after every write queued before (temp file, then replace). Contains its failures (logged once).
+    /// </summary>
+    public void BeginWriteValstacks(string directory, ulong contextHash, HandbookValstacksCache cache)
+    {
+        Enqueue(() =>
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    var watch = Stopwatch.StartNew();
+                    string path = Path.Combine(directory, HandbookValstacksFormat.FileName);
+                    string temp = path + ".tmp";
+                    try
+                    {
+                        System.IO.Directory.CreateDirectory(directory);
+                        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+                        {
+                            HandbookValstacksFormat.Write(stream, contextHash, cache);
+                            stream.Flush(flushToDisk: true);
+                        }
+                        File.Move(temp, path, overwrite: true);
+                    }
+                    catch (Exception)
+                    {
+                        TryDelete(temp);
+                        throw;
+                    }
+                    logger.VerboseDebug("[EvenBetterHandbook] recipe ingredient cache written: {0} recipes over {1} stack fingerprints, {2} KB in {3} ms.",
+                        cache.Recipes.Count, cache.Universe.Count, new FileInfo(path).Length / 1024, watch.ElapsedMilliseconds);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (once.First("valstacks-write-failed"))
+                {
+                    logger.Warning("[EvenBetterHandbook] writing the recipe ingredient cache failed (the next world load matches the meal recipes in full): {0}", ex);
+                }
+            }
+        });
     }
 
     /// <summary>

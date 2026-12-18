@@ -61,7 +61,10 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         Builder = new HandbookBuilder(capi, logger, config, Indexer, Pages, system, harmony, once);
         if (config.UseIndexCache)
         {
-            store = new HandbookShardStore(logger, once);
+            HandbookShardStore shardStore = new(logger, once);
+            store = shardStore;
+            // DES-0003 step 2: the recipe ingredient cache lives in the handbook cache's context directory.
+            Builder.ValstacksWriter = shardStore.BeginWriteValstacks;
         }
     }
 
@@ -101,8 +104,16 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     /// </summary>
     public void Start()
     {
-        ItemStack[] stacks = HandbookEarlySetup.Take() ?? HandbookEarlySetup.Execute(capi, system);
-        Builder.StartBuild(LoadCustomPages(), stacks);
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        ItemStack[]? early = HandbookEarlySetup.Take();
+        // The early step ran in vanilla's LevelFinalize slot already (its time is known) or runs now.
+        long earlyMs = early is not null ? HandbookEarlySetup.LastElapsedMs : 0;
+        ItemStack[] stacks = early ?? HandbookEarlySetup.Execute(capi, system);
+        List<GuiHandbookPage> custom = LoadCustomPages();
+        long setupMs = earlyMs + (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000 / System.Diagnostics.Stopwatch.Frequency;
+        Builder.StartBuild(custom, stacks);
+        // Load timings: the early setup (behaviours, handbook stacks) and the custom pages, before the build (durMs; pages = custom pages).
+        HandbookLoadTimings.Metric(Builder.Plan.Builds, "setup", null, custom.Count, setupMs);
         capi.Event.RegisterRenderer(this, EnumRenderStage.Before, RendererName);
         rendererRegistered = true;
         timingCachePending = store is not null;

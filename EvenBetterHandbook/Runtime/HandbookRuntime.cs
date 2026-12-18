@@ -581,13 +581,20 @@ internal sealed class HandbookRuntime : IDisposable
         commandRegistered = true;
         try
         {
-            // ".debug reloadhandbook [full]": full ignores the handbook cache's reuse plan for this rebuild (DES-0002 P3b).
+            // ".debug reloadhandbook [full|verifyrecipes]": full ignores the handbook cache's reuse plan for this rebuild (DES-0002 P3b);
+            // verifyrecipes rebuilds nothing: it matches every meal / pie recipe again in full and compares (DES-0003 step 2).
             capi.ChatCommands.GetOrCreate("debug").BeginSub("reloadhandbook").WithDesc(HandbookText.L("command-reload-desc"))
-                .WithArgs(capi.ChatCommands.Parsers.OptionalWordRange("mode", "full"))
+                .WithArgs(capi.ChatCommands.Parsers.OptionalWordRange("mode", "full", "verifyrecipes"))
                 .HandleWith(args =>
                 {
                     try
                     {
+                        if (string.Equals(args[0] as string, "verifyrecipes", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return Session?.Builder.VerifyRecipeCache() == true
+                                ? TextCommandResult.Success(HandbookText.L("command-verify-started"))
+                                : TextCommandResult.Error(HandbookText.L("command-verify-busy"));
+                        }
                         bool full = string.Equals(args[0] as string, "full", StringComparison.OrdinalIgnoreCase);
                         capi.Assets.Reload(AssetCategory.config);
                         Lang.Load(capi.World.Logger, capi.Assets, capi.Settings.String["language"]);

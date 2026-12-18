@@ -480,7 +480,7 @@ public static class HandbookShardFormat
     };
 
     /// <summary>A read-only pass-through stream that sums up what is read from it: its CRC-32 (<see cref="HandbookCrc32"/>) and length.</summary>
-    private sealed class ChecksumReadStream(Stream inner) : Stream
+    internal sealed class ChecksumReadStream(Stream inner) : Stream
     {
         private uint state = HandbookCrc32.Initial;
         private long length;
@@ -531,7 +531,7 @@ public static class HandbookShardFormat
     /// are capped at <see cref="MaxRead"/> bytes, so the little GZipStream reads past the end of its member (its read-ahead, its look for
     /// a next member) stays well inside the kept tail and the gzip trailer can be found in it (<see cref="HasTrailer"/>).
     /// </summary>
-    private sealed class TrailerTrackingStream(Stream inner) : Stream
+    internal sealed class TrailerTrackingStream(Stream inner) : Stream
     {
         private const int MaxRead = 16 * 1024;
         private const int TailSize = 64 * 1024;

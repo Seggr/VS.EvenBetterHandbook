@@ -338,6 +338,56 @@ internal sealed class HandbookFingerprinter
         return result;
     }
 
+    /// <summary>
+    /// The methods whose foreign Harmony patches (any declaring type: a name match is enough, being over-inclusive only costs a cache
+    /// miss) enter the matching key of the meal recipe ingredient cache (DES-0003 step 2): what vanilla's
+    /// <c>CreateCachedMealRecipeStacks</c> and its callees run (ingredient resolve / match / clone, stack clone / equality / wildcard match,
+    /// liquid containable props), the pie recipe source and the cache method itself.
+    /// </summary>
+    private static readonly HashSet<string> MatchingMethods = new(StringComparer.Ordinal)
+    {
+        "GetMatchingStack", "Matches", "Resolve", "Clone", "Equals", "WildCardMatch", "GetContainableProps", "CreateCachedMealRecipeStacks",
+        "GetHandbookRecipes",
+    };
+
+    /// <summary>
+    /// The matching key of the meal recipe ingredient cache (<see cref="HandbookValstacksCache.MatchingKey"/>): the cache format version,
+    /// the ignored stack attributes (a mod may change that static list) and the code identity of every foreign Harmony patch on a method
+    /// named in <see cref="MatchingMethods"/> (declaring type, method, patch assembly identity; sorted). The game version and
+    /// EvenBetterHandbook's build are in the cache context already. Same thread as <see cref="Compute"/> (shares its memos). Throws what
+    /// Harmony or reflection throws (the caller then uses no cache).
+    /// </summary>
+    public ulong MatchingKey()
+    {
+        var owners = new List<string>();
+        foreach (MethodBase method in Harmony.GetAllPatchedMethods())
+        {
+            if (method is null || !MatchingMethods.Contains(method.Name))
+            {
+                continue;
+            }
+            foreach (string owner in PatchIdentities(method))
+            {
+                owners.Add((method.DeclaringType?.FullName ?? "?") + "." + method.Name + "(" + method.GetParameters().Length.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + ")@" + owner);
+            }
+        }
+        owners.Sort(StringComparer.Ordinal);
+        var fp = new HandbookFingerprint().Add("ebh-valstacks-key").Add(HandbookValstacksFormat.FormatVersion);
+        string[] ignored = GlobalConstants.IgnoredStackAttributes ?? Array.Empty<string>();
+        fp.Add(ignored.Length);
+        foreach (string attribute in ignored)
+        {
+            fp.Add(attribute);
+        }
+        fp.Add(owners.Count);
+        foreach (string owner in owners)
+        {
+            fp.Add(owner);
+        }
+        return fp.GetHash();
+    }
+
     /// <summary>The fingerprint of one stack's page inputs, or null when it cannot be made (logged once per session).</summary>
     private ulong? Fingerprint(ItemStack stack)
     {

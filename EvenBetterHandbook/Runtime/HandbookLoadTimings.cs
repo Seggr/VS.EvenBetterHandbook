@@ -131,9 +131,14 @@ internal sealed class HandbookLoadTimings : IRenderer
     /// <summary>
     /// Logs <paramref name="metric"/> of build <paramref name="build"/> once: <paramref name="sinceBuildMs"/> since that build started
     /// (null: none), <paramref name="pages"/> (null: none). Before the pages are ready a newer build takes over (its metrics are logged
-    /// again; the summary script keeps the last value); afterwards only the ready build's metrics are logged. Any thread. Never throws.
+    /// again; the summary script keeps the last value); afterwards only the ready build's metrics are logged. <paramref name="durationMs"/>:
+    /// the time the measured work itself took (<c>durMs=</c>; null: left out). Any thread. Never throws.
     /// </summary>
-    public static void Metric(int build, string metric, long? sinceBuildMs, int? pages) => current?.Log(build, metric, sinceBuildMs, pages, end: null);
+    public static void Metric(int build, string metric, long? sinceBuildMs, int? pages, long? durationMs = null)
+        => current?.Log(build, metric, sinceBuildMs, pages, end: null, durationMs);
+
+    /// <summary>Whether load timings are measured in this game session (config <c>LogLoadTimings</c>). Cheap.</summary>
+    public static bool Active => current is not null;
 
     /// <summary>Every page is ready (<c>metric=ready</c>, ends the frame window). Once per game session. Any thread. Never throws.</summary>
     public static void Ready(int build, long? sinceBuildMs, int? pages) => current?.Log(build, "ready", sinceBuildMs, pages, end: "ready");
@@ -176,7 +181,7 @@ internal sealed class HandbookLoadTimings : IRenderer
         }
     }
 
-    private void Log(int build, string metric, long? sinceBuildMs, int? pages, string? end)
+    private void Log(int build, string metric, long? sinceBuildMs, int? pages, string? end, long? durationMs = null)
     {
         try
         {
@@ -207,7 +212,7 @@ internal sealed class HandbookLoadTimings : IRenderer
                     return;
                 }
                 long now = Stopwatch.GetTimestamp();
-                Write(HandbookTimingFormat.Metric(mode, version, cache, metric, ToMs(now - startTicks), sinceBuildMs, pages));
+                Write(HandbookTimingFormat.Metric(mode, version, cache, metric, ToMs(now - startTicks), sinceBuildMs, pages, durationMs: durationMs));
                 if (end is not null)
                 {
                     done = true;

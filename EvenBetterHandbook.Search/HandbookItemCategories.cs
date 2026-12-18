@@ -97,4 +97,24 @@ public static class HandbookItemCategories
     /// </summary>
     public static bool AppliesTo(string? tabCode)
         => tabCode is null || tabCode == HandbookTabs.Stack || tabCode == HandbookTabs.Guide || tabCode == HandbookTabs.Bookmarks;
+
+    /// <summary>
+    /// Whether a category filter UI shows the entry <paramref name="code"/> on the tab <paramref name="tabCode"/>: "all" (null or empty)
+    /// and the mod categories always; an item category everywhere but on Guides (<see cref="HandbookTabs.Guide"/>, ordinal), where it
+    /// would keep every page. A UI rule only: <see cref="Keeps"/> and the category list (<c>GetCategories</c>) do not change per tab, and
+    /// on the tabs the filter does not apply to (<see cref="AppliesTo"/> false) everything stays listed (the control is disabled there).
+    /// </summary>
+    public static bool ShowsOn(string? tabCode, string? code)
+        => string.IsNullOrEmpty(code) || HandbookModCategories.IsModCategory(code)
+            || !string.Equals(tabCode, HandbookTabs.Guide, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The entries of <paramref name="codes"/> a category filter UI shows on the tab <paramref name="tabCode"/> (<see cref="ShowsOn"/>),
+    /// in their order; null and empty entries ("all") stay as they are.
+    /// </summary>
+    public static List<string?> VisibleFor(string? tabCode, IEnumerable<string?> codes)
+    {
+        ArgumentNullException.ThrowIfNull(codes);
+        return codes.Where(code => ShowsOn(tabCode, code)).ToList();
+    }
 }

@@ -255,24 +255,27 @@ internal sealed class PlainHandbookDialog : GuiDialog
         HandbookRect count = g.ResultCount with { Y = g.ResultCount.Y + 7f, Height = Math.Max(1f, g.ResultCount.Height - 7f) };
         ElementBounds listBounds = B(g.List);
         ElementBounds listClip = listBounds.ForkBoundingParent();
-        (string[] categoryCodes, string[] categoryNames) = CategoryOptions();
+        (string[] categoryCodes, string[] categoryNames) = VisibleCategoryOptions();
         categoryValues = categoryCodes;
         int categoryIndex = Math.Max(0, Array.IndexOf(categoryCodes, itemCategory ?? ""));
         IReadOnlyList<HandbookSearchScope> scopes = HandbookSearchScopes.Ordered;
         string[] scopeCodes = scopes.Select(HandbookSearchScopes.Code).ToArray();
         string[] scopeNames = scopes.Select(sc => Lang.Get(HandbookSearchScopes.LangKey(sc))).ToArray();
-        HandbookRect menu = g.SearchOptions with { X = g.SearchOptions.Right - SearchOptionsMenuWidth, Width = SearchOptionsMenuWidth };
         var optionsMenu = new GuiElementListMenu(capi, scopeCodes, scopeNames, Math.Max(0, Array.IndexOf(scopeCodes, HandbookSearchScopes.Code(scope))),
-            OnSearchScopeSelected, B(menu), CairoFont.WhiteSmallText(), false);
+            OnSearchScopeSelected, B(HandbookLayout.SearchOptionsMenu(g, SearchOptionsMenuWidth)), CairoFont.WhiteSmallText(), false);
         composer
-            // Popups get the mouse before the elements under them only when added before them (the composer stops at the first element
-            // that handles a click): the search options button sits inside the search box, so it comes before the text input (whose
-            // text stops left of it, SetSearchTextSpacing); the options list right after its button, the dropdown before the list.
+            // The composer hands a mouse press to its elements in the order they were added and stops at the first that handles it.
+            // Icon button first (it sits inside the search box, over the input). Then the text input: a press in it focuses it, and
+            // the open options list, which is focused while open, then loses the focus and closes (vanilla: an element after the one
+            // that handled the press loses its focus). Then the options list: its bounds are the search box row
+            // (HandbookLayout.SearchOptionsMenu), so its open list starts BELOW the search box and never covers the input, and it takes
+            // no press while closed; it comes before the dropdown and the result list it opens over. The input's text stops left of
+            // the button (SetSearchTextSpacing, between AddTextInput and Compose).
             .AddIconButton("menuicon", OnSearchOptions, B(g.SearchOptions), SearchOptionsKey)
-            .AddInteractiveElement(optionsMenu, SearchOptionsMenuKey)
             .AddTextInput(B(g.SearchInput), OnSearchChanged, CairoFont.WhiteSmallishText(), SearchKey);
         SetSearchTextSpacing(composer.GetTextInput(SearchKey), HandbookLayout.SearchTextSpacing(g));
         composer
+            .AddInteractiveElement(optionsMenu, SearchOptionsMenuKey)
             .AddDropDown(categoryCodes, categoryNames, categoryIndex, OnItemCategoryChanged, B(g.CategoryFilter), CairoFont.WhiteSmallText(), CategoryKey)
             .AddDynamicText("", CairoFont.WhiteDetailText().WithOrientation(EnumTextOrientation.Right), B(count), CountKey)
             .AddInset(B(g.ListWell), 3)
@@ -356,6 +359,27 @@ internal sealed class PlainHandbookDialog : GuiDialog
         return (codes.ToArray(), names.ToArray());
     }
 
+    /// <summary>
+    /// <see cref="CategoryOptions"/> as the dropdown shows them on the current tab (<see cref="HandbookItemCategories.ShowsOn"/>): on
+    /// Guides only "All categories" and the mod categories, the item categories would keep every guide. The remembered selection is not
+    /// changed by the tab: a remembered item category shows as "All categories" on Guides and is back on the other tabs.
+    /// </summary>
+    private (string[] Codes, string[] Names) VisibleCategoryOptions()
+    {
+        (string[] codes, string[] names) = CategoryOptions();
+        var visibleCodes = new List<string>(codes.Length);
+        var visibleNames = new List<string>(codes.Length);
+        for (int i = 0; i < codes.Length; i++)
+        {
+            if (HandbookItemCategories.ShowsOn(category, codes[i]))
+            {
+                visibleCodes.Add(codes[i]);
+                visibleNames.Add(names[i]);
+            }
+        }
+        return (visibleCodes.ToArray(), visibleNames.ToArray());
+    }
+
     /// <summary>The item category the list is filtered by now: the selection, on the tabs the filter applies to.</summary>
     private string? ActiveItemCategory => HandbookItemCategories.AppliesTo(category) ? itemCategory : null;
 
@@ -367,15 +391,18 @@ internal sealed class PlainHandbookDialog : GuiDialog
         }
     }
 
-    /// <summary>While the overview shows: the dropdown follows the categories as item pages arrive (the selection is kept).</summary>
-    private void SyncCategoryOptions()
+    /// <summary>
+    /// While the overview shows: the dropdown follows the categories as item pages arrive and the tab (<see cref="VisibleCategoryOptions"/>;
+    /// the selection is kept). False when it could not sync now (no overview, or the dropdown's list is open): the caller retries later.
+    /// </summary>
+    private bool SyncCategoryOptions()
     {
         if (overview?.GetDropDown(CategoryKey) is not { } dropdown || dropdown.listMenu.IsOpened)
         {
-            return;
+            return false;
         }
         string? before = itemCategory;
-        (string[] codes, string[] names) = CategoryOptions();
+        (string[] codes, string[] names) = VisibleCategoryOptions();
         if (!codes.SequenceEqual(categoryValues, StringComparer.Ordinal))
         {
             categoryValues = codes;
@@ -388,6 +415,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
             capi.Settings.String[ItemCategorySettingKey] = itemCategory ?? "";
             Filter(resetScroll: true);
         }
+        return true;
     }
 
     private void OnItemCategoryChanged(string code, bool selected)
@@ -728,6 +756,11 @@ internal sealed class PlainHandbookDialog : GuiDialog
     {
         category = code;
         capi.Settings.String[CategorySettingKey] = code ?? "";
+        // The dropdown's entries depend on the tab (Guides hides the item categories); retried by the poll when it cannot sync now.
+        if (!SyncCategoryOptions())
+        {
+            categoriesSeenRevision = -1;
+        }
         SyncCategoryEnabled();
         Filter(resetScroll: true);
     }
@@ -876,10 +909,9 @@ internal sealed class PlainHandbookDialog : GuiDialog
         try
         {
             HandbookBuildStatusKind? kind = SafeKind();
-            if (session.Revision != categoriesSeenRevision)
+            if (session.Revision != categoriesSeenRevision && SyncCategoryOptions())
             {
                 categoriesSeenRevision = session.Revision;
-                SyncCategoryOptions();
             }
             if (HandbookRefilter.Due(changed: session.Revision != seenRevision, phaseChanged: kind != seenKind,
                     bookmarksChanged: session.Runtime.Bookmarks.Revision != seenBookmarks, building: session.Builder.Plan.IsBuilding,
@@ -1002,6 +1034,12 @@ internal sealed class PlainHandbookDialog : GuiDialog
     /// Makes the search text stop <paramref name="spacing"/> (unscaled) before the input's right edge, left of the search options button
     /// inside the box: vanilla's own right spacing of an editable text (internal, set by reflection). Without the field (another game
     /// version) the text may run under the button (logged once per game session).
+    /// VS 1.22.7 <c>GuiElementEditableTextBase.rightSpacing</c>: <c>internal double</c>, in scaled (screen) pixels like
+    /// <c>Bounds.InnerWidth</c>, 0 by default and set by nothing in the game. It is read live, never cached at construction: by
+    /// <c>RecomposeText</c> (text texture width; runs from <c>ComposeTextElements</c> at <c>Compose</c> and on every text change),
+    /// <c>SetCaretPos</c> (horizontal scroll that keeps the caret left of the spacing), <c>GuiElementTextInput.RenderInteractiveElements</c>
+    /// (the scissor width, every frame) and <c>OnKeyPress</c> (wrap width, multi-line only). So setting it after <c>AddTextInput</c> and
+    /// before <c>Compose</c> takes effect from the first compose. Not covered: the placeholder text, which vanilla draws unclipped.
     /// </summary>
     private void SetSearchTextSpacing(GuiElementTextInput? input, float spacing)
     {

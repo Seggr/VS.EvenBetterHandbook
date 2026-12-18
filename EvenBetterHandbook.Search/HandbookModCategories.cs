@@ -130,11 +130,28 @@ public static class HandbookModCategories
     }
 
     /// <summary>
-    /// The asset domain a page code names, or null: the text before the first <c>':'</c>, after its last <c>'-'</c> (vanilla's item page
-    /// codes are <c>{item|block}-{domain}:{path}</c>, other codes often <c>{domain}:{path}</c>); lower-cased. Null when the code has no
-    /// <c>':'</c> or the part is blank or not a plausible domain (letters, digits, <c>_</c>, <c>.</c> only).
+    /// The asset domain a page code names, or null, without knowing the installed mods (rule 2 of
+    /// <see cref="DomainFromPageCode(string?, Func{string, bool}?)"/>: the head without its leading type token).
     /// </summary>
-    public static string? DomainFromPageCode(string? pageCode)
+    public static string? DomainFromPageCode(string? pageCode) => DomainFromPageCode(pageCode, null);
+
+    /// <summary>
+    /// The asset domain a page code names, or null. The head is the text before the first <c>':'</c> (vanilla's item page codes are
+    /// <c>{item|block}-{domain}:{path}</c>, other codes often <c>{domain}:{path}</c>); null when the code has no <c>':'</c> or the head
+    /// is blank. The game validates only <c>[ModInfo]</c> attribute ids (<c>ModInfo.IsValidModID</c>: a lowercase letter, then lowercase
+    /// letters and digits); ids from a <c>modinfo.json</c> and asset domains (folder names) are not checked, so a domain may contain
+    /// <c>'-'</c>:
+    /// <list type="number">
+    /// <item>With <paramref name="isKnownDomain"/> (e.g. the installed mod ids, asked lower-cased): the longest candidate it knows,
+    /// trying the whole head, then the text after each <c>'-'</c> from left to right (<c>item-my-mod</c>: <c>item-my-mod</c>,
+    /// <c>my-mod</c>, <c>mod</c>).</item>
+    /// <item>Else the head without its leading type token: the text after its FIRST <c>'-'</c>, or the whole head without one
+    /// (<c>item-my-mod</c> gives <c>my-mod</c>; a dashed domain without a type token, <c>my-mod:x</c>, needs rule 1).</item>
+    /// </list>
+    /// Lower-cased and trimmed. A candidate that is not a plausible domain (letters, digits, <c>_</c>, <c>.</c> and <c>-</c>, neither first nor
+    /// last) is skipped (rule 1) or gives null (rule 2).
+    /// </summary>
+    public static string? DomainFromPageCode(string? pageCode, Func<string, bool>? isKnownDomain)
     {
         if (string.IsNullOrEmpty(pageCode))
         {
@@ -145,20 +162,45 @@ public static class HandbookModCategories
         {
             return null;
         }
-        string head = pageCode.Substring(0, colon);
-        int dash = head.LastIndexOf('-');
-        string domain = (dash >= 0 ? head.Substring(dash + 1) : head).Trim();
-        if (domain.Length == 0)
+        string head = pageCode.Substring(0, colon).Trim().ToLowerInvariant();
+        if (head.Length == 0)
         {
             return null;
         }
-        foreach (char c in domain)
+        if (isKnownDomain is not null)
         {
-            if (!char.IsLetterOrDigit(c) && c != '_' && c != '.')
+            for (int from = 0; from < head.Length; from++)
             {
-                return null;
+                if (from > 0 && head[from - 1] != '-')
+                {
+                    continue;
+                }
+                string candidate = head.Substring(from).Trim();
+                if (IsPlausibleDomain(candidate) && isKnownDomain(candidate))
+                {
+                    return candidate;
+                }
             }
         }
-        return domain.ToLowerInvariant();
+        int dash = head.IndexOf('-');
+        string domain = (dash >= 0 ? head.Substring(dash + 1) : head).Trim();
+        return IsPlausibleDomain(domain) ? domain : null;
+    }
+
+    /// <summary>Not empty; letters, digits, <c>_</c>, <c>.</c> and <c>-</c> only, <c>-</c> neither first nor last.</summary>
+    private static bool IsPlausibleDomain(string domain)
+    {
+        if (domain.Length == 0 || domain[0] == '-' || domain[domain.Length - 1] == '-')
+        {
+            return false;
+        }
+        foreach (char c in domain)
+        {
+            if (!char.IsLetterOrDigit(c) && c != '_' && c != '.' && c != '-')
+            {
+                return false;
+            }
+        }
+        return true;
     }
 }

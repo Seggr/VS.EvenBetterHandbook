@@ -214,6 +214,17 @@ public static class HandbookLayout
     public static float SearchTextSpacing(HandbookGeometry g) => Math.Max(0f, g.SearchInput.Right - g.SearchOptions.X);
 
     /// <summary>
+    /// The bounds of the search options list (a vanilla list menu, which draws its open list right BELOW its bounds): the search box's
+    /// row, <paramref name="width"/> wide (at least 0), right-aligned to the box. So the open list starts at the search box's bottom edge
+    /// and never covers the search input; the bounds themselves take no clicks while the list is closed.
+    /// </summary>
+    public static HandbookRect SearchOptionsMenu(HandbookGeometry g, float width)
+    {
+        float w = Math.Max(0f, width);
+        return new HandbookRect(g.SearchInput.Right - w, g.SearchInput.Y, w, g.SearchInput.Height);
+    }
+
+    /// <summary>
     /// The title bar status rect <paramref name="titleStatus"/> narrowed so it starts <see cref="TitleStatusGap"/> after the dialog
     /// title text (<see cref="TitleTextX"/> + <paramref name="titleTextWidth"/>, unscaled) when that ends further right; unchanged
     /// otherwise. The right edge stays; the width never goes below 0. NaN, infinite or negative widths count as 0.

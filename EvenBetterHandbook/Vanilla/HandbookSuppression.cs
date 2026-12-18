@@ -20,11 +20,12 @@ internal enum SuppressionMode
     /// </summary>
     Replaced,
 
-    /// <summary>Vanilla's LevelFinalize handler was not subscribed (another mod removed it?): nothing to replace.</summary>
+    /// <summary>LevelFinalize had no subscriber at all (another mod removed vanilla's handler?): nothing to replace.</summary>
     NotSubscribed,
 
     /// <summary>
-    /// The in-place replacement could not be done or verified: vanilla's handler stays subscribed and a replacing Harmony prefix runs
+    /// The in-place replacement could not be done or verified, or LevelFinalize has subscribers but none is vanilla's handler (it may be
+    /// subscribed through another mod's wrapper): vanilla's handler stays where it is and a replacing Harmony prefix runs
     /// <see cref="HandbookEarlySetup"/> instead of it while suppressed.
     /// </summary>
     Patched,
@@ -52,6 +53,9 @@ internal static class HandbookSuppression
     private static volatile bool active;
     private static bool prefixInstalled;
 
+    /// <summary>The slot vanilla's handler had in LevelFinalize's invocation list when it was taken out (-1: none recorded).</summary>
+    private static int vanillaSlot = -1;
+
     /// <summary>Whether vanilla's handbook build is suppressed (read by the fallback prefix).</summary>
     public static bool Active => active;
 
@@ -75,6 +79,7 @@ internal static class HandbookSuppression
             {
                 active = true;
                 Mode = replaced;
+                vanillaSlot = replaced == SuppressionMode.Replaced ? index : 0;
                 if (replaced == SuppressionMode.NotSubscribed)
                 {
                     logger.Notification("[EvenBetterHandbook] vanilla's handbook build was not subscribed to LevelFinalize (another mod removed it?); nothing to suppress.");
@@ -159,6 +164,7 @@ internal static class HandbookSuppression
     {
         active = false;
         Mode = SuppressionMode.None;
+        vanillaSlot = -1;
         HandbookEarlySetup.Reset();
     }
 
@@ -182,8 +188,9 @@ internal static class HandbookSuppression
 
     /// <summary>
     /// Puts <see cref="HandbookEarlySetup.SlotHandler"/> into vanilla's slot of the event's invocation list and verifies it. Returns
-    /// <see cref="SuppressionMode.Replaced"/> (with the slot's index), <see cref="SuppressionMode.NotSubscribed"/>, or
-    /// <see cref="SuppressionMode.None"/> when it failed (the field is set back to what it was; <paramref name="why"/> says why).
+    /// <see cref="SuppressionMode.Replaced"/> (with the slot's index), <see cref="SuppressionMode.NotSubscribed"/> (the event has no
+    /// subscriber at all), or <see cref="SuppressionMode.None"/> when it failed or the event has subscribers but none is vanilla's handler
+    /// (the field is as it was; <paramref name="why"/> says why; the caller then installs the prefix).
     /// </summary>
     private static SuppressionMode ReplaceVanillaInPlace(object events, FieldInfo backing, ModSystemSurvivalHandbook system, out int index,
         out string why)
@@ -203,10 +210,16 @@ internal static class HandbookSuppression
         try
         {
             Delegate[] list = original?.GetInvocationList() ?? Array.Empty<Delegate>();
+            if (list.Length == 0)
+            {
+                return SuppressionMode.NotSubscribed;
+            }
             Delegate[]? replaced = HandbookInvocationList.ReplaceFirst(list, d => IsVanilla(d, system), HandbookEarlySetup.SlotHandler, out index);
             if (replaced is null)
             {
-                return SuppressionMode.NotSubscribed;
+                // Subscribers, but not vanilla's handler itself (a wrapper may still call it): nothing was changed; the prefix stops it.
+                why = ": vanilla's handler is not in its invocation list";
+                return SuppressionMode.None;
             }
             backing.SetValue(events, Delegate.Combine(replaced));
             if (HandbookInvocationList.IsReplacedAt(InvocationList(backing, events), index, d => IsVanilla(d, system), HandbookEarlySetup.IsSlotHandler))
@@ -232,8 +245,10 @@ internal static class HandbookSuppression
 
     /// <summary>
     /// Puts vanilla's handler back where <paramref name="mode"/> took it from: into the slot handler's place (verified); else (slot
-    /// handler gone, field not usable, or vanilla's handler was not subscribed) the slot handler is unsubscribed and vanilla's handler
-    /// subscribed at the end unless it is subscribed already. <see cref="SuppressionMode.Patched"/> left it subscribed: nothing to do.
+    /// handler gone, not verified, or vanilla's handler was not subscribed) the invocation list is rebuilt without the slot handler and
+    /// with vanilla's handler at its recorded slot (<see cref="HandbookInvocationList.PutBack{T}"/>) unless it is subscribed already;
+    /// never appended at the end. Throws when the event's field cannot be found. <see cref="SuppressionMode.Patched"/> left it
+    /// subscribed: nothing to do.
     /// </summary>
     private static void PutVanillaBack(ICoreClientAPI capi, ModSystemSurvivalHandbook system, SuppressionMode mode)
     {
@@ -243,8 +258,9 @@ internal static class HandbookSuppression
         }
         Action vanilla = VanillaHandbook.LevelFinalizeHandler(system);
         object events = capi.Event;
-        FieldInfo? backing = FindBackingField(events.GetType(), EventField);
-        if (backing is not null && mode == SuppressionMode.Replaced)
+        FieldInfo backing = FindBackingField(events.GetType(), EventField)
+            ?? throw new InvalidOperationException("the LevelFinalize event field was not found");
+        if (mode == SuppressionMode.Replaced)
         {
             Delegate[]? replaced = HandbookInvocationList.ReplaceFirst(InvocationList(backing, events), HandbookEarlySetup.IsSlotHandler, vanilla,
                 out int index);
@@ -257,11 +273,9 @@ internal static class HandbookSuppression
                 }
             }
         }
-        capi.Event.LevelFinalize -= HandbookEarlySetup.SlotHandler;
-        if (backing is null || HandbookInvocationList.IndexOf(InvocationList(backing, events), d => IsVanilla(d, system)) < 0)
-        {
-            capi.Event.LevelFinalize += vanilla;
-        }
+        Delegate[] rebuilt = HandbookInvocationList.PutBack(InvocationList(backing, events), HandbookEarlySetup.IsSlotHandler,
+            d => IsVanilla(d, system), vanilla, vanillaSlot);
+        backing.SetValue(events, Delegate.Combine(rebuilt));
     }
 
     private static Delegate[] InvocationList(FieldInfo backing, object events)

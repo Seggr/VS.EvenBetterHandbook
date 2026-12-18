@@ -5,6 +5,7 @@ using System.Threading;
 using EvenBetterHandbook.Core;
 using EvenBetterHandbook.Search;
 using EvenBetterHandbook.Vanilla;
+using HarmonyLib;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
 using Vintagestory.API.Config;
@@ -15,8 +16,12 @@ namespace EvenBetterHandbook.Runtime;
 
 /// <summary>
 /// Builds a build's recipe component index (<see cref="HandbookComponentIndex"/>) from the client's recipe registries, on a background
-/// thread: it only reads the registries (synced by the server, unchanged after the world loaded), the collectibles and their names
-/// (vanilla builds item pages, which call <c>GetName</c>, off the main thread too). Recipe types: grid (<c>World.GridRecipes</c>),
+/// thread: it only reads the registries (synced by the server, unchanged after the world loaded) and the collectibles. It never calls a
+/// getter that writes to a shared registry object (<c>CraftingRecipeIngredient.ResolvedItemStack</c> writes to the stack shared through
+/// the ingredient de-duplication): ingredients resolve by code (<c>World.GetItem</c> / <c>GetBlock</c>, like their <c>Resolve</c>),
+/// outputs are copied (<see cref="OutputStack"/>), and names (<c>GetName</c>, which can write to the stack it names, e.g. a container
+/// resolving the stacks in its attributes) are only read from stacks the scan made itself. Cancellation is checked between recipes and
+/// every <see cref="CancelCheckInterval"/> items in the longer loops. Recipe types: grid (<c>World.GridRecipes</c>),
 /// smithing, clay forming, knapping, barrel and cooking recipes (with <c>CooksInto</c>), the meal and pie recipe pages, metal alloys and
 /// smelting (<c>CombustibleProps.SmeltedStack</c>). A registry that cannot be read is skipped and named in the summary. Wildcard
 /// ingredients resolve to at most <see cref="MaxStacksPerIngredient"/> collectibles (logged once per session when capped); tools count
@@ -26,6 +31,16 @@ internal sealed class HandbookComponentScan
 {
     /// <summary>Most collectibles a wildcard ingredient resolves to (like other handbook mods).</summary>
     public const int MaxStacksPerIngredient = 200;
+
+    /// <summary>Items between two cancellation checks in the scan's per-item loops.</summary>
+    public const int CancelCheckInterval = 256;
+
+    /// <summary>
+    /// <c>CraftingRecipeIngredient.resolvedItemStack</c> (protected; VS 1.22.7): read directly, it is what the lazy
+    /// <c>ResolvedItemStack</c> getter returns without writing anything. Null when the field is missing (then the stack is made from the
+    /// ingredient's code and <c>ResolvedAttributes</c>).
+    /// </summary>
+    private static readonly AccessTools.FieldRef<CraftingRecipeIngredient, ItemStack?>? ResolvedField = ResolvedFieldRef();
 
     private readonly ICoreClientAPI capi;
     private readonly IWorldAccessor world;
@@ -96,6 +111,22 @@ internal sealed class HandbookComponentScan
     /// </summary>
     public HandbookComponentIndex? Run(ItemStack[] stacks, IReadOnlyList<CookingRecipe> meals, IReadOnlyList<CookingRecipe> pies)
     {
+        try
+        {
+            return RunScan(stacks, meals, pies);
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    private HandbookComponentIndex? RunScan(ItemStack[] stacks, IReadOnlyList<CookingRecipe> meals, IReadOnlyList<CookingRecipe> pies)
+    {
+        if (ResolvedField is null && once.First("components-resolved-field"))
+        {
+            logger.Notification("[EvenBetterHandbook] CraftingRecipeIngredient.resolvedItemStack was not found; the component index makes grid recipe outputs from their codes.");
+        }
         MapPages(stacks);
         IndexCollectibles();
         List<GridRecipe> grid = Registry("grid", () => world.GridRecipes);
@@ -128,8 +159,10 @@ internal sealed class HandbookComponentScan
 
     private void MapPages(ItemStack[] stacks)
     {
-        foreach (ItemStack stack in stacks)
+        for (int i = 0; i < stacks.Length; i++)
         {
+            CheckCancel(i);
+            ItemStack stack = stacks[i];
             if (stack?.Collectible is not { } collectible)
             {
                 continue;
@@ -159,8 +192,10 @@ internal sealed class HandbookComponentScan
     {
         var itemList = new List<(string, CollectibleObject)>();
         var blockList = new List<(string, CollectibleObject)>();
+        int n = 0;
         foreach (CollectibleObject collectible in world.Collectibles)
         {
+            CheckCancel(n++);
             if (collectible?.Code is not { } code || collectible.IsMissing)
             {
                 continue;
@@ -202,7 +237,7 @@ internal sealed class HandbookComponentScan
             {
                 add(list[i]);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Failed("a " + type + " recipe", ex);
             }
@@ -219,7 +254,7 @@ internal sealed class HandbookComponentScan
 
     private void AddGrid(GridRecipe recipe)
     {
-        if (recipe.Output?.ResolvedItemStack is not { } output || recipe.ResolvedIngredients is not { } slots)
+        if (recipe.ResolvedIngredients is not { } slots || OutputStack(recipe.Output) is not { } output)
         {
             return;
         }
@@ -238,7 +273,7 @@ internal sealed class HandbookComponentScan
     /// <summary>Smithing, clay forming, knapping and barrel recipes: <see cref="IRecipeBase"/>'s ingredients and output.</summary>
     private void AddGeneric(IRecipeBase recipe)
     {
-        if (recipe.RecipeOutput?.ResolvedItemStack is not { } output)
+        if (OutputStack(recipe.RecipeOutput) is not { } output)
         {
             return;
         }
@@ -280,7 +315,7 @@ internal sealed class HandbookComponentScan
                         ingredients.Add((PagesOf(collectible), Name(collectible)));
                     }
                 }
-                else if (valid.ResolvedItemstack?.Collectible is { } collectible)
+                else if (Lookup(valid.Type, code) is { } collectible)
                 {
                     ingredients.Add((PagesOf(collectible), Name(collectible)));
                 }
@@ -290,7 +325,7 @@ internal sealed class HandbookComponentScan
         {
             index.AddRecipe(new[] { page }, name, ingredients);
         }
-        else if (recipe.CooksInto?.ResolvedItemstack is { } output)
+        else if (OutputStack(recipe.CooksInto) is { } output)
         {
             AddRecipe(output, ingredients);
         }
@@ -298,14 +333,14 @@ internal sealed class HandbookComponentScan
 
     private void AddAlloy(AlloyRecipe recipe)
     {
-        if (recipe.Output?.ResolvedItemstack is not { } output)
+        if (OutputStack(recipe.Output) is not { } output)
         {
             return;
         }
         var ingredients = new List<(IEnumerable<string?>, string?)>();
         foreach (MetalAlloyIngredient? ingredient in recipe.Ingredients ?? Array.Empty<MetalAlloyIngredient>())
         {
-            if (ingredient?.ResolvedItemstack?.Collectible is { } collectible)
+            if (ingredient is not null && Lookup(ingredient.Type, ingredient.Code) is { } collectible)
             {
                 ingredients.Add((PagesOf(collectible), Name(collectible)));
             }
@@ -315,7 +350,7 @@ internal sealed class HandbookComponentScan
 
     private void AddSmelting(CollectibleObject collectible)
     {
-        if (collectible.CombustibleProps?.SmeltedStack?.ResolvedItemstack is not { } output || ReferenceEquals(output.Collectible, collectible))
+        if (OutputStack(collectible.CombustibleProps?.SmeltedStack) is not { } output || ReferenceEquals(output.Collectible, collectible))
         {
             return;
         }
@@ -354,8 +389,7 @@ internal sealed class HandbookComponentScan
             {
                 return Array.Empty<CollectibleObject>();
             }
-            CollectibleObject? exact = ingredient.Type == EnumItemClass.Block ? world.GetBlock(code) : world.GetItem(code);
-            return exact is null || exact.IsMissing ? Array.Empty<CollectibleObject>() : new[] { exact };
+            return Lookup(ingredient.Type, code) is { } exact ? new[] { exact } : Array.Empty<CollectibleObject>();
         }
         var key = new IngredientKey(ingredient.Type, ingredient.Code?.ToString(), Join(ingredient.AllowedVariants), Join(ingredient.SkipVariants),
             ingredient.MatchingType, ingredient.Tags);
@@ -367,8 +401,10 @@ internal sealed class HandbookComponentScan
             ? HandbookPrefixIndex<CollectibleObject>.LiteralPrefix(ingredient.Code?.Path)
             : "";
         var list = new List<CollectibleObject>();
+        int n = 0;
         foreach (CollectibleObject collectible in (ingredient.Type == EnumItemClass.Block ? blocks : items).WithPrefix(prefix))
         {
+            CheckCancel(n++);
             if (!ingredient.SatisfiesAsIngredient(Probe(collectible), checkStackSize: false))
             {
                 continue;
@@ -387,8 +423,10 @@ internal sealed class HandbookComponentScan
     private IEnumerable<CollectibleObject> Wildcard(EnumItemClass type, AssetLocation code)
     {
         var list = new List<CollectibleObject>();
+        int n = 0;
         foreach (CollectibleObject collectible in (type == EnumItemClass.Block ? blocks : items).WithPrefix(HandbookPrefixIndex<CollectibleObject>.LiteralPrefix(code.Path)))
         {
+            CheckCancel(n++);
             if (!collectible.WildCardMatch(code))
             {
                 continue;
@@ -434,6 +472,7 @@ internal sealed class HandbookComponentScan
     private IEnumerable<string?> PagesOf(CollectibleObject collectible)
         => pagesOf.TryGetValue(collectible, out List<string>? list) ? list : Array.Empty<string?>();
 
+    /// <summary>The name of an output stack (a copy owned by this scan: <see cref="OutputStack"/>).</summary>
     private string? OutputName(ItemStack output)
     {
         if (output.Attributes is null || output.Attributes.Count == 0)
@@ -458,7 +497,8 @@ internal sealed class HandbookComponentScan
         }
         try
         {
-            name = Probe(collectible).GetName();
+            // A stack of its own, not the probe SatisfiesAsIngredient reads: GetName may write to the stack it names.
+            name = new ItemStack(collectible).GetName();
         }
         catch (Exception)
         {
@@ -476,6 +516,71 @@ internal sealed class HandbookComponentScan
             probes[collectible] = stack;
         }
         return stack;
+    }
+
+    /// <summary>The item or block <paramref name="code"/> names (like the ingredients' <c>Resolve</c>), or null when missing.</summary>
+    private CollectibleObject? Lookup(EnumItemClass type, AssetLocation? code)
+    {
+        if (code is null)
+        {
+            return null;
+        }
+        CollectibleObject? collectible = type == EnumItemClass.Block ? world.GetBlock(code) : world.GetItem(code);
+        return collectible is null || collectible.IsMissing ? null : collectible;
+    }
+
+    /// <summary>
+    /// A copy of a recipe output's stack, owned by this scan (its page code and name are read from it off the main thread). A
+    /// <see cref="JsonItemStack"/>'s <c>ResolvedItemstack</c> is a plain field; a <see cref="CraftingRecipeIngredient"/>'s stack is read
+    /// from its field (<see cref="ResolvedField"/>), never through the lazy getter, and without one made from its code and
+    /// <c>ResolvedAttributes</c> like its <c>Resolve</c> does. Null for an unresolved output or an unknown output type (its getter may
+    /// be lazy too).
+    /// </summary>
+    private ItemStack? OutputStack(IRecipeOutput? output)
+    {
+        switch (output)
+        {
+            case JsonItemStack json:
+                return json.ResolvedItemstack is { Collectible: not null } resolved ? resolved.Clone() : null;
+            case CraftingRecipeIngredient ingredient:
+                if (ResolvedField is { } field && field(ingredient) is { Collectible: not null } own)
+                {
+                    return own.Clone();
+                }
+                if (ingredient.MatchingType != EnumRecipeMatchType.Exact || Lookup(ingredient.Type, ingredient.Code) is not { } collectible)
+                {
+                    return null;
+                }
+                var stack = new ItemStack(collectible, Math.Max(1, ingredient.Quantity));
+                if (ingredient.ResolvedAttributes is { Count: > 0 } attributes)
+                {
+                    stack.Attributes = attributes.Clone();
+                }
+                return stack;
+            default:
+                return null;
+        }
+    }
+
+    private static AccessTools.FieldRef<CraftingRecipeIngredient, ItemStack?>? ResolvedFieldRef()
+    {
+        try
+        {
+            return AccessTools.FieldRefAccess<CraftingRecipeIngredient, ItemStack?>("resolvedItemStack");
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Every <see cref="CancelCheckInterval"/> items (<paramref name="i"/> counts them): throws when the scan was cancelled.</summary>
+    private void CheckCancel(int i)
+    {
+        if (i % CancelCheckInterval == 0 && (cancel.IsCancellationRequested || capi.IsShuttingDown))
+        {
+            throw new OperationCanceledException(cancel);
+        }
     }
 
     private static string Join(string[]? values) => values is null ? "" : string.Join("\u0001", values);

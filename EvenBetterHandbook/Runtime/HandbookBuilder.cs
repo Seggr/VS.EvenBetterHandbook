@@ -91,11 +91,15 @@ internal sealed class HandbookBuilder : IDisposable
     private readonly Dictionary<string, HandbookEntry> pendingCached = new(StringComparer.Ordinal);
 
     // Recipe component index.
-    private sealed record ComponentResult(long BuildId, HandbookComponentIndex? Index, string Summary, long ElapsedMs, Exception? Error);
+    private sealed record ComponentResult(HandbookComponentScan Scan, long BuildId, HandbookComponentIndex? Index, string Summary, long ElapsedMs,
+        Exception? Error);
     private HandbookComponentIndex? components;
+    // componentScan (the current scan) and componentResult are written under componentGate: a scan thread publishes its result only while
+    // it is still the current scan, so a cancelled scan finishing late can never overwrite or stand in for the next scan's slot.
+    private readonly object componentGate = new();
     private HandbookComponentScan? componentScan;
     private CancellationTokenSource? componentsCancel;
-    private ComponentResult? componentResult; // Volatile
+    private ComponentResult? componentResult;
 
     private volatile bool disposed;
 
@@ -587,8 +591,11 @@ internal sealed class HandbookBuilder : IDisposable
         CookingRecipe[] meals = (mealRecipes ?? new List<CookingRecipe>()).ToArray();
         CookingRecipe[] pies = (CookingRecipe[]?)pieRecipes?.Clone() ?? Array.Empty<CookingRecipe>();
         var scan = new HandbookComponentScan(capi, logger, once, cancel.Token);
-        componentScan = scan;
-        Volatile.Write(ref componentResult, null);
+        lock (componentGate)
+        {
+            componentScan = scan;
+            componentResult = null;
+        }
         Plan.ComponentsStarted();
         var thread = new Thread(() => ScanComponents(buildId, scan, list, meals, pies))
         {
@@ -604,12 +611,19 @@ internal sealed class HandbookBuilder : IDisposable
         catch (Exception)
         {
             Interlocked.Decrement(ref backgroundWork);
+            lock (componentGate)
+            {
+                componentScan = null;
+            }
             Plan.ComponentsFinished();
             throw;
         }
     }
 
-    /// <summary>Background thread: the component scan; publishes its result for the build <paramref name="buildId"/>.</summary>
+    /// <summary>
+    /// Background thread: the component scan; publishes its result for the build <paramref name="buildId"/>, but only while
+    /// <paramref name="scan"/> is still the current scan (a cancelled or replaced scan drops its result).
+    /// </summary>
     private void ScanComponents(long buildId, HandbookComponentScan scan, ItemStack[] list, CookingRecipe[] meals, CookingRecipe[] pies)
     {
         long started = Stopwatch.GetTimestamp();
@@ -617,17 +631,24 @@ internal sealed class HandbookBuilder : IDisposable
         try
         {
             HandbookComponentIndex? built = scan.Run(list, meals, pies);
-            result = new ComponentResult(buildId, built, scan.Summary, (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency, null);
+            result = new ComponentResult(scan, buildId, built, scan.Summary, (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency,
+                null);
         }
         catch (Exception ex)
         {
-            result = new ComponentResult(buildId, null, scan.Summary, 0, ex);
+            result = new ComponentResult(scan, buildId, null, scan.Summary, 0, ex);
         }
         finally
         {
             Interlocked.Decrement(ref backgroundWork);
         }
-        Volatile.Write(ref componentResult, result);
+        lock (componentGate)
+        {
+            if (ReferenceEquals(componentScan, scan))
+            {
+                componentResult = result;
+            }
+        }
     }
 
     /// <summary>
@@ -639,21 +660,26 @@ internal sealed class HandbookBuilder : IDisposable
     {
         try
         {
+            // Progress only moves the status (the session's status revision follows it); Revision moves when the index is applied.
             if (componentScan is { } scan && (scan.Done != Plan.ComponentsDone || scan.Total != Plan.ComponentsTotal))
             {
                 Plan.SetComponentsProgress(scan.Done, scan.Total);
-                Revision++;
             }
-            if (Volatile.Read(ref componentResult) is not { } result)
+            ComponentResult? result;
+            lock (componentGate)
             {
-                return;
+                result = componentResult;
+                if (result is null)
+                {
+                    return;
+                }
+                componentResult = null;
+                if (!ReferenceEquals(result.Scan, componentScan) || result.BuildId != Plan.BuildId)
+                {
+                    return;
+                }
+                componentScan = null;
             }
-            Volatile.Write(ref componentResult, null);
-            if (result.BuildId != Plan.BuildId)
-            {
-                return;
-            }
-            componentScan = null;
             Plan.ComponentsFinished();
             Revision++;
             if (result.Index is not { } built)
@@ -680,8 +706,11 @@ internal sealed class HandbookBuilder : IDisposable
 
     private void CancelComponents()
     {
-        componentScan = null;
-        Volatile.Write(ref componentResult, null);
+        lock (componentGate)
+        {
+            componentScan = null;
+            componentResult = null;
+        }
         if (Interlocked.Exchange(ref componentsCancel, null) is { } cancel)
         {
             try

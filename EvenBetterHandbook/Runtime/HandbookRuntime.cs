@@ -792,10 +792,20 @@ internal sealed class HandbookRuntime : IDisposable
 
     // ---------- change notification ----------
 
-    /// <summary>Bumps <see cref="Revision"/> and raises <see cref="Changed"/>. Main thread.</summary>
+    /// <summary>
+    /// Increments whenever the build status (the public API's <c>GetStatus</c>) may have changed, also on every <see cref="Revision"/>
+    /// change; progress alone (e.g. the component scan's) moves only this one. No event: polled.
+    /// </summary>
+    public long StatusRevision { get; private set; }
+
+    /// <summary>Bumps <see cref="StatusRevision"/> only (a status change without a content change). Main thread.</summary>
+    public void NotifyStatusChanged() => StatusRevision++;
+
+    /// <summary>Bumps <see cref="Revision"/> (and <see cref="StatusRevision"/>) and raises <see cref="Changed"/>. Main thread.</summary>
     public void NotifyChanged()
     {
         Revision++;
+        StatusRevision++;
         Action? handlers;
         lock (ChangedGate)
         {

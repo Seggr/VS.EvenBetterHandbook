@@ -49,6 +49,43 @@ public static class HandbookInvocationList
     }
 
     /// <summary>
+    /// A copy of <paramref name="list"/> without the items <paramref name="remove"/> accepts and with <paramref name="item"/> back at its
+    /// slot, every other item keeping its order: at the place of the first removed item, else at <paramref name="index"/> (clamped to
+    /// the list; the slot recorded when it was taken out). When an item <paramref name="present"/> accepts is left in the list,
+    /// <paramref name="item"/> is not added again. Never appends at the end unless that is the slot. Never changes
+    /// <paramref name="list"/>; a null list counts as empty.
+    /// </summary>
+    public static T[] PutBack<T>(IReadOnlyList<T>? list, Func<T, bool> remove, Func<T, bool> present, T item, int index)
+    {
+        ArgumentNullException.ThrowIfNull(remove);
+        ArgumentNullException.ThrowIfNull(present);
+        var kept = new List<T>(list?.Count + 1 ?? 1);
+        int slot = -1;
+        bool found = false;
+        if (list is not null)
+        {
+            foreach (T entry in list)
+            {
+                if (remove(entry))
+                {
+                    if (slot < 0)
+                    {
+                        slot = kept.Count;
+                    }
+                    continue;
+                }
+                found |= present(entry);
+                kept.Add(entry);
+            }
+        }
+        if (!found)
+        {
+            kept.Insert(slot >= 0 ? slot : Math.Clamp(index, 0, kept.Count), item);
+        }
+        return kept.ToArray();
+    }
+
+    /// <summary>
     /// Whether a replacement took effect: no item of <paramref name="list"/> is accepted by <paramref name="isOld"/> any more and the
     /// item at <paramref name="index"/> is accepted by <paramref name="isNew"/>. False for a null list or an index out of range.
     /// </summary>

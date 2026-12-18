@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Cairo;
 using EvenBetterHandbook.Search;
+using HarmonyLib;
 using Vintagestory.API.Client;
 using Vintagestory.GameContent;
 
@@ -56,6 +57,15 @@ internal sealed class HandbookGroupHeaderRow : IFlatListItem
 /// </summary>
 internal sealed class HandbookFlatList : GuiElementFlatList
 {
+    /// <summary>
+    /// Vanilla's private <c>GuiElementFlatList.wasMouseDownOnElement</c> (VS 1.22.7): a press on the list sets it and only vanilla's mouse
+    /// up clears it, so a release on a header must clear it too (else a later release elsewhere on the list counts as a click). Null when
+    /// the field is missing (logged once).
+    /// </summary>
+    private static readonly AccessTools.FieldRef<GuiElementFlatList, bool>? WasMouseDown = WasMouseDownRef();
+
+    private static bool missingLogged;
+
     private LoadedTexture hover;
 
     public HandbookFlatList(ICoreClientAPI capi, ElementBounds bounds, Action<int> onLeftClick, List<IFlatListItem> elements)
@@ -78,10 +88,36 @@ internal sealed class HandbookFlatList : GuiElementFlatList
     {
         if (RowAt(api.Input.MouseX, api.Input.MouseY) is HandbookGroupHeaderRow)
         {
+            ClearMouseDown(api);
             args.Handled = true;
             return;
         }
         base.OnMouseUpOnElement(api, args);
+    }
+
+    private void ClearMouseDown(ICoreClientAPI api)
+    {
+        if (WasMouseDown is { } field)
+        {
+            field(this) = false;
+        }
+        else if (!missingLogged)
+        {
+            missingLogged = true;
+            api.Logger.Warning("[EvenBetterHandbook] GuiElementFlatList.wasMouseDownOnElement was not found: a press released on a group header may click the next row the mouse is released on.");
+        }
+    }
+
+    private static AccessTools.FieldRef<GuiElementFlatList, bool>? WasMouseDownRef()
+    {
+        try
+        {
+            return AccessTools.FieldRefAccess<GuiElementFlatList, bool>("wasMouseDownOnElement");
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     public override void RenderInteractiveElements(float deltaTime)

@@ -41,6 +41,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     private long lastChangeCheckMs;
     private long lastFlushMs;
     private (int, int, int, HandbookSearchPhase, bool, HandbookBuildStatusKind) seen;
+    private (HandbookBuildStatusKind, HandbookBuildStage, int, int, int, int, int) statusSeen;
     private readonly HandbookIndexCache? cache;
     private long cacheWrittenForBuild;
 
@@ -221,14 +222,16 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     /// The tiered search (<see cref="HandbookTiers"/>) over the index: with text the groups Tutorials, Title, Components and Body (only
     /// the fields <paramref name="scope"/> looks at), without text Tutorials then every other page in handbook order (the Bookmarks tab:
     /// bookmark order). <paramref name="tab"/> as in <see cref="Search"/>; <paramref name="itemCategory"/> (null / empty: none) keeps only
-    /// the item pages of that creative tab and every non-item page. Only pages that exist now are listed and counted; at most
+    /// the item pages of that creative tab and every non-item page, on the tabs that list item pages
+    /// (<see cref="HandbookItemCategories.AppliesTo"/>: Everything, Blocks and Items, Bookmarks; ignored on every other tab, like the plain
+    /// window). Only pages that exist now are listed and counted; at most
     /// <paramref name="max"/> pages across the groups in order (&lt;= 0: all); groups without a listed page are left out. Main thread.
     /// </summary>
     public (List<(HandbookTier Tier, List<GuiHandbookPage> Pages)> Groups, int Total) SearchGroups(string? text, string? tab, string? itemCategory,
         HandbookSearchScope scope, int max)
     {
         text ??= "";
-        string? filter = string.IsNullOrEmpty(itemCategory) ? null : itemCategory;
+        string? filter = string.IsNullOrEmpty(itemCategory) || !HandbookItemCategories.AppliesTo(tab) ? null : itemCategory;
         HandbookQuery query;
         if (string.Equals(tab, HandbookTabs.Bookmarks, StringComparison.Ordinal))
         {
@@ -369,15 +372,23 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         try
         {
             HandbookSearchStatus status = Indexer.Status;
-            var current = (Builder.Revision, Pages.Revision, status.IndexedCount, status.Phase, status.PendingWork == 0,
-                HandbookBuildStatus.Kind(status, Builder.Plan));
-            if (current == seen)
+            HandbookBuildPlan plan = Builder.Plan;
+            HandbookBuildStatusKind kind = HandbookBuildStatus.Kind(status, plan);
+            var current = (Builder.Revision, Pages.Revision, status.IndexedCount, status.Phase, status.PendingWork == 0, kind);
+            if (current != seen)
             {
-                return;
+                seen = current;
+                Revision++;
+                runtime.NotifyChanged(); // also moves the status revision
             }
-            seen = current;
-            Revision++;
-            runtime.NotifyChanged();
+            // What the status line shows (HandbookText.Status) without a content change, e.g. the component scan's progress: only the
+            // status revision moves, so windows refresh their status line without re-filtering.
+            var statusNow = (kind, plan.Stage, plan.Done, plan.Total, plan.ComponentsDone, plan.ComponentsTotal, status.IndexedCount);
+            if (statusNow != statusSeen)
+            {
+                statusSeen = statusNow;
+                runtime.NotifyStatusChanged();
+            }
         }
         catch (Exception ex)
         {

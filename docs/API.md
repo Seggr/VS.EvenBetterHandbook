@@ -10,7 +10,7 @@ EvenBetterHandbook.Api.HandbookApi, EvenBetterHandbook
 Every signature uses only BCL and Vintage Story API types (`GuiHandbookPage`, `ItemStack`), so a caller never needs an
 EvenBetterHandbook type. Names, signatures and semantics are stable within a contract version; any breaking change bumps
 `Version`. Check `Version >= 1` before binding the contract 1 members and `Version >= 2` before binding the tiered search members
-(`SearchGroups`, `GetCategories`, `GetSearchScopes`). Contract 2 only added members: every contract 1 member keeps its signature and
+(`SearchGroups`, `GetCategories`, `GetSearchScopes`, `StatusRevision`). Contract 2 only added members: every contract 1 member keeps its signature and
 behaviour (`Search` is still vanilla's matching and order, without groups or components).
 
 All members are **main thread only** (the game's client thread), except the `Version` constant. Nothing throws for a missing
@@ -40,7 +40,7 @@ Bind once per game session; treat a missing member or a wrong version as "not av
 | `Version` | `public const int Version = 2` | Contract version (2: tiered search added; see [Tiered search](#tiered-search-contract-2)). |
 | `IsActive` | `public static bool IsActive { get; }` | EvenBetterHandbook replaces the vanilla handbook this game session. False when it is disabled, could not start, or fell back to vanilla because the world's handbook could not be built (it then steps aside for the rest of the game session: vanilla's build, hotkeys and links come back, presenters are dropped). |
 | `IsReady` | `public static bool IsReady { get; }` | The world's handbook exists (pages + index; possibly still building). |
-| `Revision` | `public static long Revision { get; }` | Increments when pages, index, status, bookmarks or presenter changed. Poll-friendly. |
+| `Revision` | `public static long Revision { get; }` | Increments when pages, index, status phase, bookmarks or presenter changed. Poll-friendly. Progress counts alone (e.g. the recipe component scan's) do not move it: see `StatusRevision`. |
 | `Changed` | `public static event Action? Changed` | Raised on the main thread when `Revision` changed (at most every 250 ms while building; at once for a bookmark change). Handler exceptions are logged and contained. |
 | `GetStatus` | `public static (string Phase, int Done, int Total, string Line) GetStatus()` | `Phase`: `loading`, `names`, `recipes`, `pages`, `modpages`, `components`, `ready`, `incomplete`, `failed`, `cached`, or `inactive` (no session). `Done`/`Total`: progress of the phase (0/0 when not counted). `Line`: the localized status line. |
 
@@ -85,6 +85,7 @@ draws an empty row once disposed.
 | `SearchGroups` | `public static (IReadOnlyList<(string Group, string Label, IReadOnlyList<GuiHandbookPage> Pages)> Groups, int Total) SearchGroups(string? query, string? tabCode, string? category, string? scope, int max)` | The grouped search (below). |
 | `GetCategories` | `public static IReadOnlyList<(string Code, string Label)> GetCategories()` | The item categories (creative inventory tab codes) that have item pages in the current world, sorted by `Label` (vanilla `tabname-{code}`, else the code; current culture, ignoring case; ties by code). No "all" entry. Empty without a session. |
 | `GetSearchScopes` | `public static IReadOnlyList<(string Code, string Label)> GetSearchScopes()` | In order: `("all", "Everything")`, `("title", "Title")`, `("components", "Components")`, `("body", "Body")`; labels localized (`evenbetterhandbook:scope-{code}`). Works without a session. |
+| `StatusRevision` | `public static long StatusRevision { get; }` | Increments whenever `GetStatus()` may have changed (checked at most every 250 ms): on every `Revision` change and on progress alone (`Done`/`Total`, e.g. the `components` phase's recipe count), which leaves `Revision` alone. Poll it to refresh a status line without re-filtering. No event. 0 without a session. |
 
 `SearchGroups(query, tabCode, category, scope, max)`:
 
@@ -105,7 +106,8 @@ draws an empty row once disposed.
 - **`tabCode`**: as for `Search` (null = everything, `"bookmarks"` = the bookmarked pages, duplicates included there).
 - **`category`**: null or empty = no filter; otherwise an item category code (`GetCategories`): item pages stay only when their
   stack is in that creative tab; every page that is not an item page (guides, tutorials, recipe pages, mod pages) stays, like
-  BetterUIX's category filter. Applied on every tab.
+  BetterUIX's category filter. Applied on Everything (`tabCode` null), Blocks and Items (`stack`) and Bookmarks (`bookmarks`), the
+  tabs that list item pages; ignored on every other tab.
 - **`max`**: 0 or less = no limit; otherwise at most `max` pages across the groups, taken in group order; a group cut to nothing is
   left out. **`Total`** counts the pages of all groups before the limit (header rows are not pages).
 - **`Label`**: the localized group name (`evenbetterhandbook:group-{group}`). Group codes are stable API strings.

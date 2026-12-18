@@ -111,8 +111,8 @@ public static class HandbookLayout
     /// <summary>Width of the item category dropdown (BetterUIX <c>CategoryWidth</c>).</summary>
     public const float CategoryWidth = 180f;
 
-    /// <summary>Gap between the search text input and the search options button.</summary>
-    public const float SearchOptionsGap = 2f;
+    /// <summary>Gap between the search text input and the search options button (BetterUIX <c>UixGapRoles.ButtonRow</c>: a 192 wide input).</summary>
+    public const float SearchOptionsGap = 8f;
 
     /// <summary>Gap between the search row and the list well.</summary>
     public const float SearchGap = 8f;

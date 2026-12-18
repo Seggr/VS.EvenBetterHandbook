@@ -13,7 +13,8 @@ namespace EvenBetterHandbook.Api;
 
 /// <summary>
 /// EvenBetterHandbook's public API for skin mods (e.g. BetterUIX) and other mods, contract <see cref="Version"/> 2 (2 added the tiered
-/// search: <see cref="SearchGroups"/>, <see cref="GetCategories"/>, <see cref="GetSearchScopes"/>; every member of 1 is unchanged). Meant to be found
+/// search: <see cref="SearchGroups"/>, <see cref="GetCategories"/>, <see cref="GetSearchScopes"/>, <see cref="StatusRevision"/>; every member of 1 is
+/// unchanged). Meant to be found
 /// by reflection, with no compile-time reference either way: <c>Type.GetType("EvenBetterHandbook.Api.HandbookApi, EvenBetterHandbook")</c>
 /// (or a scan of the loaded assemblies for that full name), then bind members by name and signature. Every signature uses only BCL and
 /// Vintage Story API types. Names, signatures and semantics are stable within a contract version; any change bumps
@@ -52,6 +53,13 @@ public static class HandbookApi
         add => HandbookRuntime.Changed += value;
         remove => HandbookRuntime.Changed -= value;
     }
+
+    /// <summary>
+    /// Contract 2. Increments whenever <see cref="GetStatus"/> may have changed (polled by the session at most every 250 ms): on every
+    /// <see cref="Revision"/> change and on progress alone (e.g. the recipe component scan's count), which does not move
+    /// <see cref="Revision"/>. Poll it to refresh a status line without re-filtering; no event.
+    /// </summary>
+    public static long StatusRevision => HandbookRuntime.Current?.StatusRevision ?? 0;
 
     /// <summary>
     /// The build status: <c>Phase</c> is one of <c>loading</c>, <c>names</c>, <c>recipes</c>, <c>pages</c>, <c>modpages</c>,

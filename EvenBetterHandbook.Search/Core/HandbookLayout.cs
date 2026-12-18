@@ -15,18 +15,19 @@ public readonly record struct HandbookRect(float X, float Y, float Width, float 
 /// <summary>
 /// Geometry of EvenBetterHandbook's own handbook window (overview and detail page share one frame, so switching does not jump). The
 /// LAYOUT mirrors the BetterUIX handbook window (BetterUIX.Controls <c>UixHandbookLayout</c>): a category nav column inside the window
-/// with the Pause game switch under it; the main area holds the search row (search field, status line, result count) and the list
-/// well (overview) or the page header row (Bookmark switch on the right) and the page well (detail, same place and size as the list
-/// well); the buttons sit in one row at the bottom. The list and page keep vanilla's 500 px width so page text wraps exactly as in
+/// with the Pause game switch under it; the main area holds the search row (search field with the search options button at its right
+/// end, the item category dropdown, the result count) and the list well (overview) or the page header row (Bookmark switch on the
+/// right) and the page well (detail, same place and size as the list well); the buttons sit in one row at the bottom, the overview's
+/// index status line between Back and Close Handbook. The list and page keep vanilla's 500 px width so page text wraps exactly as in
 /// vanilla. Dialog-relative, unscaled.
 /// </summary>
 /// <param name="Width">Dialog width.</param>
 /// <param name="Height">Dialog height.</param>
 /// <param name="Nav">The category tabs.</param>
 /// <param name="Pause">The Pause game switch (single player only), under the nav.</param>
-/// <param name="Search">Overview: the search field.</param>
-/// <param name="Status">Overview: the index status line, right of the search field.</param>
-/// <param name="ResultCount">Overview: the result count, right of the status line.</param>
+/// <param name="Search">Overview: the search box (the text input plus the search options button; BetterUIX's search field).</param>
+/// <param name="Status">Overview: the index status line, in the button row between Back and Close Handbook.</param>
+/// <param name="ResultCount">Overview: the result count, right of the item category dropdown.</param>
 /// <param name="ListWell">Overview: the inset well around the list.</param>
 /// <param name="List">Overview: the flat list (= its clip).</param>
 /// <param name="ListScrollbar">Overview: the list scrollbar.</param>
@@ -38,6 +39,10 @@ public readonly record struct HandbookRect(float X, float Y, float Width, float 
 /// <param name="PageScrollbar">Detail: the page scrollbar.</param>
 /// <param name="Overview">Detail: Overview (centred under the main area).</param>
 /// <param name="Close">Detail: Close (right).</param>
+/// <param name="SearchInput">Overview: the search text input (the search box left of the search options button).</param>
+/// <param name="SearchOptions">Overview: the search options icon button (square, right end of the search box).</param>
+/// <param name="CategoryFilter">Overview: the item category dropdown between the search box and the result count (BetterUIX's
+/// <c>CategoryFilter</c>).</param>
 public readonly record struct HandbookGeometry(
     float Width,
     float Height,
@@ -56,7 +61,10 @@ public readonly record struct HandbookGeometry(
     HandbookRect Page,
     HandbookRect PageScrollbar,
     HandbookRect Overview,
-    HandbookRect Close);
+    HandbookRect Close,
+    HandbookRect SearchInput,
+    HandbookRect SearchOptions,
+    HandbookRect CategoryFilter);
 
 /// <summary>Pure geometry of EvenBetterHandbook's handbook window (constants mirror BetterUIX's <c>UixHandbookLayout</c>).</summary>
 public static class HandbookLayout
@@ -91,16 +99,25 @@ public static class HandbookLayout
     /// <summary>Width of the search field.</summary>
     public const float SearchWidth = 230f;
 
-    /// <summary>Gap between the search field and the status line.</summary>
+    /// <summary>Gap between the status line and the buttons beside it (Back, Close Handbook).</summary>
     public const float StatusGap = 8f;
 
-    /// <summary>Width of the status line.</summary>
-    public const float StatusWidth = 180f;
+    /// <summary>Widest status line (it fills the button row between Back and Close Handbook up to this).</summary>
+    public const float StatusWidth = 250f;
+
+    /// <summary>Gap between the search box and the item category dropdown (BetterUIX <c>CategoryGap</c>).</summary>
+    public const float CategoryGap = 8f;
+
+    /// <summary>Width of the item category dropdown (BetterUIX <c>CategoryWidth</c>).</summary>
+    public const float CategoryWidth = 180f;
+
+    /// <summary>Gap between the search text input and the search options button.</summary>
+    public const float SearchOptionsGap = 2f;
 
     /// <summary>Gap between the search row and the list well.</summary>
     public const float SearchGap = 8f;
 
-    /// <summary>Gap between the status line and the result count.</summary>
+    /// <summary>Gap between the item category dropdown and the result count.</summary>
     public const float ResultGap = 12f;
 
     /// <summary>Gap between a well and its scrollbar.</summary>
@@ -149,15 +166,19 @@ public static class HandbookLayout
         float by = top + mainH + ButtonRowGap;
         float scrollX = mainX + wellW + ScrollbarGap;
         float mainRight = mainX + mainW;
-        float statusX = mainX + SearchWidth + StatusGap;
-        float countX = statusX + StatusWidth + ResultGap;
+        float categoryX = mainX + SearchWidth + CategoryGap;
+        float countX = categoryX + CategoryWidth + ResultGap;
+        float statusX = mainX + BackWidth + StatusGap;
+        float statusW = Math.Max(0f, Math.Min(StatusWidth, mainRight - CloseHandbookWidth - StatusGap - statusX));
+        float optionsW = Math.Min(ch, SearchWidth);
+        float inputW = Math.Max(0f, SearchWidth - optionsW - SearchOptionsGap);
         return new HandbookGeometry(
             Width: mainRight + Padding,
             Height: by + ch + Padding,
             Nav: new HandbookRect(Padding, top, NavWidth, mainH),
             Pause: new HandbookRect(Padding, by, NavWidth, ch),
             Search: new HandbookRect(mainX, top, SearchWidth, ch),
-            Status: new HandbookRect(statusX, top, StatusWidth, ch),
+            Status: new HandbookRect(statusX, by, statusW, ch),
             ResultCount: new HandbookRect(countX, top, Math.Max(0f, mainRight - countX), ch),
             ListWell: new HandbookRect(mainX, wellY, wellW, wellH),
             List: new HandbookRect(mainX + InsetPadding, wellY + InsetPadding, ListWidth, lh),
@@ -169,7 +190,10 @@ public static class HandbookLayout
             Page: new HandbookRect(mainX + InsetPadding, wellY + InsetPadding, ListWidth, lh),
             PageScrollbar: new HandbookRect(scrollX, wellY, ScrollbarWidth, wellH),
             Overview: new HandbookRect(mainX + (mainW - OverviewWidth) / 2f, by, OverviewWidth, ch),
-            Close: new HandbookRect(mainRight - CloseWidth, by, CloseWidth, ch));
+            Close: new HandbookRect(mainRight - CloseWidth, by, CloseWidth, ch),
+            SearchInput: new HandbookRect(mainX, top, inputW, ch),
+            SearchOptions: new HandbookRect(mainX + SearchWidth - optionsW, top, optionsW, ch),
+            CategoryFilter: new HandbookRect(categoryX, top, CategoryWidth, ch));
     }
 
     /// <summary>

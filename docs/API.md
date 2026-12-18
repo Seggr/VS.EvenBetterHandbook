@@ -1,4 +1,4 @@
-# EvenBetterHandbook public API (contract version 1)
+# EvenBetterHandbook public API (contract version 2)
 
 EvenBetterHandbook (mod id `evenbetterhandbook`) replaces the vanilla survival handbook. Skin mods (e.g. BetterUIX) and other
 mods talk to it through one static class, found **by reflection** — no compile-time reference in either direction:
@@ -9,7 +9,9 @@ EvenBetterHandbook.Api.HandbookApi, EvenBetterHandbook
 
 Every signature uses only BCL and Vintage Story API types (`GuiHandbookPage`, `ItemStack`), so a caller never needs an
 EvenBetterHandbook type. Names, signatures and semantics are stable within a contract version; any breaking change bumps
-`Version`. Check `Version == 1` before binding.
+`Version`. Check `Version >= 1` before binding the contract 1 members and `Version >= 2` before binding the tiered search members
+(`SearchGroups`, `GetCategories`, `GetSearchScopes`). Contract 2 only added members: every contract 1 member keeps its signature and
+behaviour (`Search` is still vanilla's matching and order, without groups or components).
 
 All members are **main thread only** (the game's client thread), except the `Version` constant. Nothing throws for a missing
 session: before the world's LevelFinalize, after leaving the world, or when EvenBetterHandbook is disabled, `IsReady` is false,
@@ -22,7 +24,7 @@ Members added later within contract 1 (bind them optionally: a missing one means
 ```csharp
 Type? api = Type.GetType("EvenBetterHandbook.Api.HandbookApi, EvenBetterHandbook", throwOnError: false);
 // Fallback: scan AppDomain.CurrentDomain.GetAssemblies() for that full type name (mod assemblies load late).
-int version = (int)api!.GetField("Version")!.GetRawConstantValue()!;      // 1
+int version = (int)api!.GetField("Version")!.GetRawConstantValue()!;      // 2
 var search = (Func<string?, string?, int, (IReadOnlyList<GuiHandbookPage>, int)>)Delegate.CreateDelegate(
     typeof(Func<string?, string?, int, (IReadOnlyList<GuiHandbookPage>, int)>), api.GetMethod("Search")!);
 ```
@@ -35,12 +37,12 @@ Bind once per game session; treat a missing member or a wrong version as "not av
 
 | Member | Signature | Meaning |
 |---|---|---|
-| `Version` | `public const int Version = 1` | Contract version. |
+| `Version` | `public const int Version = 2` | Contract version (2: tiered search added; see [Tiered search](#tiered-search-contract-2)). |
 | `IsActive` | `public static bool IsActive { get; }` | EvenBetterHandbook replaces the vanilla handbook this game session. False when it is disabled, could not start, or fell back to vanilla because the world's handbook could not be built (it then steps aside for the rest of the game session: vanilla's build, hotkeys and links come back, presenters are dropped). |
 | `IsReady` | `public static bool IsReady { get; }` | The world's handbook exists (pages + index; possibly still building). |
 | `Revision` | `public static long Revision { get; }` | Increments when pages, index, status, bookmarks or presenter changed. Poll-friendly. |
 | `Changed` | `public static event Action? Changed` | Raised on the main thread when `Revision` changed (at most every 250 ms while building; at once for a bookmark change). Handler exceptions are logged and contained. |
-| `GetStatus` | `public static (string Phase, int Done, int Total, string Line) GetStatus()` | `Phase`: `loading`, `names`, `recipes`, `pages`, `modpages`, `ready`, `incomplete`, `failed`, `cached`, or `inactive` (no session). `Done`/`Total`: progress of the phase (0/0 when not counted). `Line`: the localized status line. |
+| `GetStatus` | `public static (string Phase, int Done, int Total, string Line) GetStatus()` | `Phase`: `loading`, `names`, `recipes`, `pages`, `modpages`, `components`, `ready`, `incomplete`, `failed`, `cached`, or `inactive` (no session). `Done`/`Total`: progress of the phase (0/0 when not counted). `Line`: the localized status line. |
 
 `cached`: the build is running, but it started from EvenBetterHandbook's on-disk index cache of the same mod setup (game version,
 language, enabled mods and versions), so the full text of the last complete build is searchable already; the build refreshes it
@@ -48,6 +50,13 @@ page by page (`Done`/`Total`: progress of the build's current stage) and the pha
 ends. Items listed meanwhile are the handbook's pages: an item page that is not built yet is a stand-in (composing it builds the real
 page), pages without a live page yet (recipe and mod pages) are not listed until they exist. Without a matching cache (first load
 of a setup, `UseIndexCache` false in `ModConfig/evenbetterhandbook.json`) the phases are the ones above.
+
+`components` (contract 2): every page is built and indexed, but the build's recipe component index (see
+[Tiered search](#tiered-search-contract-2)) is still being made on a background thread, so component matches are incomplete;
+`Done`/`Total` count the recipes scanned. The scan starts when the recipe pages are done and runs alongside the item pages, so
+usually it is finished before them and the phase never shows; it follows the page build (`pages`, `modpages`, then `components`
+when still running, then `ready`). The index cache is written only once the phase is `ready`, so it always holds the component
+names.
 
 ### Data
 
@@ -68,6 +77,50 @@ name; composing it builds the real page. A page can leave the list later (rebuil
 refresh your list when `Changed` fires, and drop every page reference when the world is left. EvenBetterHandbook disposes the
 pages it owns once nothing it knows of shows them; all vanilla page types rebuild their textures lazily if drawn again, a stand-in
 draws an empty row once disposed.
+
+### Tiered search (contract 2)
+
+| Member | Signature | Meaning |
+|---|---|---|
+| `SearchGroups` | `public static (IReadOnlyList<(string Group, string Label, IReadOnlyList<GuiHandbookPage> Pages)> Groups, int Total) SearchGroups(string? query, string? tabCode, string? category, string? scope, int max)` | The grouped search (below). |
+| `GetCategories` | `public static IReadOnlyList<(string Code, string Label)> GetCategories()` | The item categories (creative inventory tab codes) that have item pages in the current world, sorted by `Label` (vanilla `tabname-{code}`, else the code; current culture, ignoring case; ties by code). No "all" entry. Empty without a session. |
+| `GetSearchScopes` | `public static IReadOnlyList<(string Code, string Label)> GetSearchScopes()` | In order: `("all", "Everything")`, `("title", "Title")`, `("components", "Components")`, `("body", "Body")`; labels localized (`evenbetterhandbook:scope-{code}`). Works without a session. |
+
+`SearchGroups(query, tabCode, category, scope, max)`:
+
+- **Non-empty query**: the groups `"tutorials"`, `"title"`, `"components"`, `"body"`, in that order, empty groups left out; each
+  page appears once, in its highest group.
+  - `tutorials`: tutorial pages (category `tutorial`, e.g. ModSystemTutorial's pages) matching in the active scope, pinned first.
+  - `title`: the title matches (vanilla's substring rule: the query's words OR-ed, case-insensitive, diacritics ignored).
+  - `components`: the query matches the name of an ingredient or tool of any recipe that **produces** the page's item ("made
+    from"), or the name of an output of any recipe that **uses** it ("used in"); e.g. "copper ingot" finds the copper pickaxe head
+    (made from) and the copper nugget (used in: smelting). Same substring rule.
+  - `body`: the page text matches (vanilla's full-text match).
+  - Order inside a group: `tutorials`, `title` and `body` vanilla's order (strict title matches, title matches, search weight,
+    shorter title, text matches, page order); `components` search weight, then shorter title, then page order.
+- **`scope`**: null, `"all"` (or an unknown code) = every group; `"title"`, `"components"`, `"body"` = the tutorials matching that
+  field plus that one group (`GetSearchScopes` lists the codes).
+- **Empty or null query**: `"tutorials"` (on tabs that list tutorials: Tutorials, Everything, Bookmarks) then `"pages"`, both in
+  handbook order (the Bookmarks tab: bookmark order). `scope` does not matter.
+- **`tabCode`**: as for `Search` (null = everything, `"bookmarks"` = the bookmarked pages, duplicates included there).
+- **`category`**: null or empty = no filter; otherwise an item category code (`GetCategories`): item pages stay only when their
+  stack is in that creative tab; every page that is not an item page (guides, tutorials, recipe pages, mod pages) stays, like
+  BetterUIX's category filter. Applied on every tab.
+- **`max`**: 0 or less = no limit; otherwise at most `max` pages across the groups, taken in group order; a group cut to nothing is
+  left out. **`Total`** counts the pages of all groups before the limit (header rows are not pages).
+- **`Label`**: the localized group name (`evenbetterhandbook:group-{group}`). Group codes are stable API strings.
+- Only pages that exist right now are listed and counted (as for `Search`).
+
+Group codes: `tutorials`, `title`, `components`, `body` (search), `tutorials`, `pages` (browse).
+
+The **recipe component index** behind `components` is built per build (world load, `.debug reloadhandbook`) from the client's recipe
+registries on a background thread, after the recipe pages and never alongside their main-thread work: grid recipes
+(`World.GridRecipes`), smithing, clay forming, knapping, barrel and cooking recipes (those with `CooksInto`), the meal and pie recipes
+(mapped to their recipe pages), metal alloys and smelting (`CombustibleProps.SmeltedStack`). A registry that cannot be read is
+skipped; the log names the types and counts used. Wildcard and tag ingredients resolve to at most 200 items each (logged once when
+capped); tools count as ingredients. Names are the localized item names (`GetName`). Pages are matched by page code
+(`GuiHandbookItemStackPage.PageCodeForStack`; an output stack whose own page code the handbook lacks maps to every page of its
+item). The names are indexed as a separate field (`components`, same tokenizing as title and body) and stored in the index cache.
 
 ### Display
 
@@ -153,6 +206,12 @@ list as the result; the foreign postfixes and finalizers then change that list, 
   disposed). EvenBetterHandbook owns every page in its list the same way and disposes it at the end of the world session; a page
   that leaves the list (a rebuild, or a page the pass dropped) is disposed once nothing it knows of shows it, instead of being left
   undisposed.
+
+## Index cache
+
+EvenBetterHandbook keeps an index cache per mod setup in its data folder (`UseIndexCache` in `ModConfig/evenbetterhandbook.json`).
+Its schema version is part of the setup fingerprint; schema 2 (EvenBetterHandbook with contract 2) also stores each page's item page
+flag and component names, so caches of schema 1 are never read (they are evicted like any unused cache file).
 
 ## Not part of the contract
 

@@ -69,6 +69,16 @@ public sealed class HandbookRanking
     }
 
     /// <summary>
+    /// Matches of the search alternation in <paramref name="entry"/>'s <see cref="HandbookEntry.Components"/> (EvenBetterHandbook
+    /// extension for the tiered search; vanilla has no such field). Same counting as the title and body.
+    /// </summary>
+    public int ComponentMatches(HandbookEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return Count(regex, matchesEverywhere, entry.Components ?? "");
+    }
+
+    /// <summary>
     /// Vanilla's comparator: StrictTitleMatches desc, TitleMatches desc, SearchWeight desc, title length asc, TextMatches desc;
     /// then <see cref="HandbookEntry.Order"/> asc and key (ordinal) so the order is total and stable (vanilla's List.Sort is not).
     /// </summary>

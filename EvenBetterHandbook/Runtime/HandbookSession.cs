@@ -8,6 +8,7 @@ using EvenBetterHandbook.Vanilla;
 using HarmonyLib;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
+using Vintagestory.API.Config;
 using Vintagestory.API.Util;
 using Vintagestory.GameContent;
 using HandbookTab = EvenBetterHandbook.Search.HandbookTab;
@@ -214,6 +215,79 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         }
         var query = new HandbookQuery { Text = text, Keys = new HashSet<string>(codes, StringComparer.Ordinal), IncludeDuplicates = true };
         return Listable(Indexer.Index.Search(query), limit);
+    }
+
+    /// <summary>
+    /// The tiered search (<see cref="HandbookTiers"/>) over the index: with text the groups Tutorials, Title, Components and Body (only
+    /// the fields <paramref name="scope"/> looks at), without text Tutorials then every other page in handbook order (the Bookmarks tab:
+    /// bookmark order). <paramref name="tab"/> as in <see cref="Search"/>; <paramref name="itemCategory"/> (null / empty: none) keeps only
+    /// the item pages of that creative tab and every non-item page. Only pages that exist now are listed and counted; at most
+    /// <paramref name="max"/> pages across the groups in order (&lt;= 0: all); groups without a listed page are left out. Main thread.
+    /// </summary>
+    public (List<(HandbookTier Tier, List<GuiHandbookPage> Pages)> Groups, int Total) SearchGroups(string? text, string? tab, string? itemCategory,
+        HandbookSearchScope scope, int max)
+    {
+        text ??= "";
+        string? filter = string.IsNullOrEmpty(itemCategory) ? null : itemCategory;
+        HandbookQuery query;
+        if (string.Equals(tab, HandbookTabs.Bookmarks, StringComparison.Ordinal))
+        {
+            List<string> codes = runtime.Bookmarks.Visible(Pages.Knows);
+            if (text.Length == 0)
+            {
+                var kept = new List<string>(codes.Count);
+                foreach (string code in codes)
+                {
+                    if (filter is null || !Indexer.Index.TryGet(code, out HandbookEntry? entry) || entry is null
+                        || HandbookItemCategories.Keeps(entry, filter))
+                    {
+                        kept.Add(code);
+                    }
+                }
+                List<(HandbookTier Tier, List<string> Items)> browse = HandbookTiers.SplitBrowse(kept,
+                    code => string.Equals(Pages.Get(code)?.CategoryCode, HandbookTabs.Tutorial, StringComparison.Ordinal));
+                return HandbookTiers.Take(browse.Select(g => (g.Tier, (IEnumerable<string>)g.Items)), Pages.Get, max);
+            }
+            query = new HandbookQuery
+            {
+                Text = text,
+                Keys = new HashSet<string>(codes, StringComparer.Ordinal),
+                IncludeDuplicates = true,
+                ItemCategory = filter,
+            };
+        }
+        else
+        {
+            query = new HandbookQuery { Text = text, CategoryCode = tab, ItemCategory = filter };
+        }
+        List<HandbookTierGroup> tiers = Indexer.Index.SearchTiers(query, scope);
+        return HandbookTiers.Take(tiers.Select(g => (g.Tier, g.Hits.Select(h => h.Key))), Pages.Get, max);
+    }
+
+    private long categoriesRevision = -1;
+    private IReadOnlyList<(string Code, string Label)> categories = Array.Empty<(string, string)>();
+
+    /// <summary>
+    /// The item categories (creative tab codes) that have item pages in this world now, with their localized names
+    /// (<c>tabname-{code}</c>, else the code), sorted by name. Recomputed when the session changed. Main thread.
+    /// </summary>
+    public IReadOnlyList<(string Code, string Label)> Categories()
+    {
+        if (categoriesRevision == Revision && categoriesRevision >= 0)
+        {
+            return categories;
+        }
+        List<string> codes = HandbookItemCategories.Codes(Indexer.Index.GetEntries(), Pages.Knows);
+        categories = HandbookItemCategories.Sorted(codes, TabName);
+        categoriesRevision = Revision;
+        return categories;
+    }
+
+    /// <summary>The localized name of a creative tab code (vanilla <c>tabname-{code}</c>), else the code.</summary>
+    public static string TabName(string code)
+    {
+        string key = HandbookItemCategories.TabNameLangPrefix + code;
+        return Lang.HasTranslation(key) ? Lang.Get(key) : code;
     }
 
     /// <summary>The hits whose page exists now (at most <paramref name="limit"/>) and how many there are.</summary>

@@ -34,6 +34,10 @@ namespace EvenBetterHandbook.Runtime;
 /// worker over our list (<see cref="ForeignPagePass"/>); the difference is applied on the main thread and the whole list is
 /// re-indexed in the final order (Reindex).</item>
 /// </list>
+/// Alongside the item pages (from the end of the recipe stage, never alongside the recipe stage's main-thread work), a background scan
+/// builds the recipe component index (<see cref="HandbookComponentScan"/>); when it arrives, every entry indexed so far gets its
+/// component names (<see cref="HandbookIndexer.EnqueuePatchComponents"/>) and every later entry carries them. It may outlast the page
+/// build (status "components").
 /// Each build's work is tagged with its build id: a rebuild cancels the running worker and drops stale results. At the end the
 /// indexer deletes every entry older than the build's final generation and reaches the full-text milestone.
 /// </summary>
@@ -85,6 +89,13 @@ internal sealed class HandbookBuilder : IDisposable
     /// by page code. Whatever is left when the build finishes (the live page could not be built or read) loses its stale cached text.
     /// </summary>
     private readonly Dictionary<string, HandbookEntry> pendingCached = new(StringComparer.Ordinal);
+
+    // Recipe component index.
+    private sealed record ComponentResult(long BuildId, HandbookComponentIndex? Index, string Summary, long ElapsedMs, Exception? Error);
+    private HandbookComponentIndex? components;
+    private HandbookComponentScan? componentScan;
+    private CancellationTokenSource? componentsCancel;
+    private ComponentResult? componentResult; // Volatile
 
     private volatile bool disposed;
 
@@ -175,6 +186,8 @@ internal sealed class HandbookBuilder : IDisposable
     public void StartBuild(IReadOnlyList<GuiHandbookPage> customPages, ItemStack[] allStacks)
     {
         CancelWorker();
+        CancelComponents();
+        components = null;
         batcher.Clear();
         Plan.OnBuild();
         stacks = allStacks ?? Array.Empty<ItemStack>();
@@ -199,7 +212,15 @@ internal sealed class HandbookBuilder : IDisposable
     /// <summary>One frame of work within the frame budget. Main thread. Contains its failures (the build is settled, logged).</summary>
     public void Step()
     {
-        if (disposed || !Plan.IsBuilding)
+        if (disposed)
+        {
+            return;
+        }
+        if (Plan.ComponentsPending)
+        {
+            StepComponents();
+        }
+        if (!Plan.IsBuilding)
         {
             return;
         }
@@ -229,6 +250,8 @@ internal sealed class HandbookBuilder : IDisposable
         {
             logger.Error("[EvenBetterHandbook] building the handbook failed; the search keeps what it has (build {0}): {1}", Plan.Builds, ex);
             CancelWorker();
+            CancelComponents();
+            Plan.ComponentsFinished();
             batcher.Clear();
             Plan.Settle();
             indexer.EnqueueMilestone(HandbookSearchPhase.FullTextReady);
@@ -369,6 +392,7 @@ internal sealed class HandbookBuilder : IDisposable
         batcher.Flush();
         Plan.RecipesDone();
         StartWorker();
+        StartComponents();
         Revision++;
     }
 
@@ -505,6 +529,11 @@ internal sealed class HandbookBuilder : IDisposable
                 GuiHandbookPage kept = pages.SetItemPage(built.Index, page);
                 if (Entry(kept, HandbookOrder.Stack(built.Index)) is { } entry)
                 {
+                    // Until the component index arrives, a page from the index cache keeps its cached component names.
+                    if (components is null && pendingCached.TryGetValue(entry.Key, out HandbookEntry? cached) && cached.Components.Length > 0)
+                    {
+                        entry = entry with { Components = cached.Components };
+                    }
                     batcher.Add(entry);
                     pendingCached.Remove(entry.Key);
                 }
@@ -540,6 +569,129 @@ internal sealed class HandbookBuilder : IDisposable
             Finish();
         }
         Revision++;
+    }
+
+    // ---------- recipe component index ----------
+
+    /// <summary>
+    /// Starts the background scan of the recipe registries for the current build (counted as background work: a newer build's recipe
+    /// stage waits for it like for the item page worker). Main thread, at the end of the recipe stage.
+    /// </summary>
+    private void StartComponents()
+    {
+        CancelComponents();
+        var cancel = new CancellationTokenSource();
+        componentsCancel = cancel;
+        long buildId = Plan.BuildId;
+        ItemStack[] list = stacks;
+        CookingRecipe[] meals = (mealRecipes ?? new List<CookingRecipe>()).ToArray();
+        CookingRecipe[] pies = (CookingRecipe[]?)pieRecipes?.Clone() ?? Array.Empty<CookingRecipe>();
+        var scan = new HandbookComponentScan(capi, logger, once, cancel.Token);
+        componentScan = scan;
+        Volatile.Write(ref componentResult, null);
+        Plan.ComponentsStarted();
+        var thread = new Thread(() => ScanComponents(buildId, scan, list, meals, pies))
+        {
+            IsBackground = true,
+            Name = "EvenBetterHandbook components",
+            Priority = ThreadPriority.BelowNormal,
+        };
+        Interlocked.Increment(ref backgroundWork);
+        try
+        {
+            thread.Start();
+        }
+        catch (Exception)
+        {
+            Interlocked.Decrement(ref backgroundWork);
+            Plan.ComponentsFinished();
+            throw;
+        }
+    }
+
+    /// <summary>Background thread: the component scan; publishes its result for the build <paramref name="buildId"/>.</summary>
+    private void ScanComponents(long buildId, HandbookComponentScan scan, ItemStack[] list, CookingRecipe[] meals, CookingRecipe[] pies)
+    {
+        long started = Stopwatch.GetTimestamp();
+        ComponentResult result;
+        try
+        {
+            HandbookComponentIndex? built = scan.Run(list, meals, pies);
+            result = new ComponentResult(buildId, built, scan.Summary, (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency, null);
+        }
+        catch (Exception ex)
+        {
+            result = new ComponentResult(buildId, null, scan.Summary, 0, ex);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref backgroundWork);
+        }
+        Volatile.Write(ref componentResult, result);
+    }
+
+    /// <summary>
+    /// While the current build's component index is pending (any stage, also after the page build finished): follows its progress and,
+    /// when it arrived, makes it the build's index (later entries carry their names) and queues the names of every entry indexed so far.
+    /// Main thread.
+    /// </summary>
+    private void StepComponents()
+    {
+        try
+        {
+            if (componentScan is { } scan && (scan.Done != Plan.ComponentsDone || scan.Total != Plan.ComponentsTotal))
+            {
+                Plan.SetComponentsProgress(scan.Done, scan.Total);
+                Revision++;
+            }
+            if (Volatile.Read(ref componentResult) is not { } result)
+            {
+                return;
+            }
+            Volatile.Write(ref componentResult, null);
+            if (result.BuildId != Plan.BuildId)
+            {
+                return;
+            }
+            componentScan = null;
+            Plan.ComponentsFinished();
+            Revision++;
+            if (result.Index is not { } built)
+            {
+                if (result.Error is { } error)
+                {
+                    logger.Warning("[EvenBetterHandbook] the recipe component index could not be built; component search finds nothing this build: {0}", error);
+                }
+                return;
+            }
+            components = built;
+            // Entries still in the batcher were made without the names: they must reach the index before the patch.
+            batcher.Flush();
+            indexer.EnqueuePatchComponents(built.Text);
+            logger.Notification("[EvenBetterHandbook] recipe component index: {0} pages with components in {1} ms ({2}), {3} ms after build {4} started.",
+                built.PageCount, result.ElapsedMs, result.Summary, capi.ElapsedMilliseconds - buildStartedMs, Plan.Builds);
+        }
+        catch (Exception ex)
+        {
+            Plan.ComponentsFinished();
+            logger.Warning("[EvenBetterHandbook] applying the recipe component index failed: {0}", ex);
+        }
+    }
+
+    private void CancelComponents()
+    {
+        componentScan = null;
+        Volatile.Write(ref componentResult, null);
+        if (Interlocked.Exchange(ref componentsCancel, null) is { } cancel)
+        {
+            try
+            {
+                cancel.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
     }
 
     // ---------- foreign pass ----------
@@ -704,7 +856,7 @@ internal sealed class HandbookBuilder : IDisposable
                 continue;
             }
             HandbookEntry? live = page is StackStubPage stub ? Entry(stub, cached.Order) : null;
-            replaced.Add(live ?? cached with { Body = cached.Title });
+            replaced.Add(live ?? cached with { Body = cached.Title, Components = components?.Text(cached.Key) ?? cached.Components });
         }
         pendingCached.Clear();
         if (replaced.Count > 0)
@@ -742,6 +894,7 @@ internal sealed class HandbookBuilder : IDisposable
             PageText text = page.GetPageText();
             string? category = page.CategoryCode;
             ItemStack? stack = (page as GuiHandbookItemStackPage)?.Stack ?? (page as StackStubPage)?.Stack;
+            HandbookComponentIndex? names = components;
             return new HandbookEntry
             {
                 Key = code,
@@ -755,6 +908,8 @@ internal sealed class HandbookBuilder : IDisposable
                 Order = order,
                 SearchWeight = 1f + page.SearchWeightOffset,
                 Visible = page.Visible,
+                IsItemPage = stack?.Collectible is not null,
+                Components = names?.Text(code) ?? "",
             };
         }
         catch (Exception ex)
@@ -801,6 +956,7 @@ internal sealed class HandbookBuilder : IDisposable
         // and drains again itself.
         Interlocked.MemoryBarrier();
         CancelWorker();
+        CancelComponents();
         lock (foreignGate)
         {
             foreignBuildId = 0;

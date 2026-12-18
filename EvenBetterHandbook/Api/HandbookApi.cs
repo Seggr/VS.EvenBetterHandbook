@@ -12,7 +12,8 @@ using HandbookTab = EvenBetterHandbook.Search.HandbookTab;
 namespace EvenBetterHandbook.Api;
 
 /// <summary>
-/// EvenBetterHandbook's public API for skin mods (e.g. BetterUIX) and other mods, contract <see cref="Version"/> 1. Meant to be found
+/// EvenBetterHandbook's public API for skin mods (e.g. BetterUIX) and other mods, contract <see cref="Version"/> 2 (2 added the tiered
+/// search: <see cref="SearchGroups"/>, <see cref="GetCategories"/>, <see cref="GetSearchScopes"/>; every member of 1 is unchanged). Meant to be found
 /// by reflection, with no compile-time reference either way: <c>Type.GetType("EvenBetterHandbook.Api.HandbookApi, EvenBetterHandbook")</c>
 /// (or a scan of the loaded assemblies for that full name), then bind members by name and signature. Every signature uses only BCL and
 /// Vintage Story API types. Names, signatures and semantics are stable within a contract version; any change bumps
@@ -26,7 +27,7 @@ namespace EvenBetterHandbook.Api;
 public static class HandbookApi
 {
     /// <summary>The API contract version. Bumped on any breaking change of a member below.</summary>
-    public const int Version = 1;
+    public const int Version = 2;
 
     // ---------- state ----------
 
@@ -53,10 +54,12 @@ public static class HandbookApi
     }
 
     /// <summary>
-    /// The build status: <c>Phase</c> is one of <c>loading</c>, <c>names</c>, <c>recipes</c>, <c>pages</c>, <c>modpages</c>, <c>ready</c>,
-    /// <c>incomplete</c>, <c>failed</c>, <c>cached</c> (the build runs but started from the index cache: the full text of the same mod
-    /// setup's last build is searchable meanwhile) (or <c>inactive</c> without a session); <c>Done</c> / <c>Total</c> the progress of the current
-    /// phase (0 / 0 when not counted); <c>Line</c> the localized status line EvenBetterHandbook's own window shows.
+    /// The build status: <c>Phase</c> is one of <c>loading</c>, <c>names</c>, <c>recipes</c>, <c>pages</c>, <c>modpages</c>,
+    /// <c>components</c> (every page is built, the recipe component index is still being made: component matches are incomplete),
+    /// <c>ready</c>, <c>incomplete</c>, <c>failed</c>, <c>cached</c> (the build runs but started from the index cache: the full text of the
+    /// same mod setup's last build is searchable meanwhile) (or <c>inactive</c> without a session); <c>Done</c> / <c>Total</c> the progress
+    /// of the current phase (0 / 0 when not counted; <c>components</c>: recipes scanned); <c>Line</c> the localized status line
+    /// EvenBetterHandbook's own window shows.
     /// </summary>
     public static (string Phase, int Done, int Total, string Line) GetStatus()
     {
@@ -67,7 +70,12 @@ public static class HandbookApi
         HandbookSearchStatus status = session.Indexer.Status;
         HandbookBuildPlan plan = session.Builder.Plan;
         HandbookBuildStatusKind kind = HandbookBuildStatus.Kind(status, plan);
-        (int done, int total) = kind == HandbookBuildStatusKind.IndexingNames ? (status.IndexedCount, plan.Total) : (plan.Done, plan.Total);
+        (int done, int total) = kind switch
+        {
+            HandbookBuildStatusKind.IndexingNames => (status.IndexedCount, plan.Total),
+            HandbookBuildStatusKind.Components => (plan.ComponentsDone, plan.ComponentsTotal),
+            _ => (plan.Done, plan.Total),
+        };
         if (HandbookBuildStatus.IsComplete(kind))
         {
             (done, total) = (0, 0);
@@ -109,6 +117,73 @@ public static class HandbookApi
         }
         (List<GuiHandbookPage> pages, int total) = session.Search(query, tabCode, max);
         return (pages, total);
+    }
+
+    // ---------- tiered search (contract 2) ----------
+
+    /// <summary>
+    /// The item categories (creative inventory tab codes) that have item pages in the current world, with their localized names
+    /// (vanilla <c>tabname-{code}</c>, else the code), sorted by name. No "all" entry. Empty without a session. Contract 2.
+    /// </summary>
+    public static IReadOnlyList<(string Code, string Label)> GetCategories()
+    {
+        if (HandbookRuntime.Current?.Session is not { } session)
+        {
+            return Array.Empty<(string, string)>();
+        }
+        IReadOnlyList<(string Code, string Label)> list = session.Categories();
+        var copy = new (string Code, string Label)[list.Count];
+        for (int i = 0; i < copy.Length; i++)
+        {
+            copy[i] = list[i];
+        }
+        return copy;
+    }
+
+    /// <summary>
+    /// The search scopes of the search options menu, in order: <c>("all", "Everything")</c>, <c>("title", "Title")</c>,
+    /// <c>("components", "Components")</c>, <c>("body", "Body")</c>; labels localized. Works without a session. Contract 2.
+    /// </summary>
+    public static IReadOnlyList<(string Code, string Label)> GetSearchScopes()
+    {
+        IReadOnlyList<HandbookSearchScope> scopes = HandbookSearchScopes.Ordered;
+        var result = new (string Code, string Label)[scopes.Count];
+        for (int i = 0; i < scopes.Count; i++)
+        {
+            result[i] = (HandbookSearchScopes.Code(scopes[i]), Lang.Get(HandbookSearchScopes.LangKey(scopes[i])));
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The tiered search. With a non-empty <paramref name="query"/>: the groups <c>"tutorials"</c> (matching tutorial pages, pinned first),
+    /// <c>"title"</c>, <c>"components"</c> (the query matches the name of an ingredient or tool of a recipe making the page's item, or of
+    /// an output of a recipe using it), <c>"body"</c>, in that order, empty groups left out, each page once in its highest group;
+    /// <paramref name="scope"/> <c>"title"</c> / <c>"components"</c> / <c>"body"</c> returns only the tutorials matching that field plus
+    /// that one group, null / <c>"all"</c> (or an unknown code) every group. Order inside the groups: title and tutorials vanilla's
+    /// order, components search weight then shorter title, body vanilla's text order. With an empty or null query: <c>"tutorials"</c>
+    /// (on tabs that list tutorials) then <c>"pages"</c>, in handbook order (the Bookmarks tab: bookmark order).
+    /// <paramref name="tabCode"/> as in <see cref="Search"/> (null = everything, <c>"bookmarks"</c> = the bookmarked pages).
+    /// <paramref name="category"/> null / empty = no filter, otherwise only the item pages of that creative tab code stay (every page that is
+    /// not an item page stays). <c>Total</c> counts the pages across all groups; at most <paramref name="max"/> pages are returned across the
+    /// groups in order (0 or less = no limit); a group cut to nothing by the limit is left out. <c>Label</c> is the localized group name.
+    /// Only pages that exist right now are listed and counted. Contract 2.
+    /// </summary>
+    public static (IReadOnlyList<(string Group, string Label, IReadOnlyList<GuiHandbookPage> Pages)> Groups, int Total) SearchGroups(string? query,
+        string? tabCode, string? category, string? scope, int max)
+    {
+        if (HandbookRuntime.Current?.Session is not { } session)
+        {
+            return (Array.Empty<(string, string, IReadOnlyList<GuiHandbookPage>)>(), 0);
+        }
+        (List<(HandbookTier Tier, List<GuiHandbookPage> Pages)> groups, int total) =
+            session.SearchGroups(query, tabCode, category, HandbookSearchScopes.Parse(scope), max);
+        var result = new (string Group, string Label, IReadOnlyList<GuiHandbookPage> Pages)[groups.Count];
+        for (int i = 0; i < groups.Count; i++)
+        {
+            result[i] = (HandbookTierCodes.Code(groups[i].Tier), Lang.Get(HandbookTierCodes.LangKey(groups[i].Tier)), groups[i].Pages);
+        }
+        return (result, total);
     }
 
     /// <summary>

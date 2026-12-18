@@ -78,6 +78,50 @@ public sealed class HandbookBuildPlan
     /// </summary>
     public bool FromCache { get; private set; }
 
+    /// <summary>
+    /// Whether the current build's recipe component index (<see cref="HandbookComponentIndex"/>) is still being made (background, from the
+    /// end of the recipe stage until its names are applied to the index). It may outlast the page build: the status is then
+    /// <see cref="HandbookBuildStatusKind.Components"/>.
+    /// </summary>
+    public bool ComponentsPending { get; private set; }
+
+    /// <summary>Recipes scanned by the component index so far (for the status line).</summary>
+    public int ComponentsDone { get; private set; }
+
+    /// <summary>Recipes the component index scans (0 = unknown).</summary>
+    public int ComponentsTotal { get; private set; }
+
+    /// <summary>The component index of the current build started (<see cref="ComponentsPending"/>). False when no build runs.</summary>
+    public bool ComponentsStarted()
+    {
+        if (!IsBuilding)
+        {
+            return false;
+        }
+        ComponentsPending = true;
+        ComponentsDone = 0;
+        ComponentsTotal = 0;
+        return true;
+    }
+
+    /// <summary>Progress of the component index (ignored when none is pending).</summary>
+    public void SetComponentsProgress(int done, int total)
+    {
+        if (ComponentsPending)
+        {
+            ComponentsDone = Math.Max(0, done);
+            ComponentsTotal = Math.Max(0, total);
+        }
+    }
+
+    /// <summary>The component index of the current build was applied (or given up): no longer pending.</summary>
+    public void ComponentsFinished()
+    {
+        ComponentsPending = false;
+        ComponentsDone = 0;
+        ComponentsTotal = 0;
+    }
+
     /// <summary>Whether <paramref name="buildId"/> is the running build's id (background results of other builds are stale).</summary>
     public bool IsCurrent(long buildId) => buildId == BuildId && IsBuilding;
 
@@ -90,6 +134,7 @@ public sealed class HandbookBuildPlan
         Reindexed = false;
         Incomplete = false;
         FromCache = false;
+        ComponentsFinished();
         Enter(HandbookBuildStage.Titles);
         return BuildId;
     }
@@ -199,6 +244,12 @@ public enum HandbookBuildStatusKind
     /// "Ready (cached), refreshing…".
     /// </summary>
     Cached,
+
+    /// <summary>
+    /// Every page is built and indexed, the recipe component index is still being made (component matches are incomplete):
+    /// "Indexing components… {done} / {total}".
+    /// </summary>
+    Components,
 }
 
 /// <summary>Pure choice of the status line, and the stable phase names of the public API.</summary>
@@ -207,8 +258,8 @@ public static class HandbookBuildStatus
     /// <summary>
     /// The status for the indexer's <paramref name="status"/> and the build <paramref name="plan"/>: a failed index wins; while the
     /// build runs it is Cached when the build started from the index cache, else its stage decides (Loading until the first page is in
-    /// the index); a finished build is Ready once the index reached its full-text milestone (Indexing pages until the queued work
-    /// drained), Incomplete when it was settled after a failure.
+    /// the index); a finished build is Incomplete when it was settled after a failure, Components while its recipe component index is
+    /// still being made, else Ready once the index reached its full-text milestone (Indexing pages until the queued work drained).
     /// </summary>
     public static HandbookBuildStatusKind Kind(HandbookSearchStatus status, HandbookBuildPlan plan)
     {
@@ -240,6 +291,10 @@ public static class HandbookBuildStatus
         {
             return HandbookBuildStatusKind.Incomplete;
         }
+        if (plan.ComponentsPending)
+        {
+            return HandbookBuildStatusKind.Components;
+        }
         return status.Phase == HandbookSearchPhase.FullTextReady && status.PendingWork == 0
             ? HandbookBuildStatusKind.Ready
             : HandbookBuildStatusKind.IndexingPages;
@@ -247,10 +302,11 @@ public static class HandbookBuildStatus
 
     /// <summary>
     /// The public API's phase name of <paramref name="kind"/> (stable strings: <c>loading</c>, <c>names</c>, <c>recipes</c>,
-    /// <c>pages</c>, <c>modpages</c>, <c>ready</c>, <c>incomplete</c>, <c>failed</c>, <c>cached</c>).
+    /// <c>pages</c>, <c>modpages</c>, <c>components</c>, <c>ready</c>, <c>incomplete</c>, <c>failed</c>, <c>cached</c>).
     /// </summary>
     public static string PhaseName(HandbookBuildStatusKind kind) => kind switch
     {
+        HandbookBuildStatusKind.Components => "components",
         HandbookBuildStatusKind.Cached => "cached",
         HandbookBuildStatusKind.Loading => "loading",
         HandbookBuildStatusKind.IndexingNames => "names",

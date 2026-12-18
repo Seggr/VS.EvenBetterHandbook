@@ -29,7 +29,17 @@ public sealed record HandbookQuery
     /// </summary>
     public IReadOnlySet<string>? Keys { get; init; }
 
-    /// <summary>Whether <paramref name="entry"/> passes the filters of this query (category, kinds, tab, duplicates, keys); ignores the text.</summary>
+    /// <summary>
+    /// The item category filter (EvenBetterHandbook extension, BetterUIX's category filter semantics): item pages
+    /// (<see cref="HandbookEntry.IsItemPage"/>) only when they list this creative tab code (ordinal); every other page is kept. Null or
+    /// empty: no filter. Checked on the stored entries after the Lucene candidates.
+    /// </summary>
+    public string? ItemCategory { get; init; }
+
+    /// <summary>
+    /// Whether <paramref name="entry"/> passes the filters of this query (category, kinds, tab, item category, duplicates, keys); ignores
+    /// the text.
+    /// </summary>
     public bool Matches(HandbookEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
@@ -46,6 +56,10 @@ public sealed record HandbookQuery
             return false;
         }
         if (IncludeKinds is not null && !IncludeKinds.Contains(entry.Kind))
+        {
+            return false;
+        }
+        if (!HandbookItemCategories.Keeps(entry, ItemCategory))
         {
             return false;
         }

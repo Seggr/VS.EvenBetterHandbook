@@ -16,11 +16,13 @@ namespace EvenBetterHandbook.Ui;
 /// <summary>
 /// EvenBetterHandbook's own handbook window, used when no skin presenter is registered. Vanilla's survival handbook behaviour (VS
 /// 1.22.7 <c>GuiDialogHandbook</c> / <c>GuiDialogSurvivalHandbook</c>) in the LAYOUT of the BetterUIX handbook window
-/// (<see cref="HandbookLayout"/>: category tabs and the Pause game switch in a column inside the window, search row with status line
-/// and result count, list or page well, one button row) with the plain vanilla look (vanilla dialog background, title bar, vertical
-/// tabs, text input, inset, flat list, scrollbar and small buttons). Differences from vanilla: the list comes from the Lucene index
-/// (vanilla's matching and order), is usable while the pages are still being built, refreshes itself as the index grows, and the
-/// status line shows how far the build is.
+/// (<see cref="HandbookLayout"/>: category tabs and the Pause game switch in a column inside the window, search row with the search
+/// options button, item category dropdown and result count, list or page well, one button row with the status line) with the plain
+/// vanilla look (vanilla dialog background, title bar, vertical tabs, text input, icon button, dropdown, inset, flat list, scrollbar and
+/// small buttons). Differences from vanilla: the list comes from the Lucene index, grouped (<see cref="HandbookSession.SearchGroups"/>:
+/// tutorials, title, component and text matches under small header rows; a browse lists tutorials first), is usable while the pages are
+/// still being built, refreshes itself as the index grows (keeping the first row in view), can be narrowed to an item category and to
+/// one searched field (both remembered in client settings), and the status line shows how far the build is.
 /// <list type="bullet">
 /// <item>Tabs: Tutorials, Everything, Bookmarks, the custom page categories, Blocks and Items; the selection is remembered in vanilla's client
 /// setting <c>currentSurvivalHandbookCategoryCode</c>.</item>
@@ -38,6 +40,15 @@ internal sealed class PlainHandbookDialog : GuiDialog
     /// <summary>Vanilla's remembered category tab (client setting).</summary>
     public const string CategorySettingKey = "currentSurvivalHandbookCategoryCode";
 
+    /// <summary>The remembered item category filter (client setting; empty = all categories).</summary>
+    public const string ItemCategorySettingKey = "evenbetterhandbookItemCategory";
+
+    /// <summary>The remembered search scope (client setting; a <see cref="HandbookSearchScopes"/> code).</summary>
+    public const string SearchScopeSettingKey = "evenbetterhandbookSearchScope";
+
+    /// <summary>Width of the search options popup list.</summary>
+    private const float SearchOptionsMenuWidth = 160f;
+
     private const string TabsKey = "verticalTabs";
     private const string PauseKey = "pausegame";
     private const string SearchKey = "searchField";
@@ -48,13 +59,18 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private const string BackKey = "backButton";
     private const string RichtextKey = "richtext";
     private const string BookmarkKey = "bookmark";
+    private const string CategoryKey = "itemcategory";
+    private const string SearchOptionsKey = "searchoptions";
+    private const string SearchOptionsMenuKey = "searchoptionsmenu";
 
     private const long PollIntervalMs = 250;
 
     private readonly HandbookSession session;
     private readonly HandbookBrowseHistory history = new();
     private readonly List<IFlatListItem> shown = new();
+    /// <summary>Per row of <see cref="shown"/>: the page code, or a header row's anchor key.</summary>
     private readonly List<string> shownKeys = new();
+    private readonly Dictionary<HandbookTier, HandbookGroupHeaderRow> headers = new();
     private readonly HashSet<GuiHandbookPage> shownSet = new(ReferenceEqualityComparer.Instance);
     private GuiComposer? overview;
     private GuiComposer? detail;
@@ -66,6 +82,11 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private string? category;
     private bool failureLogged;
     private int resultTotal;
+    private string? itemCategory;
+    private HandbookSearchScope scope;
+    private string[] categoryValues = { "" };
+    private GuiElementListMenu? searchOptionsMenu;
+    private long categoriesSeenRevision = -1;
 
     private long lastPollMs;
     private long lastFilterMs;
@@ -80,6 +101,9 @@ internal sealed class PlainHandbookDialog : GuiDialog
         this.session = session;
         string? saved = capi.Settings.String[CategorySettingKey];
         category = string.IsNullOrEmpty(saved) ? null : saved;
+        string? savedItemCategory = capi.Settings.String[ItemCategorySettingKey];
+        itemCategory = string.IsNullOrWhiteSpace(savedItemCategory) ? null : savedItemCategory;
+        scope = HandbookSearchScopes.Parse(capi.Settings.String[SearchScopeSettingKey]);
     }
 
     public override string ToggleKeyCombinationCode => "handbook";
@@ -214,13 +238,27 @@ internal sealed class PlainHandbookDialog : GuiDialog
         HandbookRect count = g.ResultCount with { Y = g.ResultCount.Y + 7f, Height = Math.Max(1f, g.ResultCount.Height - 7f) };
         ElementBounds listBounds = B(g.List);
         ElementBounds listClip = listBounds.ForkBoundingParent();
+        (string[] categoryCodes, string[] categoryNames) = CategoryOptions();
+        categoryValues = categoryCodes;
+        int categoryIndex = Math.Max(0, Array.IndexOf(categoryCodes, itemCategory ?? ""));
+        IReadOnlyList<HandbookSearchScope> scopes = HandbookSearchScopes.Ordered;
+        string[] scopeCodes = scopes.Select(HandbookSearchScopes.Code).ToArray();
+        string[] scopeNames = scopes.Select(sc => Lang.Get(HandbookSearchScopes.LangKey(sc))).ToArray();
+        HandbookRect menu = g.SearchOptions with { X = g.SearchOptions.Right - SearchOptionsMenuWidth, Width = SearchOptionsMenuWidth };
+        var optionsMenu = new GuiElementListMenu(capi, scopeCodes, scopeNames, Math.Max(0, Array.IndexOf(scopeCodes, HandbookSearchScopes.Code(scope))),
+            OnSearchScopeSelected, B(menu), CairoFont.WhiteSmallText(), false);
         composer
-            .AddTextInput(B(g.Search), OnSearchChanged, CairoFont.WhiteSmallishText(), SearchKey)
+            .AddTextInput(B(g.SearchInput), OnSearchChanged, CairoFont.WhiteSmallishText(), SearchKey)
+            .AddIconButton("menuicon", OnSearchOptions, B(g.SearchOptions), SearchOptionsKey)
+            // Popups get the mouse before the elements under them only when added before them (the composer stops at the first element
+            // that handles a click): the options list right after its button, the dropdown before the list.
+            .AddInteractiveElement(optionsMenu, SearchOptionsMenuKey)
+            .AddDropDown(categoryCodes, categoryNames, categoryIndex, OnItemCategoryChanged, B(g.CategoryFilter), CairoFont.WhiteSmallText(), CategoryKey)
             .AddDynamicText(statusText, CairoFont.WhiteDetailText(), B(status), StatusKey)
             .AddDynamicText("", CairoFont.WhiteDetailText().WithOrientation(EnumTextOrientation.Right), B(count), CountKey)
             .AddInset(B(g.ListWell), 3)
             .BeginClip(listClip)
-            .AddFlatList(listBounds, OnListClick, shown, ListKey)
+            .AddInteractiveElement(new HandbookFlatList(capi, listBounds, OnListClick, shown), ListKey)
             .EndClip()
             .AddVerticalScrollbar(OnOverviewScroll, B(g.ListScrollbar), ScrollbarKey)
             .AddSmallButton(Lang.Get("general-back"), OnBack, B(g.Back), EnumButtonStyle.Normal, BackKey)
@@ -228,9 +266,11 @@ internal sealed class PlainHandbookDialog : GuiDialog
             .EndChildElements()
             .Compose();
         overview = composer;
+        searchOptionsMenu = optionsMenu;
         FinishFrame(composer, selected);
+        SyncCategoryEnabled();
         GuiElementTextInput search = composer.GetTextInput(SearchKey);
-        search.SetPlaceHolderText(Lang.Get("Search..."));
+        search.SetPlaceHolderText(SearchPlaceholder());
         search.SetValue(searchText);
         if (composer.GetFlatList(ListKey) is { } list)
         {
@@ -255,6 +295,150 @@ internal sealed class PlainHandbookDialog : GuiDialog
             overview = null;
             LogFailure("the overview", ex);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// The item category dropdown's values and names: "All categories" (value "") first, then the categories with item pages
+    /// (<see cref="HandbookSession.Categories"/>). The remembered category is kept while the build runs even when no page offers it yet
+    /// (BetterUIX's rule); once the build is done a category nobody offers is dropped.
+    /// </summary>
+    private (string[] Codes, string[] Names) CategoryOptions()
+    {
+        IReadOnlyList<(string Code, string Label)> categories = Array.Empty<(string, string)>();
+        try
+        {
+            categories = session.Categories();
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the item categories", ex);
+        }
+        var codes = new List<string>(categories.Count + 2) { "" };
+        var names = new List<string>(categories.Count + 2) { HandbookText.L("category-all") };
+        foreach ((string code, string label) in categories)
+        {
+            codes.Add(code);
+            names.Add(label);
+        }
+        if (itemCategory is { } current && !codes.Contains(current))
+        {
+            if (session.Builder.Plan.IsBuilding || session.Builder.Plan.ComponentsPending)
+            {
+                codes.Add(current);
+                names.Add(HandbookSession.TabName(current));
+            }
+            else
+            {
+                itemCategory = null;
+                capi.Settings.String[ItemCategorySettingKey] = "";
+            }
+        }
+        return (codes.ToArray(), names.ToArray());
+    }
+
+    /// <summary>The item category the list is filtered by now: the selection, on the tabs the filter applies to.</summary>
+    private string? ActiveItemCategory => HandbookItemCategories.AppliesTo(category) ? itemCategory : null;
+
+    private void SyncCategoryEnabled()
+    {
+        if (overview?.GetDropDown(CategoryKey) is { } dropdown)
+        {
+            dropdown.Enabled = HandbookItemCategories.AppliesTo(category) && categoryValues.Length > 1;
+        }
+    }
+
+    /// <summary>While the overview shows: the dropdown follows the categories as item pages arrive (the selection is kept).</summary>
+    private void SyncCategoryOptions()
+    {
+        if (overview?.GetDropDown(CategoryKey) is not { } dropdown || dropdown.listMenu.IsOpened)
+        {
+            return;
+        }
+        string? before = itemCategory;
+        (string[] codes, string[] names) = CategoryOptions();
+        if (!codes.SequenceEqual(categoryValues, StringComparer.Ordinal))
+        {
+            categoryValues = codes;
+            dropdown.SetList(codes, names);
+            dropdown.SetSelectedIndex(Math.Max(0, Array.IndexOf(codes, itemCategory ?? "")));
+            SyncCategoryEnabled();
+        }
+        if (!string.Equals(before, itemCategory, StringComparison.Ordinal))
+        {
+            capi.Settings.String[ItemCategorySettingKey] = itemCategory ?? "";
+            Filter(resetScroll: true);
+        }
+    }
+
+    private void OnItemCategoryChanged(string code, bool selected)
+    {
+        try
+        {
+            string? value = string.IsNullOrEmpty(code) ? null : code;
+            if (string.Equals(value, itemCategory, StringComparison.Ordinal))
+            {
+                return;
+            }
+            itemCategory = value;
+            capi.Settings.String[ItemCategorySettingKey] = value ?? "";
+            Filter(resetScroll: true);
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the item category", ex);
+        }
+    }
+
+    private string SearchPlaceholder() => scope == HandbookSearchScope.All
+        ? Lang.Get("Search...")
+        : HandbookText.L("search-placeholder-scoped", Lang.Get(HandbookSearchScopes.LangKey(scope)));
+
+    /// <summary>The search options button: opens the scope list under it (a vanilla list menu; it closes when it loses the focus).</summary>
+    private void OnSearchOptions(bool on)
+    {
+        try
+        {
+            if (searchOptionsMenu is not { } menu || overview is null)
+            {
+                return;
+            }
+            if (menu.IsOpened)
+            {
+                overview.UnfocusOwnElements();
+                return;
+            }
+            menu.SetSelectedIndex(Math.Max(0, HandbookSearchScopes.Ordered.ToList().IndexOf(scope)));
+            menu.Open();
+            overview.FocusElement(menu.TabIndex);
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the search options", ex);
+        }
+    }
+
+    private void OnSearchScopeSelected(string code, bool selected)
+    {
+        try
+        {
+            HandbookSearchScope value = HandbookSearchScopes.Parse(code);
+            if (value == scope)
+            {
+                return;
+            }
+            scope = value;
+            capi.Settings.String[SearchScopeSettingKey] = HandbookSearchScopes.Code(value);
+            if (overview?.GetTextInput(SearchKey) is { } search)
+            {
+                search.SetPlaceHolderText(SearchPlaceholder());
+                overview.FocusElement(search.TabIndex);
+            }
+            Filter(resetScroll: true);
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the search scope", ex);
         }
     }
 
@@ -316,23 +500,38 @@ internal sealed class PlainHandbookDialog : GuiDialog
     // ---------- list ----------
 
     /// <summary>
-    /// Vanilla <c>FilterItems</c> over the index: the current tab's category and the search text (empty: vanilla's page order),
-    /// duplicates left out.
+    /// Vanilla <c>FilterItems</c> over the index, grouped (<see cref="HandbookSession.SearchGroups"/>): the current tab's category, the
+    /// item category (on the tabs it applies to), the search scope and the search text (empty: tutorials, then vanilla's page order),
+    /// duplicates left out; a header row above each group (none for a plain browse). Without <paramref name="resetScroll"/> the first row
+    /// in view stays in place (<see cref="HandbookListAnchor"/>).
     /// </summary>
     private void Filter(bool resetScroll)
     {
+        string[] oldKeys = resetScroll ? Array.Empty<string>() : shownKeys.ToArray();
+        float oldScroll = !resetScroll && overview?.GetScrollbar(ScrollbarKey) is { } bar ? bar.CurrentYPosition : 0f;
         shown.Clear();
         shownKeys.Clear();
         shownSet.Clear();
         resultTotal = 0;
         try
         {
-            (List<GuiHandbookPage> pages, int total) = session.Search(searchText, category, 0);
-            foreach (GuiHandbookPage page in pages)
+            (List<(HandbookTier Tier, List<GuiHandbookPage> Pages)> groups, int total) =
+                session.SearchGroups(searchText, category, ActiveItemCategory, scope, 0);
+            bool withHeaders = HandbookTiers.ShowHeaders(groups.Select(gr => gr.Tier).ToList());
+            foreach ((HandbookTier tier, List<GuiHandbookPage> pages) in groups)
             {
-                shown.Add(page);
-                shownKeys.Add(page.PageCode);
-                shownSet.Add(page);
+                if (withHeaders)
+                {
+                    HandbookGroupHeaderRow header = Header(tier);
+                    shown.Add(header);
+                    shownKeys.Add(header.Key);
+                }
+                foreach (GuiHandbookPage page in pages)
+                {
+                    shown.Add(page);
+                    shownKeys.Add(page.PageCode);
+                    shownSet.Add(page);
+                }
             }
             resultTotal = total;
         }
@@ -356,11 +555,21 @@ internal sealed class PlainHandbookDialog : GuiDialog
         list.CalcTotalHeight();
         GuiElementScrollbar scrollbar = overview.GetScrollbar(ScrollbarKey);
         scrollbar.SetHeights(HandbookLayout.DefaultListHeight, (float)list.insideBounds.fixedHeight);
-        if (resetScroll)
-        {
-            scrollbar.CurrentYPosition = 0f;
-        }
+        scrollbar.CurrentYPosition = resetScroll
+            ? 0f
+            : HandbookListAnchor.Keep(oldKeys, shownKeys, oldScroll, HandbookLayout.DefaultListHeight);
         OnOverviewScroll(scrollbar.CurrentYPosition);
+    }
+
+    /// <summary>The header row of <paramref name="tier"/> (one per group, kept across re-filters).</summary>
+    private HandbookGroupHeaderRow Header(HandbookTier tier)
+    {
+        if (!headers.TryGetValue(tier, out HandbookGroupHeaderRow? header))
+        {
+            header = new HandbookGroupHeaderRow(tier, Lang.Get(HandbookTierCodes.LangKey(tier)));
+            headers[tier] = header;
+        }
+        return header;
     }
 
     private void OnSearchChanged(string text)
@@ -375,7 +584,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
 
     private void OnListClick(int index)
     {
-        if (index < 0 || index >= shownKeys.Count)
+        if (index < 0 || index >= shownKeys.Count || shown[index] is HandbookGroupHeaderRow)
         {
             return;
         }
@@ -500,6 +709,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
     {
         category = code;
         capi.Settings.String[CategorySettingKey] = code ?? "";
+        SyncCategoryEnabled();
         Filter(resetScroll: true);
     }
 
@@ -509,6 +719,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
         {
             nav.SetValue(HandbookTabs.IndexOf(tabs, category), false);
         }
+        SyncCategoryEnabled();
     }
 
     private void SetSearchBox(string text)
@@ -651,6 +862,11 @@ internal sealed class PlainHandbookDialog : GuiDialog
                 label.SetNewText(text);
             }
             HandbookBuildStatusKind? kind = SafeKind();
+            if (session.Revision != categoriesSeenRevision)
+            {
+                categoriesSeenRevision = session.Revision;
+                SyncCategoryOptions();
+            }
             if (HandbookRefilter.Due(changed: session.Revision != seenRevision, phaseChanged: kind != seenKind,
                     bookmarksChanged: session.Runtime.Bookmarks.Revision != seenBookmarks, building: session.Builder.Plan.IsBuilding,
                     sinceLastMs: now - lastFilterMs))
@@ -722,11 +938,17 @@ internal sealed class PlainHandbookDialog : GuiDialog
         detail = null;
         detailPageElement = null;
         detailPage = null;
+        searchOptionsMenu = null;
         o?.Dispose();
         if (d is not null && !ReferenceEquals(d, o))
         {
             d.Dispose();
         }
+        foreach (HandbookGroupHeaderRow header in headers.Values)
+        {
+            header.Dispose();
+        }
+        headers.Clear();
         shown.Clear();
         shownKeys.Clear();
         shownSet.Clear();

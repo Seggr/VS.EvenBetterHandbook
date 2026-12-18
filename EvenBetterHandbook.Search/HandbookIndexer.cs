@@ -29,9 +29,11 @@ public sealed class HandbookIndexer : IDisposable
         DeleteStale,
         Clear,
         Milestone,
+        PatchComponents,
     }
 
-    private sealed record Work(WorkKind Kind, HandbookEntry[]? Entries, long Generation, HandbookSearchPhase Phase);
+    private sealed record Work(WorkKind Kind, HandbookEntry[]? Entries, long Generation, HandbookSearchPhase Phase,
+        Func<string, string?>? Components = null);
 
     private readonly BlockingCollection<Work> queue = new(new ConcurrentQueue<Work>());
     private readonly CancellationTokenSource stop = new();
@@ -93,6 +95,16 @@ public sealed class HandbookIndexer : IDisposable
 
     /// <summary>Queues <see cref="HandbookIndex.DeleteStale"/>(<paramref name="generation"/>).</summary>
     public bool EnqueueDeleteStale(long generation) => Add(new Work(WorkKind.DeleteStale, null, generation, default));
+
+    /// <summary>
+    /// Queues <see cref="HandbookIndex.PatchComponents"/>(<paramref name="componentsFor"/>): when the worker reaches it, every entry indexed
+    /// so far gets its component names (later upserts carry their own).
+    /// </summary>
+    public bool EnqueuePatchComponents(Func<string, string?> componentsFor)
+    {
+        ArgumentNullException.ThrowIfNull(componentsFor);
+        return Add(new Work(WorkKind.PatchComponents, null, 0, default, componentsFor));
+    }
 
     /// <summary>Queues <see cref="HandbookIndex.Clear"/>.</summary>
     public bool EnqueueClear() => Add(new Work(WorkKind.Clear, null, 0, default));
@@ -191,6 +203,9 @@ public sealed class HandbookIndexer : IDisposable
                     break;
                 case WorkKind.Clear:
                     Index.Clear();
+                    break;
+                case WorkKind.PatchComponents:
+                    Index.PatchComponents(work.Components!);
                     break;
                 case WorkKind.Milestone:
                     Index.Refresh();

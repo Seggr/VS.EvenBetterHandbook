@@ -55,6 +55,7 @@ public sealed class HandbookIndex : IDisposable
     private const string FieldKeyValue = "keyv";
     private const string FieldTitle = "title";
     private const string FieldBody = "body";
+    private const string FieldComponents = "components";
     private const string FieldKind = "kind";
     private const string FieldCategory = "cat";
     private const string FieldTab = "tab";
@@ -145,7 +146,7 @@ public sealed class HandbookIndex : IDisposable
                     throw new ArgumentException("A handbook entry needs a non-empty Key.", nameof(batch));
                 }
                 entries[entry.Key] = new Slot(entry, generation);
-                if (HasLongRun(entry.Title) || HasLongRun(entry.Body))
+                if (HasLongRun(entry.Title) || HasLongRun(entry.Body) || HasLongRun(entry.Components))
                 {
                     alwaysCandidates[entry.Key] = 0;
                 }
@@ -277,6 +278,121 @@ public sealed class HandbookIndex : IDisposable
                 }
             }
             return HandbookResults.From(new HandbookRanking(text).Rank(candidates), max, HandbookSearchPath.Lucene);
+        }
+        finally
+        {
+            life.ExitReadLock();
+        }
+    }
+
+    /// <summary>
+    /// The tiered search (<see cref="HandbookTiers.Rank"/>): matching tutorials, then title, component and body matches, each page once,
+    /// over the fields <paramref name="scope"/> looks at. Lucene finds the candidates like <see cref="Search"/> (substring per word, over
+    /// the scope's fields), the groups and their order are decided in plain C# on the stored entries. Empty text: every filtered page in
+    /// <see cref="HandbookEntry.Order"/>, tutorials first. <paramref name="forceLinear"/> scans every page. Safe from any thread; empty
+    /// after dispose. Does not change <see cref="Search"/> (vanilla's matching and order).
+    /// </summary>
+    public List<HandbookTierGroup> SearchTiers(HandbookQuery query, HandbookSearchScope scope, bool forceLinear = false)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        string text = query.Text ?? "";
+        if (!TryEnter())
+        {
+            return new List<HandbookTierGroup>();
+        }
+        try
+        {
+            List<string>? words = forceLinear || text.Length == 0 ? null : LuceneWords(text);
+            if (words is null)
+            {
+                var filtered = new List<HandbookEntry>();
+                foreach (Slot slot in entries.Values)
+                {
+                    if (query.Matches(slot.Entry))
+                    {
+                        filtered.Add(slot.Entry);
+                    }
+                }
+                return HandbookTiers.Rank(filtered, text, scope);
+            }
+
+            var candidateQuery = new BooleanQuery(true);
+            foreach (string word in words)
+            {
+                if (HandbookSearchScopes.SearchesTitle(scope))
+                {
+                    candidateQuery.Add(Substring(FieldTitle, word), Occur.SHOULD);
+                }
+                if (HandbookSearchScopes.SearchesComponents(scope))
+                {
+                    candidateQuery.Add(Substring(FieldComponents, word), Occur.SHOULD);
+                }
+                if (HandbookSearchScopes.SearchesBody(scope))
+                {
+                    candidateQuery.Add(Substring(FieldBody, word), Occur.SHOULD);
+                }
+            }
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            Collect(candidateQuery, query, keys, scores: null);
+            foreach (string key in alwaysCandidates.Keys)
+            {
+                keys.Add(key);
+            }
+            var candidates = new List<HandbookEntry>(keys.Count);
+            foreach (string key in keys)
+            {
+                if (entries.TryGetValue(key, out Slot? slot) && query.Matches(slot.Entry))
+                {
+                    candidates.Add(slot.Entry);
+                }
+            }
+            return HandbookTiers.Rank(candidates, text, scope);
+        }
+        finally
+        {
+            life.ExitReadLock();
+        }
+    }
+
+    /// <summary>
+    /// Sets every stored entry's <see cref="HandbookEntry.Components"/> to <paramref name="componentsFor"/>(key) (null = empty), keeping
+    /// each entry's generation, and re-indexes the entries whose text changed; then refreshes. Applies to what the index holds when it
+    /// runs (call it through the writer thread's queue so earlier batches are in). Returns the number of entries changed.
+    /// </summary>
+    public int PatchComponents(Func<string, string?> componentsFor)
+    {
+        ArgumentNullException.ThrowIfNull(componentsFor);
+        EnterOrThrow();
+        try
+        {
+            int changed = 0;
+            foreach (KeyValuePair<string, Slot> pair in entries)
+            {
+                string text = componentsFor(pair.Key) ?? "";
+                HandbookEntry entry = pair.Value.Entry;
+                if (string.Equals(entry.Components ?? "", text, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                HandbookEntry patched = entry with { Components = text };
+                var slot = new Slot(patched, pair.Value.Generation);
+                if (!entries.TryUpdate(pair.Key, slot, pair.Value))
+                {
+                    continue;
+                }
+                if (HasLongRun(patched.Title) || HasLongRun(patched.Body) || HasLongRun(patched.Components))
+                {
+                    alwaysCandidates[patched.Key] = 0;
+                }
+                else
+                {
+                    alwaysCandidates.TryRemove(patched.Key, out _);
+                }
+                writer.UpdateDocument(new Term(FieldKey, patched.Key), ToDocument(patched, slot.Generation));
+                changed++;
+            }
+            searchers.MaybeRefresh();
+            return changed;
         }
         finally
         {
@@ -506,6 +622,7 @@ public sealed class HandbookIndex : IDisposable
             new BinaryDocValuesField(FieldKeyValue, new BytesRef(entry.Key)),
             new Field(FieldTitle, entry.Title ?? "", CandidateTextType),
             new Field(FieldBody, entry.Body ?? "", CandidateTextType),
+            new Field(FieldComponents, entry.Components ?? "", CandidateTextType),
             new StringField(FieldKind, KindTerm(entry.Kind), Field.Store.NO),
             new Int64Field(FieldGeneration, generation, Field.Store.NO),
         };

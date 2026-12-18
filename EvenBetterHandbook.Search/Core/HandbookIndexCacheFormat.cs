@@ -132,15 +132,18 @@ public static class HandbookCacheFingerprint
 
 /// <summary>
 /// The index cache file format (pure): the handbook's indexed entries (<see cref="HandbookEntry"/>: page code, title, body, kind,
-/// category, domain, creative tabs, duplicate flag, order, search weight, visible) of one mod setup, so the next world load with the
+/// category, domain, creative tabs, duplicate flag, order, search weight, visible, item page flag, component names) of one mod setup, so the next world load with the
 /// same setup can search the full text at once. Layout: the magic <c>EBHC</c> and the schema version (int32, little endian)
 /// uncompressed, then a gzip stream of: the fingerprint, the entry count, the entries, the end marker. Strings are length-prefixed
 /// UTF-8 (<see cref="BinaryWriter"/>). Any mismatch or damage throws <see cref="InvalidDataException"/>.
 /// </summary>
 public static class HandbookIndexCacheFormat
 {
-    /// <summary>The current format. Bump on any change of the layout or of what an entry means.</summary>
-    public const int SchemaVersion = 1;
+    /// <summary>
+    /// The current format. Bump on any change of the layout or of what an entry means. 2: every entry also holds
+    /// <see cref="HandbookEntry.IsItemPage"/> and <see cref="HandbookEntry.Components"/> (files of schema 1 are discarded).
+    /// </summary>
+    public const int SchemaVersion = 2;
 
     /// <summary>The cache file extension.</summary>
     public const string Extension = ".ebhcache";
@@ -231,6 +234,8 @@ public static class HandbookIndexCacheFormat
             writer.Write(entry.Order);
             writer.Write(entry.SearchWeight);
             writer.Write(entry.Visible);
+            writer.Write(entry.IsItemPage);
+            writer.Write(entry.Components ?? "");
         }
         writer.Write(EndMarker);
         writer.Flush();
@@ -292,6 +297,8 @@ public static class HandbookIndexCacheFormat
                 int order = reader.ReadInt32();
                 float weight = reader.ReadSingle();
                 bool visible = reader.ReadBoolean();
+                bool itemPage = reader.ReadBoolean();
+                string components = reader.ReadString();
                 if (key.Length == 0)
                 {
                     throw new InvalidDataException("an entry without a page code");
@@ -313,6 +320,8 @@ public static class HandbookIndexCacheFormat
                     Order = order,
                     SearchWeight = weight,
                     Visible = visible,
+                    IsItemPage = itemPage,
+                    Components = components,
                 });
             }
             if (reader.ReadInt32() != EndMarker)

@@ -80,4 +80,18 @@ public sealed record HandbookEntry
 
     /// <summary>Vanilla <c>Visible</c>: for list rendering only. Search ignores it, like vanilla.</summary>
     public bool Visible { get; init; } = true;
+
+    /// <summary>
+    /// Whether the page shows one handbook stack (vanilla's item / block page or its stand-in): its <see cref="CreativeTabs"/> are known,
+    /// so the item category filter (<see cref="HandbookQuery.ItemCategory"/>) applies to it. Other pages (guides, tutorials, recipe
+    /// pages, mod pages) are never filtered out by it.
+    /// </summary>
+    public bool IsItemPage { get; init; }
+
+    /// <summary>
+    /// Search-friendly component names (EvenBetterHandbook extension, see <see cref="HandbookComponentIndex"/>): the names of the
+    /// ingredients and tools of every recipe that makes the page's item ("made from"), then the names of every recipe output that uses
+    /// it ("used in"), one per line. Empty until the component index of the build exists. Never part of vanilla's matching.
+    /// </summary>
+    public string Components { get; init; } = "";
 }

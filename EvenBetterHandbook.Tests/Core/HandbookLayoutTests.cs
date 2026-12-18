@@ -45,10 +45,12 @@ public sealed class HandbookLayoutTests
     [Fact]
     public void OwnConstants()
     {
-        // EvenBetterHandbook's own additions (no BetterUIX counterpart): the status line in the button row and the search options gap.
-        Assert.Equal(8f, HandbookLayout.StatusGap);
-        Assert.Equal(250f, HandbookLayout.StatusWidth);
-        Assert.Equal(8f, HandbookLayout.SearchOptionsGap);
+        // EvenBetterHandbook's own additions (no BetterUIX counterpart): the search options button inside the search box and the
+        // status line in the title bar (vanilla GuiElementDialogTitleBar: close 15 + menu 17 + 20 = 52; title text at x 20).
+        Assert.Equal(3f, HandbookLayout.SearchOptionsInset);
+        Assert.Equal(52f, HandbookLayout.TitleBarIconsWidth);
+        Assert.Equal(20f, HandbookLayout.TitleTextX);
+        Assert.Equal(8f, HandbookLayout.TitleStatusGap);
         Assert.Equal(150f, HandbookLayout.BookmarkWidth);
         Assert.Equal(30f, HandbookLayout.DefaultControlHeight);
     }
@@ -65,9 +67,9 @@ public sealed class HandbookLayoutTests
         Rect(g.Search, 202, 32, 230, 30);
         Rect(g.CategoryFilter, 440, 32, 180, 30); // BetterUIX CategoryFilter
         Rect(g.ResultCount, 632, 32, 96, 30);
-        Rect(g.SearchInput, 202, 32, 192, 30); // 230 - 30 (options) - 8 (SearchOptionsGap)
-        Rect(g.SearchOptions, 402, 32, 30, 30);
-        Rect(g.Status, 320, 588, 250, 30); // Back.Right + 8 .. Close Handbook - 8
+        Rect(g.SearchInput, 202, 32, 230, 30); // the whole search box
+        Rect(g.SearchOptions, 405, 35, 24, 24); // inside the box, inset 3 top / right / bottom: 30 - 2 * 3 square
+        Rect(g.TitleStatus, 202, 0, 476, 26); // main area left .. 738 - 52 (icons) - 8 (gap) = 678, full title bar height
         Rect(g.ListWell, 202, 70, 508, 508);
         Rect(g.List, 206, 74, 500, 500);
         Rect(g.ListScrollbar, 714, 70, 14, 508);
@@ -94,9 +96,9 @@ public sealed class HandbookLayoutTests
         Rect(g.Bookmark, 578, 37, 150, 30);
         Rect(g.Back, 202, 593, 110, 30);
         Rect(g.CategoryFilter, 440, 37, 180, 30);
-        Rect(g.SearchInput, 202, 37, 192, 30);
-        Rect(g.SearchOptions, 402, 37, 30, 30);
-        Rect(g.Status, 320, 593, 250, 30);
+        Rect(g.SearchInput, 202, 37, 230, 30);
+        Rect(g.SearchOptions, 405, 40, 24, 24);
+        Rect(g.TitleStatus, 202, 0, 476, 31);
         Rect(g.CloseHandbook, 578, 593, 150, 30);
     }
 
@@ -115,32 +117,119 @@ public sealed class HandbookLayoutTests
     }
 
     [Fact]
-    public void StatusFillsTheGapBetweenBackAndCloseHandbook()
+    public void TitleStatusSitsInTheTitleBarBeforeItsIcons()
     {
         HandbookGeometry g = HandbookLayout.Compute();
-        // 728 (main right) - 150 (Close Handbook) - 8 - 320 (Back right + 8) = 250: exactly StatusWidth, 8 clear on both sides.
-        Assert.Equal(g.Back.Right + HandbookLayout.StatusGap, g.Status.X);
-        Assert.Equal(g.CloseHandbook.X - HandbookLayout.StatusGap, g.Status.Right);
-        Assert.Equal(HandbookLayout.StatusWidth, g.Status.Width);
-        Assert.Equal(g.Back.Y, g.Status.Y);
-        Assert.Equal(g.Back.Height, g.Status.Height);
-        // The status no longer sits in the search row, where the item category dropdown is now.
-        Assert.NotEqual(g.Search.Y, g.Status.Y);
+        // From the main area's left edge (202) to 738 - 52 (title bar icons) - 8 (gap) = 678: 476 wide, the full title bar height.
+        Assert.Equal(g.Search.X, g.TitleStatus.X);
+        Assert.Equal(0f, g.TitleStatus.Y);
+        Assert.Equal(HandbookLayout.VanillaTitleBarHeight, g.TitleStatus.Height);
+        Assert.Equal(g.Width - HandbookLayout.TitleBarIconsWidth - HandbookLayout.TitleStatusGap, g.TitleStatus.Right);
+        Assert.Equal(476f, g.TitleStatus.Width);
+        // Neither in the button row nor in the search row any more.
+        Assert.True(g.TitleStatus.Bottom <= g.Search.Y);
+        Assert.True(g.TitleStatus.Bottom <= g.Back.Y);
+        // Follows the title bar height only.
+        Assert.Equal(g.TitleStatus with { Height = 26f }, HandbookLayout.Compute(30f, 500f, 26f).TitleStatus);
+        Assert.Equal(g.TitleStatus with { Height = 0f }, HandbookLayout.Compute(30f, 500f, 0f).TitleStatus);
+    }
+
+    // ---- TitleStatusAfter ----------------------------------------------------------------------------------------------------------
+
+    private static readonly HandbookRect DefaultTitleStatus = new(202f, 0f, 476f, 26f);
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(100f)]
+    [InlineData(174f)] // 20 + 174 + 8 = 202: ends exactly at the status start
+    public void TitleStatusAfterAShortTitleIsUnchanged(float titleWidth)
+        => Assert.Equal(DefaultTitleStatus, HandbookLayout.TitleStatusAfter(DefaultTitleStatus, titleWidth));
+
+    [Theory]
+    [InlineData(175f, 203f, 475f)]
+    [InlineData(300f, 328f, 350f)] // 20 + 300 + 8 = 328 .. 678
+    [InlineData(650f, 678f, 0f)] // exactly at the right edge
+    public void TitleStatusAfterALongTitleIsNarrowed(float titleWidth, float x, float width)
+    {
+        HandbookRect r = HandbookLayout.TitleStatusAfter(DefaultTitleStatus, titleWidth);
+        Rect(r, x, 0f, width, 26f);
+        Assert.Equal(DefaultTitleStatus.Right, r.Right);
     }
 
     [Theory]
+    [InlineData(651f)]
+    [InlineData(1000f)]
+    [InlineData(float.MaxValue)]
+    public void TitleStatusAfterAVeryLongTitleClampsTheWidthAtZero(float titleWidth)
+        => Rect(HandbookLayout.TitleStatusAfter(DefaultTitleStatus, titleWidth), DefaultTitleStatus.Right, 0f, 0f, 26f);
+
+    [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(float.NegativeInfinity)]
+    [InlineData(-500f)]
+    public void TitleStatusAfterABadTitleWidthCountsAsZero(float titleWidth)
+    {
+        Assert.Equal(DefaultTitleStatus, HandbookLayout.TitleStatusAfter(DefaultTitleStatus, titleWidth));
+        // A status starting at 0: the bad width still counts as 0, so it starts at 20 + 0 + 8 = 28.
+        var wide = new HandbookRect(0f, 0f, 100f, 26f);
+        Rect(HandbookLayout.TitleStatusAfter(wide, titleWidth), 28f, 0f, 72f, 26f);
+        Assert.Equal(HandbookLayout.TitleStatusAfter(wide, 0f), HandbookLayout.TitleStatusAfter(wide, titleWidth));
+    }
+
+    // ---- SearchTextSpacing -------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void SearchTextSpacingDefault()
+    {
+        // 432 (search box right) - 405 (options button X): the button (24) and its right inset (3).
+        Assert.Equal(27f, HandbookLayout.SearchTextSpacing(HandbookLayout.Compute()));
+        Assert.Equal(27f, HandbookLayout.SearchTextSpacing(HandbookLayout.Compute(30f, 500f, 26f)));
+    }
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(4f)]
+    [InlineData(26f)]
+    [InlineData(500f)]
+    public void SearchTextSpacingIsTheButtonPlusItsInset(float ch)
+    {
+        HandbookGeometry g = HandbookLayout.Compute(ch, 500f, 26f);
+        float spacing = HandbookLayout.SearchTextSpacing(g);
+        Assert.Equal(g.SearchInput.Right - g.SearchOptions.X, spacing);
+        Assert.True(spacing >= 0f && spacing <= g.SearchInput.Width);
+    }
+
+    [Fact]
+    public void SearchTextSpacingIsNeverNegative()
+    {
+        HandbookGeometry g = HandbookLayout.Compute();
+        HandbookGeometry odd = g with { SearchOptions = g.SearchOptions with { X = g.SearchInput.Right + 10f } };
+        Assert.Equal(0f, HandbookLayout.SearchTextSpacing(odd));
+    }
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(1f)]
+    [InlineData(4f)]
+    [InlineData(6f)]
+    [InlineData(30f)]
     [InlineData(229f)]
     [InlineData(230f)]
+    [InlineData(233f)]
     [InlineData(500f)]
     public void SearchOptionsNeverExceedTheSearchBox(float ch)
     {
         HandbookGeometry g = HandbookLayout.Compute(ch, 500f, 26f);
-        Assert.Equal(Math.Min(ch, HandbookLayout.SearchWidth), g.SearchOptions.Width);
-        Assert.Equal(g.Search.Right, g.SearchOptions.Right);
+        float inset = Math.Min(HandbookLayout.SearchOptionsInset, ch / 2f);
+        float width = Math.Min(Math.Max(0f, ch - 2f * inset), HandbookLayout.SearchWidth - inset);
+        Assert.Equal(width, g.SearchOptions.Width);
+        Assert.Equal(width, g.SearchOptions.Height);
+        Assert.Equal(g.Search.Right - inset, g.SearchOptions.Right);
+        Assert.Equal(g.Search.Y + inset, g.SearchOptions.Y);
         Assert.True(g.SearchOptions.X >= g.Search.X);
-        Assert.True(g.SearchInput.Width >= 0f);
-        Assert.Equal(g.Search.X, g.SearchInput.X);
-        Assert.True(g.SearchInput.Right <= g.SearchOptions.X);
+        Assert.True(g.SearchOptions.Bottom <= g.Search.Bottom);
+        Assert.Equal(g.Search, g.SearchInput);
     }
 
     [Theory]
@@ -164,23 +253,21 @@ public sealed class HandbookLayoutTests
         Assert.Equal(g.CategoryFilter.Right + HandbookLayout.ResultGap, g.ResultCount.X);
         Assert.Equal(mainRight, g.ResultCount.Right);
 
-        // Search box split: input + gap + square options button = the search box, options at its right end.
-        Assert.Equal(g.Search.X, g.SearchInput.X);
-        Assert.Equal(top, g.SearchInput.Y);
-        Assert.Equal(top, g.SearchOptions.Y);
-        Assert.Equal(ch, g.SearchInput.Height);
-        Assert.Equal(ch, g.SearchOptions.Height);
+        // Search box: the input is the whole box; the square options button sits inside it at its right end.
+        Assert.Equal(g.Search, g.SearchInput);
         Assert.Equal(g.SearchOptions.Height, g.SearchOptions.Width);
-        Assert.Equal(g.Search.Right, g.SearchOptions.Right);
-        Assert.Equal(g.Search.Width, g.SearchInput.Width + HandbookLayout.SearchOptionsGap + g.SearchOptions.Width);
-        Assert.Equal(g.SearchInput.Right + HandbookLayout.SearchOptionsGap, g.SearchOptions.X);
+        Assert.True(g.SearchOptions.X >= g.SearchInput.X);
+        Assert.True(g.SearchOptions.Right <= g.SearchInput.Right);
+        Assert.True(g.SearchOptions.Y >= g.SearchInput.Y);
+        Assert.True(g.SearchOptions.Bottom <= g.SearchInput.Bottom);
+        Assert.Equal(g.SearchInput.Right - g.SearchOptions.X, HandbookLayout.SearchTextSpacing(g));
 
-        // Status line: in the button row between Back and Close Handbook.
-        Assert.Equal(g.Back.Y, g.Status.Y);
-        Assert.Equal(ch, g.Status.Height);
-        Assert.Equal(g.Back.Right + HandbookLayout.StatusGap, g.Status.X);
-        Assert.Equal(Math.Min(HandbookLayout.StatusWidth, g.CloseHandbook.X - HandbookLayout.StatusGap - g.Status.X), g.Status.Width);
-        Assert.True(g.Status.Right + HandbookLayout.StatusGap <= g.CloseHandbook.X);
+        // Status line: in the title bar, from the main area's left edge to TitleStatusGap before the title bar icons.
+        Assert.Equal(0f, g.TitleStatus.Y);
+        Assert.Equal(title, g.TitleStatus.Height);
+        Assert.Equal(g.Search.X, g.TitleStatus.X);
+        Assert.Equal(g.Width - HandbookLayout.TitleBarIconsWidth - HandbookLayout.TitleStatusGap, g.TitleStatus.Right);
+        Assert.Equal(g.Width - 60f, g.TitleStatus.Right);
 
         // Well, list and scrollbar.
         Assert.Equal(g.Search.Bottom + HandbookLayout.SearchGap, g.ListWell.Y);

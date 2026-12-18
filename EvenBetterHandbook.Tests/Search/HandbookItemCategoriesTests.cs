@@ -160,8 +160,9 @@ public sealed class HandbookItemCategoriesTests
     [InlineData(null, true)] // Everything
     [InlineData("stack", true)] // Blocks and Items
     [InlineData("bookmarks", true)]
+    [InlineData("guide", true)] // Guides: an item category keeps every guide, a mod category that mod's guides
     [InlineData("tutorial", false)]
-    [InlineData("guide", false)]
+    [InlineData("Guide", false)]
     [InlineData("mod-extra", false)]
     [InlineData("", false)]
     [InlineData("Stack", false)]
@@ -172,7 +173,44 @@ public sealed class HandbookItemCategoriesTests
     {
         Assert.True(HandbookItemCategories.AppliesTo(HandbookTabs.Stack));
         Assert.True(HandbookItemCategories.AppliesTo(HandbookTabs.Bookmarks));
+        Assert.True(HandbookItemCategories.AppliesTo(HandbookTabs.Guide));
+        Assert.Equal("guide", HandbookTabs.Guide);
         Assert.False(HandbookItemCategories.AppliesTo(HandbookTabs.Tutorial));
+    }
+
+    // ---- Mod categories through Keeps --------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void ModCategoryKeepsOnlyThatDomainForItemAndNonItemPages()
+    {
+        HandbookEntry modItem = Item("mi", "tools") with { Domain = "mymod" };
+        HandbookEntry modGuide = Page("mg") with { Domain = "mymod" };
+        HandbookEntry modCustom = Page("mc", "mod-extra") with { Domain = "MyMod" }; // domains compare ignoring case
+        HandbookEntry otherItem = Item("oi", "tools") with { Domain = "othermod" };
+        HandbookEntry vanillaGuide = Page("vg") with { Domain = "game" };
+        HandbookEntry unknown = Page("u"); // Domain "" (not known): no mod category keeps it
+
+        Assert.True(HandbookItemCategories.Keeps(modItem, "mod:mymod"));
+        Assert.True(HandbookItemCategories.Keeps(modGuide, "mod:mymod"));
+        Assert.True(HandbookItemCategories.Keeps(modCustom, "mod:mymod"));
+        Assert.False(HandbookItemCategories.Keeps(otherItem, "mod:mymod"));
+        Assert.False(HandbookItemCategories.Keeps(vanillaGuide, "mod:mymod"));
+        Assert.False(HandbookItemCategories.Keeps(unknown, "mod:mymod"));
+        // Unlike an item category, a mod category does narrow non-item pages; and the creative tabs play no part.
+        Assert.True(HandbookItemCategories.Keeps(otherItem, "tools"));
+        Assert.True(HandbookItemCategories.Keeps(vanillaGuide, "tools"));
+        Assert.True(HandbookItemCategories.Keeps(Item("bare") with { Domain = "mymod" }, "mod:mymod"));
+    }
+
+    [Theory]
+    [InlineData("mod:")] // not a mod code: an item category no item page lists
+    [InlineData("mod: ")]
+    [InlineData("MOD:mymod")]
+    public void NotAModCodeIsAnItemCategory(string category)
+    {
+        Assert.False(HandbookItemCategories.Keeps(Item("mi", "tools") with { Domain = "mymod" }, category));
+        Assert.True(HandbookItemCategories.Keeps(Page("vg") with { Domain = "game" }, category));
+        Assert.True(HandbookItemCategories.Keeps(Item("odd", category) with { Domain = "game" }, category));
     }
 
     // ---- HandbookQuery.ItemCategory ------------------------------------------------------------------------------------------------
@@ -216,5 +254,70 @@ public sealed class HandbookItemCategoriesTests
         Assert.True(new HandbookQuery { ItemCategory = "tools", Keys = new HashSet<string> { "pick" } }.Matches(pick));
         // The text is ignored by Matches.
         Assert.True(new HandbookQuery { ItemCategory = "tools", Text = "zzz" }.Matches(pick));
+    }
+
+    // ---- HandbookQuery.ItemCategory with a mod category ----------------------------------------------------------------------------
+
+    [Fact]
+    public void QueryModCategoryKeepsOnlyThatModsPages()
+    {
+        var query = new HandbookQuery { ItemCategory = "mod:x" };
+        Assert.True(query.Matches(Item("xi", "tools") with { Domain = "x" }));
+        Assert.True(query.Matches(Page("xg") with { Domain = "X" }));
+        Assert.True(query.Matches(Page("xt", "tutorial") with { Domain = "x" }));
+        Assert.False(query.Matches(Item("yi", "tools") with { Domain = "y" }));
+        Assert.False(query.Matches(Page("vg") with { Domain = "game" }));
+        Assert.False(query.Matches(Page("u")));
+    }
+
+    [Fact]
+    public void QueryModCategoryCombinesWithTheOtherFilters()
+    {
+        HandbookEntry pick = Item("pick", "tools") with { Domain = "x" };
+        HandbookEntry guide = Page("guide") with { Domain = "x" };
+        Assert.False(new HandbookQuery { ItemCategory = "mod:x" }.Matches(pick with { IsDuplicate = true }));
+        Assert.True(new HandbookQuery { ItemCategory = "mod:x", IncludeDuplicates = true }.Matches(pick with { IsDuplicate = true }));
+        Assert.True(new HandbookQuery { ItemCategory = "mod:x", CreativeTab = "tools" }.Matches(pick));
+        Assert.False(new HandbookQuery { ItemCategory = "mod:x", CreativeTab = "flora" }.Matches(pick));
+        Assert.True(new HandbookQuery { ItemCategory = "mod:x", CategoryCode = "guide" }.Matches(guide));
+        Assert.False(new HandbookQuery { ItemCategory = "mod:x", CategoryCode = "stack" }.Matches(guide));
+        Assert.False(new HandbookQuery { ItemCategory = "mod:x", Keys = new HashSet<string> { "other" } }.Matches(guide));
+        Assert.True(new HandbookQuery { ItemCategory = "mod:x", Text = "zzz" }.Matches(guide));
+    }
+
+    [Fact]
+    public void ModCategorySearchAgreesWithMatches()
+    {
+        string[] domains = { "x", "X", "y", "game", "" };
+        var entries = new List<HandbookEntry>();
+        int i = 0;
+        foreach (string domain in domains)
+        {
+            foreach (bool item in new[] { true, false })
+            {
+                foreach (bool duplicate in new[] { false, true })
+                {
+                    HandbookEntry e = item ? Item("p" + i.ToString("D3"), "tools") : Page("p" + i.ToString("D3"));
+                    entries.Add(e with { Title = "zq page " + i, Body = "zq body", Domain = domain, IsDuplicate = duplicate, Order = i });
+                    i++;
+                }
+            }
+        }
+        using HandbookIndex index = HandbookCorpus.BuildIndex(entries, batchSize: 7);
+        foreach (HandbookQuery filter in new[]
+        {
+            new HandbookQuery { ItemCategory = "mod:x" },
+            new HandbookQuery { ItemCategory = "mod:y", IncludeDuplicates = true },
+            new HandbookQuery { ItemCategory = "mod:game" },
+            new HandbookQuery { ItemCategory = "mod:none" },
+        })
+        {
+            string[] expected = entries.Where(filter.Matches).Select(e => e.Key).OrderBy(k => k, StringComparer.Ordinal).ToArray();
+            Assert.Equal(expected, index.Search(filter with { Text = "zq" }).Hits.Select(h => h.Key).OrderBy(k => k, StringComparer.Ordinal));
+            Assert.Equal(expected, index.Browse(filter).Hits.Select(h => h.Key).OrderBy(k => k, StringComparer.Ordinal));
+        }
+        // "mod:x" keeps both spellings of the domain, item and non-item pages, no duplicates: p000, p002, p004, p006.
+        Assert.Equal(new[] { "p000", "p002", "p004", "p006" },
+            entries.Where(new HandbookQuery { ItemCategory = "mod:x" }.Matches).Select(e => e.Key));
     }
 }

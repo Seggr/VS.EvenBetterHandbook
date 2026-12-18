@@ -154,6 +154,75 @@ public sealed class HandbookBuildStatusTests
         Assert.Equal(HandbookBuildStatusKind.Incomplete, HandbookBuildStatus.Kind(FullText, settled));
     }
 
+    /// <summary>A plan whose component index started while the build ran (end of the recipe stage), then at <paramref name="stage"/>.</summary>
+    private static HandbookBuildPlan WithComponents(HandbookBuildStage stage, bool fromCache = false, bool settle = false)
+    {
+        HandbookBuildPlan plan = Plan(HandbookBuildStage.Recipes, fromCache);
+        Assert.True(plan.ComponentsStarted());
+        plan.SetComponentsProgress(3, 10);
+        plan.RecipesDone();
+        if (stage == HandbookBuildStage.Done)
+        {
+            plan.ItemPagesDone(false);
+        }
+        else if (stage is HandbookBuildStage.ForeignPages or HandbookBuildStage.Reindex)
+        {
+            plan.ItemPagesDone(true);
+            if (stage == HandbookBuildStage.Reindex)
+            {
+                plan.ForeignPagesDone(true);
+            }
+        }
+        if (settle)
+        {
+            plan.Settle();
+        }
+        Assert.True(plan.ComponentsPending);
+        return plan;
+    }
+
+    [Fact]
+    public void ComponentsWinsOverReadyOnceTheBuildIsDone()
+    {
+        HandbookBuildPlan plan = WithComponents(HandbookBuildStage.Done);
+        Assert.Equal(HandbookBuildStatusKind.Components, HandbookBuildStatus.Kind(FullText, plan));
+        // Also while the index still drains its queue (it would otherwise say Indexing pages).
+        Assert.Equal(HandbookBuildStatusKind.Components, HandbookBuildStatus.Kind(FullTextPending, plan));
+        Assert.Equal(HandbookBuildStatusKind.Components, HandbookBuildStatus.Kind(TitlesOnly, plan));
+
+        plan.ComponentsFinished();
+        Assert.Equal(HandbookBuildStatusKind.Ready, HandbookBuildStatus.Kind(FullText, plan));
+        Assert.Equal(HandbookBuildStatusKind.IndexingPages, HandbookBuildStatus.Kind(FullTextPending, plan));
+    }
+
+    [Fact]
+    public void ComponentsAfterACachedBuildFinished()
+    {
+        HandbookBuildPlan plan = WithComponents(HandbookBuildStage.Done, fromCache: true);
+        Assert.True(plan.FromCache);
+        Assert.Equal(HandbookBuildStatusKind.Components, HandbookBuildStatus.Kind(FullText, plan));
+    }
+
+    [Fact]
+    public void ComponentsLosesToIncompleteAndFailed()
+    {
+        HandbookBuildPlan settled = WithComponents(HandbookBuildStage.ItemPages, settle: true);
+        Assert.True(settled.Incomplete);
+        Assert.Equal(HandbookBuildStatusKind.Incomplete, HandbookBuildStatus.Kind(FullText, settled));
+        Assert.Equal(HandbookBuildStatusKind.Failed, HandbookBuildStatus.Kind(Failed, settled));
+        Assert.Equal(HandbookBuildStatusKind.Failed, HandbookBuildStatus.Kind(Failed, WithComponents(HandbookBuildStage.Done)));
+    }
+
+    [Theory]
+    [InlineData(HandbookBuildStage.ItemPages, HandbookBuildStatusKind.IndexingPages)]
+    [InlineData(HandbookBuildStage.ForeignPages, HandbookBuildStatusKind.AddingModPages)]
+    [InlineData(HandbookBuildStage.Reindex, HandbookBuildStatusKind.AddingModPages)]
+    public void WhileTheBuildRunsItsStageWinsOverComponents(HandbookBuildStage stage, HandbookBuildStatusKind expected)
+    {
+        Assert.Equal(expected, HandbookBuildStatus.Kind(SomeIndexed, WithComponents(stage)));
+        Assert.Equal(HandbookBuildStatusKind.Cached, HandbookBuildStatus.Kind(SomeIndexed, WithComponents(stage, fromCache: true)));
+    }
+
     [Fact]
     public void KindNullArgumentsThrow()
     {
@@ -171,6 +240,7 @@ public sealed class HandbookBuildStatusTests
     [InlineData(HandbookBuildStatusKind.Incomplete, "incomplete")]
     [InlineData(HandbookBuildStatusKind.Failed, "failed")]
     [InlineData(HandbookBuildStatusKind.Cached, "cached")]
+    [InlineData(HandbookBuildStatusKind.Components, "components")]
     public void PhaseNamesAreStable(HandbookBuildStatusKind kind, string expected)
         => Assert.Equal(expected, HandbookBuildStatus.PhaseName(kind));
 
@@ -197,6 +267,7 @@ public sealed class HandbookBuildStatusTests
     [InlineData(HandbookBuildStatusKind.Failed, false)]
     [InlineData(HandbookBuildStatusKind.IndexingPages, false)]
     [InlineData(HandbookBuildStatusKind.Loading, false)]
+    [InlineData(HandbookBuildStatusKind.Components, false)]
     public void IsComplete(HandbookBuildStatusKind kind, bool expected) => Assert.Equal(expected, HandbookBuildStatus.IsComplete(kind));
 
     [Fact]

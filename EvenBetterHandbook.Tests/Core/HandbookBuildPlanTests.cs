@@ -265,4 +265,123 @@ public sealed class HandbookBuildPlanTests
         plan.OnBuild();
         Assert.False(plan.FromCache);
     }
+
+    [Fact]
+    public void ComponentsStartProgressAndFinish()
+    {
+        HandbookBuildPlan plan = AtStage(HandbookBuildStage.Recipes);
+        Assert.False(plan.ComponentsPending);
+        Assert.True(plan.ComponentsStarted());
+        Assert.True(plan.ComponentsPending);
+        Assert.Equal(0, plan.ComponentsDone);
+        Assert.Equal(0, plan.ComponentsTotal);
+
+        plan.SetComponentsProgress(5, 20);
+        Assert.Equal(5, plan.ComponentsDone);
+        Assert.Equal(20, plan.ComponentsTotal);
+        plan.SetComponentsProgress(-3, -1); // clamped
+        Assert.Equal(0, plan.ComponentsDone);
+        Assert.Equal(0, plan.ComponentsTotal);
+        plan.SetComponentsProgress(7, 20);
+
+        // The component index outlives the page stages: stage moves do not touch it (nor the stage progress).
+        plan.SetProgress(1, 2);
+        Assert.True(plan.RecipesDone());
+        Assert.True(plan.ItemPagesDone(runForeignPass: false));
+        Assert.Equal(HandbookBuildStage.Done, plan.Stage);
+        Assert.True(plan.ComponentsPending);
+        Assert.Equal(7, plan.ComponentsDone);
+        Assert.Equal(20, plan.ComponentsTotal);
+
+        plan.ComponentsFinished();
+        Assert.False(plan.ComponentsPending);
+        Assert.Equal(0, plan.ComponentsDone);
+        Assert.Equal(0, plan.ComponentsTotal);
+
+        // Progress without a pending component index is ignored.
+        plan.SetComponentsProgress(4, 9);
+        Assert.Equal(0, plan.ComponentsDone);
+        Assert.Equal(0, plan.ComponentsTotal);
+        plan.ComponentsFinished(); // idempotent
+        Assert.False(plan.ComponentsPending);
+    }
+
+    [Fact]
+    public void ComponentsStartedAgainRestartsTheProgress()
+    {
+        HandbookBuildPlan plan = AtStage(HandbookBuildStage.ItemPages);
+        Assert.True(plan.ComponentsStarted());
+        plan.SetComponentsProgress(8, 9);
+        Assert.True(plan.ComponentsStarted());
+        Assert.True(plan.ComponentsPending);
+        Assert.Equal(0, plan.ComponentsDone);
+        Assert.Equal(0, plan.ComponentsTotal);
+    }
+
+    [Fact]
+    public void OnBuildResetsTheComponents()
+    {
+        HandbookBuildPlan plan = AtStage(HandbookBuildStage.Recipes);
+        Assert.True(plan.ComponentsStarted());
+        plan.SetComponentsProgress(3, 4);
+        plan.OnBuild();
+        Assert.False(plan.ComponentsPending);
+        Assert.Equal(0, plan.ComponentsDone);
+        Assert.Equal(0, plan.ComponentsTotal);
+    }
+
+    [Theory]
+    [InlineData(HandbookBuildStage.Idle)]
+    [InlineData(HandbookBuildStage.Done)]
+    public void ComponentsStartedIsFalseWhenNoBuildRuns(HandbookBuildStage stage)
+    {
+        HandbookBuildPlan plan = AtStage(stage);
+        Assert.False(plan.ComponentsStarted());
+        Assert.False(plan.ComponentsPending);
+        plan.SetComponentsProgress(1, 2);
+        Assert.Equal(0, plan.ComponentsDone);
+        Assert.Equal(0, plan.ComponentsTotal);
+    }
+
+    [Theory]
+    [InlineData(HandbookBuildStage.Titles)]
+    [InlineData(HandbookBuildStage.Recipes)]
+    [InlineData(HandbookBuildStage.ItemPages)]
+    [InlineData(HandbookBuildStage.ForeignPages)]
+    [InlineData(HandbookBuildStage.Reindex)]
+    public void ComponentsStartedWhileABuildRuns(HandbookBuildStage stage)
+    {
+        HandbookBuildPlan plan = AtStage(stage);
+        Assert.True(plan.ComponentsStarted());
+        Assert.True(plan.ComponentsPending);
+    }
+
+    [Fact]
+    public void SettleKeepsThePendingComponentsButIncompleteWins()
+    {
+        HandbookBuildPlan plan = AtStage(HandbookBuildStage.ItemPages);
+        Assert.True(plan.ComponentsStarted());
+        plan.Settle();
+        Assert.True(plan.Incomplete);
+        Assert.True(plan.ComponentsPending);
+        Assert.Equal(HandbookBuildStatusKind.Incomplete,
+            HandbookBuildStatus.Kind(new EvenBetterHandbook.Search.HandbookSearchStatus(EvenBetterHandbook.Search.HandbookSearchPhase.FullTextReady, 1, 0), plan));
+    }
+
+    [Fact]
+    public void StatusKindValuesAreAppendOnly()
+    {
+        // The kinds are a public API order: Components was appended, the older values keep their numbers.
+        Assert.Equal(0, (int)HandbookBuildStatusKind.Loading);
+        Assert.Equal(1, (int)HandbookBuildStatusKind.IndexingNames);
+        Assert.Equal(2, (int)HandbookBuildStatusKind.IndexingRecipes);
+        Assert.Equal(3, (int)HandbookBuildStatusKind.IndexingPages);
+        Assert.Equal(4, (int)HandbookBuildStatusKind.AddingModPages);
+        Assert.Equal(5, (int)HandbookBuildStatusKind.Ready);
+        Assert.Equal(6, (int)HandbookBuildStatusKind.Incomplete);
+        Assert.Equal(7, (int)HandbookBuildStatusKind.Failed);
+        Assert.Equal(8, (int)HandbookBuildStatusKind.Cached);
+        Assert.Equal(9, (int)HandbookBuildStatusKind.Components);
+        Assert.Equal(10, Enum.GetValues<HandbookBuildStatusKind>().Length);
+    }
 }

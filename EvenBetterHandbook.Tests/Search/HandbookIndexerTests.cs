@@ -151,9 +151,63 @@ public sealed class HandbookIndexerTests
         Assert.False(indexer.EnqueueMilestone(HandbookSearchPhase.TitlesReady));
         Assert.False(indexer.EnqueueDeleteStale(1));
         Assert.False(indexer.EnqueueClear());
+        Assert.False(indexer.EnqueuePatchComponents(_ => "x"));
         await CompleteAndWait(indexer);
         Assert.Equal(0, indexer.Status.PendingWork);
         Assert.Equal(HandbookSearchPhase.NotStarted, indexer.Status.Phase);
+    }
+
+    [Fact]
+    public void PatchComponentsRunsAfterTheEarlierUpsertsAndBeforeTheLaterOnes()
+    {
+        using var indexer = new HandbookIndexer();
+        var seen = new List<string>();
+        Assert.True(indexer.Enqueue(Enumerable.Range(0, 500).Select(i => Page("early" + i, "Early page " + i)), generation: 1));
+        Assert.True(indexer.Enqueue(new[] { Page("replaced", "First version") }, generation: 1));
+        Assert.True(indexer.EnqueuePatchComponents(key =>
+        {
+            lock (seen)
+            {
+                seen.Add(key);
+            }
+            return "gear " + key;
+        }));
+        Assert.True(indexer.Enqueue(new[] { Page("late", "Late page") }, generation: 1));
+        Assert.True(indexer.Enqueue(new[] { Page("replaced", "Second version") }, generation: 1));
+        WaitIdle(indexer);
+
+        // Every page queued before the patch was there when it ran; the pages queued after it were not.
+        Assert.Equal(501, seen.Count);
+        Assert.Contains("early0", seen);
+        Assert.Contains("early499", seen);
+        Assert.Contains("replaced", seen);
+        Assert.DoesNotContain("late", seen);
+
+        Assert.True(indexer.Index.TryGet("early7", out HandbookEntry? early));
+        Assert.Equal("gear early7", early!.Components);
+        // Later upserts carry their own components (none here), also for a page the patch had reached.
+        Assert.True(indexer.Index.TryGet("late", out HandbookEntry? late));
+        Assert.Equal("", late!.Components);
+        Assert.True(indexer.Index.TryGet("replaced", out HandbookEntry? replaced));
+        Assert.Equal("Second version", replaced!.Title);
+        Assert.Equal("", replaced.Components);
+
+        // The patched components are searchable once the worker reached them (the patch refreshes).
+        List<HandbookTierGroup> tiers = indexer.Index.SearchTiers(new HandbookQuery { Text = "early499" }, HandbookSearchScope.Components);
+        Assert.Equal(new[] { "early499" }, tiers.SelectMany(g => g.Hits).Select(h => h.Key));
+        List<HandbookHit> gear = indexer.Index.SearchTiers(new HandbookQuery { Text = "gear late" }, HandbookSearchScope.Components)
+            .SelectMany(g => g.Hits).ToList();
+        Assert.Equal(500, gear.Count); // the early pages ("replaced" lost its patched components to the later upsert)
+        Assert.DoesNotContain(gear, h => h.Key is "late" or "replaced");
+        Assert.Equal(HandbookSearchPhase.Indexing, indexer.Status.Phase);
+    }
+
+    [Fact]
+    public void EnqueuePatchComponentsNullThrows()
+    {
+        using var indexer = new HandbookIndexer();
+        Assert.Throws<ArgumentNullException>(() => indexer.EnqueuePatchComponents(null!));
+        Assert.Equal(0, indexer.Status.PendingWork);
     }
 
     [Fact]

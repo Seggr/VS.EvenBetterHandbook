@@ -23,18 +23,19 @@ public sealed class HandbookIndexCacheFormatTests
         {
             Key = "item-game-ingot-iron", Title = "iron ingot", Body = "smelted from iron ore", Kind = HandbookKind.Stack,
             CategoryCode = "stack", Domain = "game", CreativeTabs = new[] { "general", "items" }, Order = 4_194_400,
-            SearchWeight = 1f, Visible = true,
+            SearchWeight = 1f, Visible = true, IsItemPage = true, Components = "iron ore\ncharcoal\niron pickaxe head",
         },
         new()
         {
             Key = "nocategory", Title = "plain", Body = "", Kind = HandbookKind.Other, CategoryCode = null, Domain = "",
             CreativeTabs = Array.Empty<string>(), IsDuplicate = true, Order = -7, SearchWeight = 1.75f, Visible = false,
+            IsItemPage = false, Components = "",
         },
         new()
         {
             Key = "gamemechanicinfo-unicode", Title = "épée ✓ 漢字", Body = "line1\nline2\r\n\0tab\t", Kind = HandbookKind.Guide,
             CategoryCode = "", Domain = "mymod", CreativeTabs = new[] { "", "x" }, Order = int.MaxValue, SearchWeight = -0.125f,
-            Visible = true,
+            Visible = true, IsItemPage = true, Components = "epee ✓ 漢字\r\n\0\t" + new string('c', 200), // > 127 bytes: two-byte length prefix
         },
         new() { Key = "tut", Title = "t", Kind = HandbookKind.Tutorial, CategoryCode = "tutorial", SearchWeight = float.Epsilon },
     };
@@ -63,7 +64,8 @@ public sealed class HandbookIndexCacheFormatTests
         return ms.ToArray();
     }
 
-    private static void WriteEntry(BinaryWriter w, string key = "k", int kind = (int)HandbookKind.Stack, int tabCount = 0)
+    private static void WriteEntry(BinaryWriter w, string key = "k", int kind = (int)HandbookKind.Stack, int tabCount = 0,
+        bool itemPage = true, string components = "made from\nused in")
     {
         w.Write(key);
         w.Write("title");
@@ -80,6 +82,8 @@ public sealed class HandbookIndexCacheFormatTests
         w.Write(1);
         w.Write(1f);
         w.Write(true);
+        w.Write(itemPage); // schema 2
+        w.Write(components); // schema 2
     }
 
     private static void AssertSame(HandbookEntry expected, HandbookEntry actual)
@@ -95,6 +99,8 @@ public sealed class HandbookIndexCacheFormatTests
         Assert.Equal(expected.Order, actual.Order);
         Assert.Equal(BitConverter.SingleToInt32Bits(expected.SearchWeight), BitConverter.SingleToInt32Bits(actual.SearchWeight));
         Assert.Equal(expected.Visible, actual.Visible);
+        Assert.Equal(expected.IsItemPage, actual.IsItemPage);
+        Assert.Equal(expected.Components ?? "", actual.Components);
     }
 
     [Fact]
@@ -135,7 +141,7 @@ public sealed class HandbookIndexCacheFormatTests
         byte[] bytes = ms.ToArray();
         Assert.Equal("EBHC"u8.ToArray(), bytes[..4]);
         Assert.Equal(HandbookIndexCacheFormat.SchemaVersion, BitConverter.ToInt32(bytes, 4));
-        Assert.Equal(1, HandbookIndexCacheFormat.SchemaVersion);
+        Assert.Equal(2, HandbookIndexCacheFormat.SchemaVersion);
         Assert.Equal(".ebhcache", HandbookIndexCacheFormat.Extension);
     }
 
@@ -158,7 +164,8 @@ public sealed class HandbookIndexCacheFormatTests
 
     [Theory]
     [InlineData(0)]
-    [InlineData(2)]
+    [InlineData(1)]
+    [InlineData(3)]
     [InlineData(-1)]
     public void WrongSchemaThrows(int schema)
     {
@@ -248,6 +255,76 @@ public sealed class HandbookIndexCacheFormatTests
         HandbookEntry e = Assert.Single(read);
         Assert.Equal("k", e.Key);
         Assert.Equal(new[] { "tab0", "tab1" }, e.CreativeTabs);
+        Assert.True(e.IsItemPage);
+        Assert.Equal("made from\nused in", e.Components);
+    }
+
+    [Fact]
+    public void V2EntryLayoutHasItemPageThenComponentsAfterVisible()
+    {
+        // Hand-written v2 entries: the two new fields sit right after Visible, in this order.
+        List<HandbookEntry> read = Read(Craft(w =>
+        {
+            w.Write(Fp);
+            w.Write(2);
+            WriteEntry(w, key: "a", itemPage: false, components: "");
+            WriteEntry(w, key: "b", itemPage: true, components: "stick\nflint");
+            w.Write(0x21444E45);
+        }));
+        Assert.Equal(2, read.Count);
+        Assert.Equal("a", read[0].Key);
+        Assert.False(read[0].IsItemPage);
+        Assert.Equal("", read[0].Components);
+        Assert.True(read[0].Visible);
+        Assert.Equal("b", read[1].Key);
+        Assert.True(read[1].IsItemPage);
+        Assert.Equal("stick\nflint", read[1].Components);
+        Assert.True(read[1].Visible);
+    }
+
+    [Fact]
+    public void V1EntryLayoutUnderTheV2HeaderThrows()
+    {
+        // A schema 1 entry (no IsItemPage / Components) labelled as schema 2 must not be read as valid.
+        Assert.Throws<InvalidDataException>(() => Read(Craft(w =>
+        {
+            w.Write(Fp);
+            w.Write(1);
+            w.Write("k");
+            w.Write("title");
+            w.Write("body");
+            w.Write((int)HandbookKind.Stack);
+            w.Write(false);
+            w.Write("game");
+            w.Write(0);
+            w.Write(false);
+            w.Write(1);
+            w.Write(1f);
+            w.Write(true);
+            w.Write(0x21444E45);
+        })));
+    }
+
+    [Fact]
+    public void RoundTripKeepsItemPageAndComponents()
+    {
+        var entries = new[]
+        {
+            new HandbookEntry { Key = "item", Title = "Iron pickaxe", IsItemPage = true, Components = "iron pickaxe head\nstick\nore" },
+            new HandbookEntry { Key = "guide", Title = "Smithing", IsItemPage = false, Components = "" },
+            new HandbookEntry { Key = "nulls", Title = "n", IsItemPage = true, Components = null! },
+            new HandbookEntry { Key = "default", Title = "d" },
+        };
+        List<HandbookEntry> read = Read(Written(entries));
+        Assert.Equal(4, read.Count);
+        Assert.True(read[0].IsItemPage);
+        Assert.Equal("iron pickaxe head\nstick\nore", read[0].Components);
+        Assert.False(read[1].IsItemPage);
+        Assert.Equal("", read[1].Components);
+        Assert.True(read[2].IsItemPage);
+        Assert.Equal("", read[2].Components); // null is written as empty
+        Assert.False(read[3].IsItemPage);
+        Assert.Equal("", read[3].Components);
     }
 
     [Theory]

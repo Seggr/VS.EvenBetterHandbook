@@ -94,6 +94,65 @@ internal static class HandbookCorpus
         return list;
     }
 
+    /// <summary>
+    /// <paramref name="entries"/> with recipe component text (seeded, search friendly like <see cref="HandbookComponentIndex.Text"/>):
+    /// about half the pages get one to six component names (material + thing, sometimes a filler word), stack pages are mostly item pages
+    /// (<see cref="HandbookEntry.IsItemPage"/>), plus special pages whose components alone hold a word ("unobtainium"), a long
+    /// whitespace-free run, or a tutorial matching only through its components.
+    /// </summary>
+    public static List<HandbookEntry> WithComponents(IReadOnlyList<HandbookEntry> entries, int seed = 4321)
+    {
+        var rng = new Random(seed);
+        var list = new List<HandbookEntry>(entries.Count + 4);
+        foreach (HandbookEntry entry in entries)
+        {
+            string components = "";
+            if (rng.Next(2) == 0)
+            {
+                int names = 1 + rng.Next(6);
+                var lines = new List<string>(names);
+                for (int n = 0; n < names; n++)
+                {
+                    string name = Cap(Materials[rng.Next(Materials.Length)]) + " " + Things[rng.Next(Things.Length)];
+                    if (rng.Next(8) == 0)
+                    {
+                        name += " " + Filler[rng.Next(Filler.Length)];
+                    }
+                    lines.Add(HandbookSearchText.ToSearchFriendly(name));
+                }
+                components = string.Join("\n", lines);
+            }
+            list.Add(entry with { Components = components, IsItemPage = entry.Kind == HandbookKind.Stack && rng.Next(10) != 0 });
+        }
+        list.Add(Special("special-components-only", "Plain widget", "nothing to see", entries.Count + 20) with
+        {
+            Components = "Unobtainium gear\nbrass fitting",
+            IsItemPage = true,
+        });
+        list.Add(Special("special-components-longrun", "Run widget", "short", entries.Count + 21) with
+        {
+            Components = "made of " + new string('q', 120) + LongRun + new string('z', 90),
+            IsItemPage = true,
+        });
+        list.Add(new HandbookEntry
+        {
+            Key = "special-tutorial-components",
+            Title = "Crafting basics",
+            Body = "open the grid",
+            Components = "unobtainium gear",
+            CategoryCode = "tutorial",
+            Kind = HandbookKind.Tutorial,
+            Order = entries.Count + 22,
+            SearchWeight = 2f,
+        });
+        list.Add(Special("special-title-and-components", "Unobtainium ingot", "smelted", entries.Count + 23) with
+        {
+            Components = "unobtainium nugget",
+            IsItemPage = true,
+        });
+        return list;
+    }
+
     private static HandbookEntry Special(string key, string title, string body, int order) => new()
     {
         Key = key,

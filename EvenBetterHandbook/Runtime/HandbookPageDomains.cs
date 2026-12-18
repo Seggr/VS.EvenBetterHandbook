@@ -12,11 +12,14 @@ namespace EvenBetterHandbook.Runtime;
 
 /// <summary>
 /// The asset domain (the mod) of a handbook page, for <see cref="HandbookEntry.Domain"/> and the mod categories
-/// (<see cref="HandbookModCategories"/>). First match wins:
+/// (<see cref="HandbookModCategories"/>). <see cref="Of"/> gathers the facts (<see cref="HandbookPageDomainFacts"/>) and the rules live in
+/// the pure <see cref="HandbookModCategories.ResolveDomain"/>; first match wins:
 /// <list type="number">
 /// <item>A page of a type from a mod's assembly that does NOT derive from <c>GuiHandbookItemStackPage</c> (other mods' custom pages,
-/// e.g. pages a mod's <c>onCreatePagesAsync</c> postfix adds): that mod's id. Checked FIRST so a mod's own page is credited to the mod
-/// that made it, not to whatever its page code names. The game's assemblies (API, lib, essentials, survival, creative) and
+/// e.g. pages a mod's <c>onCreatePagesAsync</c> postfix adds): the domain its page code names when that is an installed, non-vanilla mod
+/// (so e.g. a library's grouped weapon pages, coded after the first weapon's stack, count for the mod the weapons come from), else that
+/// assembly's mod id (a page code naming a vanilla domain, an uninstalled mod or nothing). Checked FIRST so a mod's own page is never
+/// credited to a vanilla domain by its page code. The game's assemblies (API, lib, essentials, survival, creative) and
 /// EvenBetterHandbook never count here, so vanilla's own page types (the text page, the meal / pie recipe page, the command page) and
 /// EvenBetterHandbook's stand-ins always fall through to the rules below.</item>
 /// <item>A page showing a stack (vanilla's item page, its stand-in, and every <c>GuiHandbookItemStackPage</c> subclass, a mod's
@@ -113,35 +116,17 @@ internal sealed class HandbookPageDomains
     public string Of(GuiHandbookPage page, ItemStack? stack)
     {
         ArgumentNullException.ThrowIfNull(page);
-        string? modId = modByAssembly.TryGetValue(page.GetType().Assembly, out string? owner) ? owner : null;
-        bool stackPage = page is GuiHandbookItemStackPage;
-        if (modId is not null && !stackPage)
-        {
-            return modId;
-        }
-        if (stack?.Collectible?.Code?.Domain is { Length: > 0 } stackDomain)
-        {
-            return stackDomain;
-        }
-        if (modId is not null)
-        {
-            return modId;
-        }
-        if (assetDomains.TryGetValue(page, out string? assetDomain))
-        {
-            return assetDomain;
-        }
-        switch (page)
-        {
-            case GuiHandbookMealRecipePage meal:
-                if (HandbookModCategories.DomainFromPageCode(meal.Recipe?.Code, knownDomains.Contains) is { } recipeDomain)
-                {
-                    return recipeDomain;
-                }
-                return meal.Recipe?.CooksInto?.Code?.Domain is { Length: > 0 } cooks ? cooks : HandbookModCategories.DefaultDomain;
-            case GuiHandbookCommandPage:
-                return HandbookModCategories.DefaultDomain;
-        }
-        return HandbookModCategories.DomainFromPageCode(page.PageCode, knownDomains.Contains) ?? HandbookModCategories.DefaultDomain;
+        var meal = page as GuiHandbookMealRecipePage;
+        var facts = new HandbookPageDomainFacts(
+            IsItemStackPage: page is GuiHandbookItemStackPage,
+            StackDomain: stack?.Collectible?.Code?.Domain,
+            AssemblyModId: modByAssembly.TryGetValue(page.GetType().Assembly, out string? owner) ? owner : null,
+            AssetDomain: assetDomains.TryGetValue(page, out string? assetDomain) ? assetDomain : null,
+            PageCode: page.PageCode,
+            IsMealPage: meal is not null,
+            MealRecipeCode: meal?.Recipe?.Code,
+            MealCooksIntoDomain: meal?.Recipe?.CooksInto?.Code?.Domain,
+            IsCommandPage: page is GuiHandbookCommandPage);
+        return HandbookModCategories.ResolveDomain(facts, knownDomains.Contains);
     }
 }

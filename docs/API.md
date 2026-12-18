@@ -131,10 +131,12 @@ exist now (duplicates left out), except the base game's domains `game`, `surviva
 mod it belongs to, first match wins:
 
 1. a page of a type from a mod's assembly that does not derive from `GuiHandbookItemStackPage` (pages another mod adds through an
-   `onCreatePagesAsync` postfix or `OnInitCustomPages`, such as grouped weapon pages): that mod's id, whatever its page code says. The
-   game's own assemblies (VintagestoryAPI, VintagestoryLib, VSEssentials, VSSurvivalMod, VSCreativeMod) and EvenBetterHandbook never
-   count here, so vanilla's own page types (text page, meal / pie recipe page, command page) and EvenBetterHandbook's item stand-ins
-   always go on to the next rules;
+   `onCreatePagesAsync` postfix or `OnInitCustomPages`, such as grouped weapon pages): the mod its page code names (as in rule 7)
+   when that is an installed mod other than the base game's, so a library's grouped weapon pages, coded after their first weapon,
+   count for the mod the weapons come from; else (the page code names a base game domain, a mod that is not installed, or nothing)
+   the id of the mod whose assembly holds the page type. The game's own assemblies (VintagestoryAPI, VintagestoryLib, VSEssentials,
+   VSSurvivalMod, VSCreativeMod) and EvenBetterHandbook never count here, so vanilla's own page types (text page, meal / pie recipe
+   page, command page) and EvenBetterHandbook's item stand-ins always go on to the next rules;
 2. a page showing a stack (vanilla's item page, its stand-in, and every `GuiHandbookItemStackPage` subclass, another mod's included):
    the collectible code's domain, so an item page subclass from a library mod still counts for the mod the item comes from;
 3. a `GuiHandbookItemStackPage` subclass from a mod's assembly that shows no stack: that mod's id;

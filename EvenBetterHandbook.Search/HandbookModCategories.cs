@@ -187,6 +187,67 @@ public static class HandbookModCategories
         return IsPlausibleDomain(domain) ? domain : null;
     }
 
+    /// <summary>
+    /// The domain (the mod) of a handbook page from what the game side knows about it (<paramref name="page"/>). First match wins:
+    /// <list type="number">
+    /// <item>A page of a type from a mod's assembly (<see cref="HandbookPageDomainFacts.AssemblyModId"/>) that is NOT an item stack
+    /// page: the domain its page code names (<see cref="DomainFromPageCode(string?, Func{string, bool}?)"/> with
+    /// <paramref name="isKnownDomain"/>) when that is an installed (<paramref name="isKnownDomain"/>), non-vanilla mod, so a library mod's
+    /// page type that builds pages for another mod's items (e.g. grouped weapon pages) counts for that mod; else the assembly's mod id.
+    /// Without <paramref name="isKnownDomain"/> nothing counts as installed and the assembly's mod id is used.</item>
+    /// <item>A page showing a stack (<see cref="HandbookPageDomainFacts.StackDomain"/>): the stack's domain, so a library mod's item page
+    /// subclass does not pull every mod's items into the library's category.</item>
+    /// <item>An item stack page from a mod's assembly that shows no stack: the assembly's mod id.</item>
+    /// <item>A text page loaded from a <c>config/handbook</c> asset: the asset's domain.</item>
+    /// <item>A meal / pie recipe page: the recipe code's domain when it names one, else the domain of its <c>CooksInto</c> stack, else
+    /// <see cref="DefaultDomain"/>.</item>
+    /// <item>A command page: <see cref="DefaultDomain"/>.</item>
+    /// <item>The page code's domain (<see cref="DomainFromPageCode(string?, Func{string, bool}?)"/> with
+    /// <paramref name="isKnownDomain"/>).</item>
+    /// <item>Else <see cref="DefaultDomain"/>.</item>
+    /// </list>
+    /// Blank (null or empty) domains in <paramref name="page"/> count as absent. <paramref name="isKnownDomain"/> is asked lower-cased
+    /// domains (e.g. the installed mod ids with the vanilla domains, ignoring case).
+    /// </summary>
+    public static string ResolveDomain(HandbookPageDomainFacts page, Func<string, bool>? isKnownDomain)
+    {
+        bool hasAssemblyMod = !string.IsNullOrEmpty(page.AssemblyModId);
+        if (hasAssemblyMod && !page.IsItemStackPage)
+        {
+            if (isKnownDomain is not null && DomainFromPageCode(page.PageCode, isKnownDomain) is { } codeDomain
+                && !IsVanillaDomain(codeDomain) && isKnownDomain(codeDomain))
+            {
+                return codeDomain;
+            }
+            return page.AssemblyModId!;
+        }
+        if (!string.IsNullOrEmpty(page.StackDomain))
+        {
+            return page.StackDomain;
+        }
+        if (hasAssemblyMod)
+        {
+            return page.AssemblyModId!;
+        }
+        if (!string.IsNullOrEmpty(page.AssetDomain))
+        {
+            return page.AssetDomain;
+        }
+        if (page.IsMealPage)
+        {
+            if (DomainFromPageCode(page.MealRecipeCode, isKnownDomain) is { } recipeDomain)
+            {
+                return recipeDomain;
+            }
+            return string.IsNullOrEmpty(page.MealCooksIntoDomain) ? DefaultDomain : page.MealCooksIntoDomain;
+        }
+        if (page.IsCommandPage)
+        {
+            return DefaultDomain;
+        }
+        return DomainFromPageCode(page.PageCode, isKnownDomain) ?? DefaultDomain;
+    }
+
     /// <summary>Not empty; letters, digits, <c>_</c>, <c>.</c> and <c>-</c> only, <c>-</c> neither first nor last.</summary>
     private static bool IsPlausibleDomain(string domain)
     {

@@ -110,10 +110,8 @@ public sealed class HandbookDeferredDisposalsTests
         Assert.Same(a2, taken[1]);
     }
 
-    // Known bug: Revive removes from the queue list with List.Remove (Equals), not by reference, so with a value-equality T it drops
-    // the wrong item: the revived a2 stays in the queue and is handed out for disposal, a1 leaks in the set. Latent for the mod
-    // (GuiHandbookPage has reference equality). Un-skip once Revive removes by reference.
-    [Fact(Skip = "Bug: HandbookDeferredDisposals.Revive removes by Equals, not by reference")]
+    // Regression: Revive used List.Remove (Equals) and dropped the wrong one of two equal items; it now removes by reference.
+    [Fact]
     public void ReviveOfOneOfTwoEqualItemsKeepsTheOtherQueued()
     {
         var d = new HandbookDeferredDisposals<ValuePage>();
@@ -130,5 +128,62 @@ public sealed class HandbookDeferredDisposalsTests
         List<ValuePage> taken = d.TakeAll();
         Assert.Same(a1, Assert.Single(taken));
         Assert.False(d.Contains(a1));
+    }
+
+    [Fact]
+    public void SnapshotIsACopyOldestFirstAndItemsStayQueued()
+    {
+        var d = new HandbookDeferredDisposals<Page>();
+        Page a = new("a"), b = new("b"), c = new("c");
+        d.Retire(a);
+        d.Retire(b);
+        d.Retire(c);
+
+        List<Page> snap = d.Snapshot();
+        Assert.Equal(new[] { a, b, c }, snap);
+        Assert.Equal(3, d.Count);
+        Assert.True(d.Contains(a) && d.Contains(b) && d.Contains(c));
+
+        // Changing the copy does not touch the queue.
+        snap.Clear();
+        snap.Add(new Page("x"));
+        Assert.Equal(3, d.Count);
+        Assert.Equal(new[] { a, b, c }, d.Snapshot());
+
+        // Changing the queue does not touch an earlier copy.
+        List<Page> before = d.Snapshot();
+        d.Revive(b);
+        Assert.Equal(new[] { a, b, c }, before);
+        Assert.Equal(new[] { a, c }, d.Snapshot());
+        Assert.NotSame(d.Snapshot(), d.Snapshot());
+
+        // Items stay queued after a snapshot: taking still hands them out.
+        Assert.Equal(new[] { a, c }, d.TakeAll());
+        Assert.Empty(d.Snapshot());
+    }
+
+    [Fact]
+    public void SnapshotOfAnEmptyQueueIsEmpty()
+    {
+        var d = new HandbookDeferredDisposals<Page>();
+        Assert.Empty(d.Snapshot());
+        d.Snapshot().Add(new Page("x"));
+        Assert.Equal(0, d.Count);
+    }
+
+    [Fact]
+    public void SnapshotKeepsEqualButDistinctItemsByReference()
+    {
+        var d = new HandbookDeferredDisposals<ValuePage>();
+        ValuePage a1 = new("a"), a2 = new("a");
+        d.Retire(a1);
+        d.Retire(a2);
+        List<ValuePage> snap = d.Snapshot();
+        Assert.Equal(2, snap.Count);
+        Assert.Same(a1, snap[0]);
+        Assert.Same(a2, snap[1]);
+
+        d.Revive(a1);
+        Assert.Same(a2, Assert.Single(d.Snapshot()));
     }
 }

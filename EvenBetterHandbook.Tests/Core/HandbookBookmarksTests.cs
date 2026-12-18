@@ -188,4 +188,91 @@ public sealed class HandbookBookmarksTests
         Assert.Empty(file.Bookmarks!);
         Assert.Equal("evenbetterhandbook-bookmarks.json", HandbookBookmarksFile.FileName);
     }
+
+    private const string BookmarksPath = @"C:\vs\ModConfig\evenbetterhandbook-bookmarks.json";
+
+    [Fact]
+    public void BackupPathAppendsATimestamp()
+    {
+        var time = new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+        Assert.Equal(BookmarksPath + ".bak-20260304050607", HandbookBookmarksFile.BackupPath(BookmarksPath, time, _ => false));
+
+        // 24-hour clock, zero padded, no time zone conversion (the kind does not matter).
+        var late = new DateTime(2026, 12, 31, 23, 59, 58, 999);
+        Assert.Equal("x.bak-20261231235958", HandbookBookmarksFile.BackupPath("x", late, _ => false));
+        Assert.Equal("x.bak-20261231235958",
+            HandbookBookmarksFile.BackupPath("x", DateTime.SpecifyKind(late, DateTimeKind.Local), _ => false));
+        Assert.Equal("x.bak-20261231235958",
+            HandbookBookmarksFile.BackupPath("x", DateTime.SpecifyKind(late, DateTimeKind.Utc), _ => false));
+    }
+
+    [Fact]
+    public void BackupPathDoesNotDependOnTheCurrentCulture()
+    {
+        System.Globalization.CultureInfo saved = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            // Thai uses the Buddhist calendar (year 2569 for 2026) for culture-sensitive formatting.
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("th-TH");
+            Assert.Equal("x.bak-20260304050607",
+                HandbookBookmarksFile.BackupPath("x", new DateTime(2026, 3, 4, 5, 6, 7), _ => false));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = saved;
+        }
+    }
+
+    [Fact]
+    public void BackupPathCountsUpWhileTheNameIsTaken()
+    {
+        var time = new DateTime(2026, 3, 4, 5, 6, 7);
+        string stem = BookmarksPath + ".bak-20260304050607";
+        var taken = new HashSet<string>(StringComparer.Ordinal) { stem };
+        var asked = new List<string>();
+        bool Exists(string p)
+        {
+            asked.Add(p);
+            return taken.Contains(p);
+        }
+
+        Assert.Equal(stem + "-2", HandbookBookmarksFile.BackupPath(BookmarksPath, time, Exists));
+        Assert.Equal(new[] { stem, stem + "-2" }, asked);
+
+        taken.Add(stem + "-2");
+        Assert.Equal(stem + "-3", HandbookBookmarksFile.BackupPath(BookmarksPath, time, Exists));
+
+        // A gap below is not reused: only the names in order are tried.
+        taken.Remove(stem + "-2");
+        taken.Add(stem + "-3");
+        Assert.Equal(stem + "-2", HandbookBookmarksFile.BackupPath(BookmarksPath, time, Exists));
+
+        for (int n = 2; n <= 10; n++)
+        {
+            taken.Add(stem + "-" + n);
+        }
+        Assert.Equal(stem + "-11", HandbookBookmarksFile.BackupPath(BookmarksPath, time, Exists));
+    }
+
+    [Fact]
+    public void BackupPathIsFreeWhenNothingExists()
+    {
+        int calls = 0;
+        string path = HandbookBookmarksFile.BackupPath("b.json", new DateTime(2026, 1, 1), _ =>
+        {
+            calls++;
+            return false;
+        });
+        Assert.Equal("b.json.bak-20260101000000", path);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void BackupPathNullArgumentsThrow()
+    {
+        Assert.Equal("path", Assert.Throws<ArgumentNullException>(
+            () => HandbookBookmarksFile.BackupPath(null!, DateTime.UtcNow, _ => false)).ParamName);
+        Assert.Equal("exists", Assert.Throws<ArgumentNullException>(
+            () => HandbookBookmarksFile.BackupPath("x", DateTime.UtcNow, null!)).ParamName);
+    }
 }

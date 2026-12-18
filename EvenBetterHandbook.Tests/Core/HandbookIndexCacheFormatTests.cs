@@ -309,6 +309,108 @@ public sealed class HandbookIndexCacheFormatTests
         Assert.Throws<ArgumentNullException>(() => HandbookIndexCacheFormat.Read(new MemoryStream(), null!));
     }
 
+    public static TheoryData<Exception> CorruptionErrors() => new()
+    {
+        new InvalidDataException("damaged"),
+        new InvalidDataException("damaged", new EndOfStreamException()),
+        new InvalidDataException("damaged", new DecoderFallbackException()),
+        new InvalidDataException("damaged", new FormatException()),
+        new EndOfStreamException(),
+        new DecoderFallbackException(),
+        new FormatException(),
+    };
+
+    public static TheoryData<Exception> PassingErrors() => new()
+    {
+        new InvalidDataException("read failed", new IOException("disk")),
+        new InvalidDataException("read failed", new FileNotFoundException()),
+        new IOException("sharing violation"),
+        new FileNotFoundException(),
+        new UnauthorizedAccessException(),
+        new InvalidOperationException(),
+        new ArgumentException(),
+    };
+
+    [Theory]
+    [MemberData(nameof(CorruptionErrors))]
+    public void IsCorruptionForDamage(Exception error) => Assert.True(HandbookIndexCacheFormat.IsCorruption(error));
+
+    [Theory]
+    [MemberData(nameof(PassingErrors))]
+    public void IsCorruptionNotForPassingProblems(Exception error) => Assert.False(HandbookIndexCacheFormat.IsCorruption(error));
+
+    [Fact]
+    public void IsCorruptionOfNullIsFalse() => Assert.False(HandbookIndexCacheFormat.IsCorruption(null));
+
+    [Fact]
+    public void EveryDamageReadReportsIsCorruption()
+    {
+        byte[] good = Written(Entries);
+        for (int length = 0; length < good.Length; length++)
+        {
+            try
+            {
+                Read(good[..length]);
+            }
+            catch (InvalidDataException ex)
+            {
+                Assert.True(HandbookIndexCacheFormat.IsCorruption(ex), "truncated to " + length + ": " + ex);
+            }
+        }
+        for (int i = 0; i < good.Length; i++)
+        {
+            byte[] bad = (byte[])good.Clone();
+            bad[i] ^= 0x5A;
+            try
+            {
+                Read(bad);
+            }
+            catch (InvalidDataException ex)
+            {
+                Assert.True(HandbookIndexCacheFormat.IsCorruption(ex), "byte " + i + " flipped: " + ex);
+            }
+        }
+        Assert.True(HandbookIndexCacheFormat.IsCorruption(Assert.Throws<InvalidDataException>(() => Read(good, Fp.Replace('0', '1')))));
+    }
+
+    [Fact]
+    public void ReadErrorOfTheStreamIsNotCorruption()
+    {
+        byte[] good = Written(Entries);
+        var input = new FailingStream(good, failAt: 8);
+        // Read wraps the stream's IOException in an InvalidDataException; that one must not count as damage (keep the file).
+        var error = Assert.Throws<InvalidDataException>(() => HandbookIndexCacheFormat.Read(input, Fp));
+        Assert.IsType<IOException>(error.InnerException);
+        Assert.False(HandbookIndexCacheFormat.IsCorruption(error), error.ToString());
+    }
+
+    /// <summary>A readable stream over <c>bytes</c> that throws a plain <see cref="IOException"/> once reading reaches <c>failAt</c>.</summary>
+    private sealed class FailingStream : MemoryStream
+    {
+        private readonly int failAt;
+
+        public FailingStream(byte[] bytes, int failAt)
+            : base(bytes, writable: false) => this.failAt = failAt;
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (Position >= failAt)
+            {
+                throw new IOException("disk error");
+            }
+            return base.Read(buffer, offset, Math.Min(count, failAt - (int)Position));
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (Position >= failAt)
+            {
+                throw new IOException("disk error");
+            }
+            return base.Read(buffer[..Math.Min(buffer.Length, failAt - (int)Position)]);
+        }
+    }
+
     private static readonly DateTime T0 = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
 
     [Fact]

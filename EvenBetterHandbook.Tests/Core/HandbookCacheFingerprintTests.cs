@@ -125,4 +125,109 @@ public sealed class HandbookCacheFingerprintTests
     [InlineData("../3456789abcdef0123456789abcdef", false)]
     [InlineData("0123456789abcdef0123456789abcd f", false)]
     public void IsValid(string? fingerprint, bool expected) => Assert.Equal(expected, HandbookCacheFingerprint.IsValid(fingerprint));
+
+    private const string KeyCanonicalWithoutHotkeys =
+        "schema=1\nmod=1.2.0\nbuild=3f2a7c4e-0000-4000-8000-000000000001\ngame=1.22.7 (stable)\nlang=en\nstacks=12345\n"
+        + "m=evenbetterhandbook@1.2.0\nm=game@1.22.7\nm=othermod@0.3.1\n";
+
+    // SHA-256 of KeyCanonicalWithoutHotkeys, first 32 hex: the fingerprint keys had before the Hotkeys field existed.
+    private const string KeyFingerprintWithoutHotkeys = "5ebe20e58532e546e53566f851603ef9";
+
+    private static string H(params (string? Code, string? Combination)[] bindings) => HandbookCacheFingerprint.HotkeysHash(bindings);
+
+    [Fact]
+    public void EmptyHotkeysKeepTheEarlierCanonicalTextAndFingerprint()
+    {
+        HandbookCacheKey k = Key();
+        Assert.Equal("", k.Hotkeys);
+        Assert.Equal(KeyCanonicalWithoutHotkeys, HandbookCacheFingerprint.Canonical(k));
+        Assert.Equal(KeyFingerprintWithoutHotkeys, F(k));
+
+        Assert.Equal(KeyCanonicalWithoutHotkeys, HandbookCacheFingerprint.Canonical(k with { Hotkeys = "" }));
+        Assert.Equal(KeyFingerprintWithoutHotkeys, F(k with { Hotkeys = "" }));
+        Assert.Equal(KeyFingerprintWithoutHotkeys, F(k with { Hotkeys = null! }));
+    }
+
+    [Fact]
+    public void SetHotkeysAddAKeysLineAndChangeTheFingerprint()
+    {
+        HandbookCacheKey k = Key() with { Hotkeys = H(("a", "Ctrl+A"), ("b", "B")) };
+        Assert.Equal(
+            "schema=1\nmod=1.2.0\nbuild=3f2a7c4e-0000-4000-8000-000000000001\ngame=1.22.7 (stable)\nlang=en\nstacks=12345\n"
+            + "keys=" + k.Hotkeys + "\n"
+            + "m=evenbetterhandbook@1.2.0\nm=game@1.22.7\nm=othermod@0.3.1\n",
+            HandbookCacheFingerprint.Canonical(k));
+        Assert.NotEqual(KeyFingerprintWithoutHotkeys, F(k));
+        Assert.True(HandbookCacheFingerprint.IsValid(F(k)));
+
+        // Even the hash of no bindings (not "") is part of the key.
+        Assert.NotEqual(KeyFingerprintWithoutHotkeys, F(Key() with { Hotkeys = H() }));
+        // Different bindings, different fingerprints.
+        Assert.NotEqual(F(k), F(Key() with { Hotkeys = H(("a", "Ctrl+B"), ("b", "B")) }));
+    }
+
+    [Fact]
+    public void HotkeysHashIs32LowerHexAndKnown()
+    {
+        string h = H(("a", "Ctrl+A"), ("b", "B"));
+        Assert.Matches("^[0-9a-f]{32}$", h);
+        Assert.True(HandbookCacheFingerprint.IsValid(h));
+        // SHA-256 of "a@Ctrl+A\nb@B\n", first 32 hex.
+        Assert.Equal("5ac6d0ac72d3bd15eb7e21d2913a742e", h);
+    }
+
+    [Fact]
+    public void HotkeysHashOfNothingIsStableAndNotEmpty()
+    {
+        string empty = H();
+        // SHA-256 of the empty text, first 32 hex.
+        Assert.Equal("e3b0c44298fc1c149afbf4c8996fb924", empty);
+        Assert.Equal(empty, H());
+        Assert.Equal(empty, HandbookCacheFingerprint.HotkeysHash(new List<(string?, string?)>()));
+        Assert.NotEqual(empty, H(("", "")));
+    }
+
+    [Fact]
+    public void HotkeysHashIgnoresBindingOrder()
+    {
+        string a = H(("inventory", "E"), ("map", "M"), ("handbook", "H"));
+        Assert.Equal(a, H(("map", "M"), ("handbook", "H"), ("inventory", "E")));
+        Assert.Equal(a, H(("handbook", "H"), ("inventory", "E"), ("map", "M")));
+
+        // Same code twice: sorted by combination as well.
+        Assert.Equal(H(("x", "B"), ("x", "A")), H(("x", "A"), ("x", "B")));
+    }
+
+    [Fact]
+    public void HotkeysHashCountsNullAsEmpty()
+    {
+        Assert.Equal(H(("", "")), H((null, null)));
+        Assert.Equal(H(("a", "")), H(("a", null)));
+        Assert.Equal(H(("", "K")), H((null, "K")));
+        Assert.Throws<ArgumentNullException>(() => HandbookCacheFingerprint.HotkeysHash(null!));
+    }
+
+    [Fact]
+    public void HotkeysHashChangesWithAnyBinding()
+    {
+        string a = H(("inventory", "E"), ("map", "M"));
+        var variants = new[]
+        {
+            a,
+            H(("inventory", "E"), ("map", "N")),
+            H(("inventory", "Shift+E"), ("map", "M")),
+            H(("inventory", "E"), ("worldmap", "M")),
+            H(("inventory", "E")),
+            H(("inventory", "E"), ("map", "M"), ("handbook", "H")),
+            H(("inventory", "e"), ("map", "M")),
+            // Escaping: '@' and newlines in a value cannot forge another binding.
+            H(("inventory@E", ""), ("map", "M")),
+            H(("inventory", "E\nmap@M")),
+        };
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string v in variants)
+        {
+            Assert.True(seen.Add(v));
+        }
+    }
 }

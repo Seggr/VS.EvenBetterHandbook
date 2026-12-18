@@ -470,7 +470,7 @@ public sealed class HandbookIndex : IDisposable
         IndexSearcher searcher = searchers.Acquire();
         try
         {
-            searcher.Search(luceneQuery, FilterOf(query), new KeyCollector(keys, scores));
+            searcher.Search(luceneQuery, FilterOf(query), new KeyCollector(keys, scores).ToCollector());
         }
         finally
         {
@@ -531,7 +531,13 @@ public sealed class HandbookIndex : IDisposable
     }
 
     /// <summary>Reads each hit's key from doc values (no stored-field loads), optionally with its score.</summary>
-    private sealed class KeyCollector : ICollector
+    /// <remarks>
+    /// Deliberately NOT an <see cref="ICollector"/> implementation: Vintage Story scans the mod with <c>Assembly.GetTypes()</c> before
+    /// any EvenBetterHandbook code (and so the module initializer that installs the embedded-Lucene resolver) has run, and a type whose
+    /// definition needs Lucene (base class, implemented interface, generic base/interface argument, value-type field) makes that scan
+    /// fail and the whole mod is ignored. Lucene is reached through <see cref="Collector.NewAnonymous"/> instead (delegates only).
+    /// </remarks>
+    private sealed class KeyCollector
     {
         private readonly HashSet<string>? keys;
         private readonly Dictionary<string, float>? scores;
@@ -545,7 +551,14 @@ public sealed class HandbookIndex : IDisposable
             this.scores = scores;
         }
 
-        public bool AcceptsDocsOutOfOrder => true;
+        /// <summary>The Lucene collector over this instance (out-of-order docs accepted, as before).</summary>
+        public ICollector ToCollector() => Collector.NewAnonymous(
+            setScorer: SetScorer,
+            collect: Collect,
+            setNextReader: SetNextReader,
+            acceptsDocsOutOfOrder: AcceptsDocsOutOfOrder);
+
+        private static bool AcceptsDocsOutOfOrder() => true;
 
         public void SetScorer(Scorer scorer) => this.scorer = scorer;
 

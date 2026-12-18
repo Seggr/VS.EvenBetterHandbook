@@ -191,6 +191,17 @@ public sealed class HandbookValstacksFormatTests
     }
 
     [Fact]
+    public void AcaFileNameIsItsOwnFileInTheSameFormat()
+    {
+        // The A Culinary Artillery matching cache sits next to the meal / pie one: another file, never the same.
+        Assert.Equal("recipe-valstacks-aca.ebhvalstacks", HandbookValstacksFormat.AcaFileName);
+        Assert.NotEqual(HandbookValstacksFormat.FileName, HandbookValstacksFormat.AcaFileName, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(Path.GetExtension(HandbookValstacksFormat.FileName), Path.GetExtension(HandbookValstacksFormat.AcaFileName));
+        Assert.Equal(HandbookValstacksFormat.AcaFileName, Path.GetFileName(HandbookValstacksFormat.AcaFileName));
+        Assert.True(HandbookValstacksFormat.AcaFileName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0);
+    }
+
+    [Fact]
     public void WriteLeavesTheStreamOpen()
     {
         using var ms = new MemoryStream();
@@ -665,7 +676,125 @@ public sealed class HandbookValstacksFormatTests
         }
     }
 
+    // ---- Size limits ----
+
+    /// <summary>The most a damaged count may make one <see cref="HandbookValstacksFormat.Read"/> allocate.</summary>
+    private const long CheapReadBytes = 10L * 1024 * 1024;
+
+    [Fact]
+    public void FormatVersionIsStillOne()
+    {
+        // The size limits changed no layout: files written before them still read.
+        int version = HandbookValstacksFormat.FormatVersion;
+        Assert.Equal(1, version);
+    }
+
+    [Fact]
+    public void WriteRejectsAUniverseAboveMaxCountBeforeLookingAtIt()
+        // The list throws on any element access: the count check must run before the distinctness check.
+        => AssertWriteRejects(new HandbookValstacksCache(Key, new CountOnlyList<ulong>(HandbookValstacksFormat.MaxCount + 1),
+            Array.Empty<HandbookValstacksRecipe>()));
+
+    [Fact]
+    public void WriteRejectsARecipeCountAboveMaxCountBeforeLookingAtTheRecipes()
+        => AssertWriteRejects(new HandbookValstacksCache(Key, new ulong[] { 1 },
+            new CountOnlyList<HandbookValstacksRecipe>(HandbookValstacksFormat.MaxCount + 1)));
+
+    [Fact]
+    public void AHugeUniverseCountWithNoUniverseIsCheaplyCorrupt()
+        => AssertCheaplyCorrupt(Craft(w =>
+        {
+            w.Write(Key);
+            w.Write(HandbookValstacksFormat.MaxCount);
+        }));
+
+    [Fact]
+    public void AHugeRecipeCountWithNoRecipesIsCheaplyCorrupt()
+        => AssertCheaplyCorrupt(Craft(w =>
+        {
+            Universe(w, 1);
+            w.Write(HandbookValstacksFormat.MaxCount);
+        }));
+
+    [Fact]
+    public void AHugeMatchCountWithOneMatchIsCheaplyCorrupt()
+    {
+        // A match count may be as large as the universe, so the universe must be large too, and reading it costs far more than the
+        // match list could: compare with the same file whose match count is right (1) and which is cut at the same place.
+        const int n = 1_000_000;
+        byte[] Cut(int matchCount) => Craft(w =>
+        {
+            Universe(w, n);
+            w.Write(1);
+            w.Write("r");
+            w.Write(1);
+            w.Write(0UL);
+            w.Write(matchCount);
+            w.Write7BitEncodedInt(1); // stack 0
+            w.Write7BitEncodedInt(4);
+        });
+        long baseline = CorruptReadAllocation(Cut(1));
+        long damaged = CorruptReadAllocation(Cut(n));
+        // Reserving the damaged count up front would cost n * 8 bytes = 8 MB more; a 65,536-element reservation costs 0.5 MB.
+        Assert.True(damaged - baseline < 2L * 1024 * 1024, "the damaged match count allocated " + (damaged - baseline) + " bytes more");
+    }
+
+    [Fact]
+    public void RoundTripOfMoreThan65536UniverseEntriesRecipesAndMatches()
+    {
+        const int n = 70_000;
+        var universe = new ulong[n];
+        var matches = new HandbookValstackMatch[n];
+        var recipes = new List<HandbookValstacksRecipe>(n + 1);
+        for (int i = 0; i < n; i++)
+        {
+            universe[i] = (ulong)i * 0x9E3779B97F4A7C15UL + 1;
+            matches[i] = new HandbookValstackMatch(i, i % 7 - 3);
+            recipes.Add(new HandbookValstacksRecipe("r" + i, Array.Empty<HandbookValstacksIngredient>()));
+        }
+        recipes.Add(new HandbookValstacksRecipe("big", new[] { new HandbookValstacksIngredient(42UL, matches) }));
+        var cache = new HandbookValstacksCache(Key, universe, recipes);
+
+        HandbookValstacksReadResult result = Read(Written(cache));
+        Assert.True(result.Success, result.Error);
+        Assert.True(HandbookValstacksCache.ContentEquals(cache, result.Cache));
+        Assert.Equal(universe, result.Cache!.Universe);
+        Assert.Equal(matches, result.Cache.Recipes[n].Ingredients[0].Matches);
+        Assert.Equal(recipes.Select(r => r.Code), result.Cache.Recipes.Select(r => r.Code));
+    }
+
     // ---- Helpers ----
+
+    /// <summary>
+    /// <paramref name="bytes"/> reads as <see cref="HandbookShardReadStatus.Corrupt"/> (to be deleted) without throwing and without allocating
+    /// more than <see cref="CheapReadBytes"/>.
+    /// </summary>
+    private static void AssertCheaplyCorrupt(byte[] bytes)
+    {
+        long allocated = CorruptReadAllocation(bytes);
+        Assert.True(allocated < CheapReadBytes, "the read allocated " + allocated + " bytes");
+    }
+
+    /// <summary>Reads <paramref name="bytes"/>, asserts Corrupt (to be deleted, no exception) and returns what the read allocated.</summary>
+    private static long CorruptReadAllocation(byte[] bytes)
+    {
+        Read(bytes); // warm-up (first-call costs are not the count's)
+        var input = new MemoryStream(bytes);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        HandbookValstacksReadResult result = HandbookValstacksFormat.Read(input, Ctx);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        AssertFailed(result, HandbookShardReadStatus.Corrupt);
+        return allocated;
+    }
+
+    /// <summary>A list that only has a count: any element access throws (proves a count check runs before the elements are looked at).</summary>
+    private sealed class CountOnlyList<T>(int count) : IReadOnlyList<T>
+    {
+        public int Count => count;
+        public T this[int index] => throw new InvalidOperationException("an element was read");
+        public IEnumerator<T> GetEnumerator() => throw new InvalidOperationException("the list was enumerated");
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 
     private static void AssertWriteRejects(HandbookValstacksCache cache)
     {

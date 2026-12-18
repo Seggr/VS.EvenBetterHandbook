@@ -56,15 +56,52 @@ internal static class ForeignPagePass
         return HandbookPatchOwners.Foreign(info.Owners, EvenBetterHandbookModSystem.HarmonyId);
     }
 
-    /// <summary>Installs the replacing prefix (once per Harmony id lifetime). Main thread.</summary>
-    public static void EnsurePatched(Harmony harmony)
+    private static readonly MethodInfo? PrefixMethod = AccessTools.Method(typeof(ForeignPagePass), nameof(Prefix));
+
+    /// <summary>
+    /// Whether the replacing prefix is on the builder now, read from Harmony (TODO-0031: another mod's <c>UnpatchAll(null)</c>, e.g. when the
+    /// singleplayer server stops first, removes it without telling us). Any thread.
+    /// </summary>
+    public static bool IsPatched()
+        => VanillaHandbook.CreatePagesMethod is { } method && PrefixMethod is { } prefix && Harmony.GetPatchInfo(method) is { } info
+            && HandbookPatchOwners.HasOwn(info.Prefixes.Select(p => (p?.owner, p?.PatchMethod)), EvenBetterHandbookModSystem.HarmonyId,
+                m => m == prefix);
+
+    /// <summary>
+    /// Makes sure the replacing prefix is on the builder (installed, or installed again when it was removed) and returns whether it is.
+    /// Idempotent. Main thread. Throws what Harmony throws.
+    /// </summary>
+    public static bool EnsurePatched(Harmony harmony)
     {
-        if (prefixInstalled || VanillaHandbook.CreatePagesMethod is not { } method)
+        if (VanillaHandbook.CreatePagesMethod is not { } method)
         {
-            return;
+            return false;
         }
+        if (IsPatched())
+        {
+            prefixInstalled = true;
+            return true;
+        }
+        // Installed this Harmony id lifetime and gone now: another mod removed it.
+        Reinstalled |= prefixInstalled;
         harmony.Patch(method, prefix: new HarmonyMethod(typeof(ForeignPagePass), nameof(Prefix)) { priority = Priority.First });
         prefixInstalled = true;
+        return IsPatched();
+    }
+
+    /// <summary>Whether <see cref="EnsurePatched"/> had to put the prefix back after another mod removed it (this session; for the log).</summary>
+    public static bool Reinstalled { get; private set; }
+
+    /// <summary>
+    /// Thrown by <see cref="Run"/> when the replacing prefix is not on the builder: invoking it would run vanilla's whole page list
+    /// builder in place of EvenBetterHandbook's list.
+    /// </summary>
+    public sealed class PrefixMissingException : InvalidOperationException
+    {
+        public PrefixMissingException()
+            : base("EvenBetterHandbook's prefix on onCreatePagesAsync is not in place (removed by another mod)")
+        {
+        }
     }
 
     /// <summary>EvenBetterHandbook unpatched its Harmony id: the prefix is gone.</summary>
@@ -78,6 +115,11 @@ internal static class ForeignPagePass
     public static List<GuiHandbookPage> Run(ModSystemSurvivalHandbook system, List<GuiHandbookPage> ours, List<ForeignOwnerTiming>? timings = null)
     {
         MethodInfo method = VanillaHandbook.CreatePagesMethod ?? throw new MissingMethodException("ModSystemSurvivalHandbook", "onCreatePagesAsync");
+        // Vanilla's whole body must never run in place of ours: without the prefix there is no pass (checked right before the call).
+        if (!IsPatched())
+        {
+            throw new PrefixMissingException();
+        }
         injected = ours;
         if (timings is not null)
         {

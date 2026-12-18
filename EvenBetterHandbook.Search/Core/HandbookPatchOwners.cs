@@ -25,6 +25,28 @@ public static class HandbookPatchOwners
     }
 
     /// <summary>
+    /// Whether one of <paramref name="patches"/> (owner, patch method) is ours: owner <paramref name="ownId"/> and a patch method
+    /// <paramref name="isOurs"/> accepts (TODO-0031: a patch's presence is read from Harmony, never remembered in a flag, as another mod's
+    /// <c>UnpatchAll(null)</c> can remove it at any time). Null lists and entries count as none. Never throws for a null patch method.
+    /// </summary>
+    public static bool HasOwn<T>(IEnumerable<(string? Owner, T? Method)>? patches, string ownId, Func<T, bool> isOurs) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(isOurs);
+        if (patches is null)
+        {
+            return false;
+        }
+        foreach ((string? owner, T? method) in patches)
+        {
+            if (method is not null && string.Equals(owner, ownId, StringComparison.Ordinal) && isOurs(method))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Whether the foreign pass over vanilla's page list builder is worth running: another mod has a postfix or a finalizer on it
     /// (prefixes and transpilers only act on vanilla's own body, which the pass skips).
     /// </summary>

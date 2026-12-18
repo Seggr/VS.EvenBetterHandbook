@@ -359,20 +359,7 @@ internal sealed class HandbookFingerprinter
     /// </summary>
     public ulong MatchingKey()
     {
-        var owners = new List<string>();
-        foreach (MethodBase method in Harmony.GetAllPatchedMethods())
-        {
-            if (method is null || !MatchingMethods.Contains(method.Name))
-            {
-                continue;
-            }
-            foreach (string owner in PatchIdentities(method))
-            {
-                owners.Add((method.DeclaringType?.FullName ?? "?") + "." + method.Name + "(" + method.GetParameters().Length.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                    + ")@" + owner);
-            }
-        }
-        owners.Sort(StringComparer.Ordinal);
+        List<string> owners = PatchOwnersOf(MatchingMethods);
         var fp = new HandbookFingerprint().Add("ebh-valstacks-key").Add(HandbookValstacksFormat.FormatVersion);
         string[] ignored = GlobalConstants.IgnoredStackAttributes ?? Array.Empty<string>();
         fp.Add(ignored.Length);
@@ -387,6 +374,98 @@ internal sealed class HandbookFingerprinter
         }
         return fp.GetHash();
     }
+
+    /// <summary>
+    /// The code identities (declaring type, method, parameter count, patch assembly identity; sorted) of every foreign Harmony patch on a
+    /// method whose name is in <paramref name="names"/> (any declaring type: over-inclusive only costs a cache miss). Same thread rules as
+    /// <see cref="Compute"/>.
+    /// </summary>
+    private List<string> PatchOwnersOf(IReadOnlySet<string> names)
+    {
+        var owners = new List<string>();
+        foreach (MethodBase method in Harmony.GetAllPatchedMethods())
+        {
+            if (method is null || !names.Contains(method.Name))
+            {
+                continue;
+            }
+            foreach (string owner in PatchIdentities(method))
+            {
+                owners.Add((method.DeclaringType?.FullName ?? "?") + "." + method.Name + "(" + method.GetParameters().Length.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + ")@" + owner);
+            }
+        }
+        owners.Sort(StringComparer.Ordinal);
+        return owners;
+    }
+
+    /// <summary>
+    /// The matching key of the A Culinary Artillery pre-fill's cache (TODO-0025): the meal recipe matching key <paramref name="baseKey"/>
+    /// (the foreign patches on the matching methods, ACA's <c>GetMatchingStack</c> prefix among them), ACA's code identity (its assembly's
+    /// module version id, so another ACA build never uses the cache) and the code identities of every foreign patch on
+    /// <c>onCreatePagesAsync</c> (ACA's postfix among them). Same thread rules as <see cref="Compute"/>.
+    /// </summary>
+    public ulong AcaMatchingKey(ulong baseKey, AcaHandbookCompat aca)
+    {
+        var fp = new HandbookFingerprint().Add("ebh-valstacks-aca-key").Add(HandbookValstacksFormat.FormatVersion).Add(baseKey)
+            .Add(AcaHandbookCompat.HarmonyId).Add(AssemblyIdentity(aca.Assembly));
+        List<string> owners = VanillaHandbook.CreatePagesMethod is { } createPages ? PatchIdentities(createPages) : new List<string>();
+        fp.Add(owners.Count);
+        foreach (string owner in owners)
+        {
+            fp.Add(owner);
+        }
+        return fp.GetHash();
+    }
+
+    /// <summary>
+    /// The methods whose foreign patches enter the component cache key (DES-0003 step 4): what the component scan's results depend on besides
+    /// the registries and collectibles (ingredient matching, wildcard / tag tests, names, the page code, language lookups, search text).
+    /// </summary>
+    private static readonly HashSet<string> ComponentMethods = new(StringComparer.Ordinal)
+    {
+        "SatisfiesAsIngredient", "WildCardMatch", "Match", "CheckTags", "GetTags", "GetName", "GetHeldItemName", "PageCodeForStack", "Get",
+        "GetMatchingIfExists", "ToSearchFriendly", "Clone", "GetBlock", "GetItem",
+    };
+
+    /// <summary>
+    /// Adds what the component cache key needs from this fingerprinter (DES-0003 step 4): the foreign patches on <see cref="ComponentMethods"/>
+    /// and on the base description surface, and every language domain's hash (current, then default language). Thread rules as
+    /// <see cref="Compute"/> (call under a lock on this instance when another thread may use it).
+    /// </summary>
+    public void AddComponentContext(HandbookFingerprint fp)
+    {
+        List<string> owners = PatchOwnersOf(ComponentMethods);
+        owners.AddRange(SurfacePatchOwners());
+        fp.Add(owners.Count);
+        foreach (string owner in owners)
+        {
+            fp.Add(owner);
+        }
+        AddAllLang(fp, langHashes);
+        fp.Add(langDefaultHashes is not null);
+        if (langDefaultHashes is not null)
+        {
+            AddAllLang(fp, langDefaultHashes);
+        }
+    }
+
+    private static void AddAllLang(HandbookFingerprint fp, IReadOnlyDictionary<string, ulong> hashes)
+    {
+        var domains = hashes.Keys.ToList();
+        domains.Sort(StringComparer.Ordinal);
+        fp.Add(domains.Count);
+        foreach (string domain in domains)
+        {
+            fp.Add(domain).Add(hashes[domain]);
+        }
+    }
+
+    /// <summary>
+    /// The memoized fingerprint of a collectible's inputs (code, type, attributes, properties, behaviours, code identity, language of its
+    /// domains), or null when it cannot be made. Thread rules as <see cref="Compute"/>.
+    /// </summary>
+    public ulong? CollectibleFingerprint(CollectibleObject collectible) => Collectible(collectible);
 
     /// <summary>The fingerprint of one stack's page inputs, or null when it cannot be made (logged once per session).</summary>
     private ulong? Fingerprint(ItemStack stack)

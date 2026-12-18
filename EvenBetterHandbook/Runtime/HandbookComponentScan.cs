@@ -58,7 +58,13 @@ internal sealed class HandbookComponentScan
     private readonly ILogger logger;
     private readonly HandbookOnceLog once;
     private readonly CancellationToken cancel;
-    private readonly HandbookComponentIndex index = new();
+    // The recipe links found (DES-0003 step 4), over the collectible table: the world's collectibles (registry order, as indexed by
+    // IndexCollectibles), then any other collectible a link needed (a component source's stack of a collectible not in the world's list;
+    // such links name page codes of this load only, so the links are not cached then).
+    private readonly List<HandbookComponentRecipe> recipes = new();
+    private readonly List<CollectibleObject> table = new();
+    private readonly Dictionary<CollectibleObject, int> tableIndex = new(ReferenceEqualityComparer.Instance);
+    private bool extraCollectibles;
 
     private readonly Dictionary<CollectibleObject, List<string>> pagesOf = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<string> pageCodes = new(StringComparer.Ordinal);
@@ -117,16 +123,30 @@ internal sealed class HandbookComponentScan
     }
 
     /// <summary>
-    /// Scans every recipe registry for the handbook <paramref name="stacks"/> (their page codes key the index), the meal and pie recipes the
-    /// build made pages for and the recipes of the mods' component sources (<paramref name="sourced"/>). Returns the frozen index, or null
-    /// when cancelled.
+    /// The component cache of a scan (DES-0003 step 4): the fingerprinter of the build's handbook cache load (its collectible fingerprints,
+    /// language hashes and patch identities make the key; used under a lock on it) and the stored links of the context, if any.
     /// </summary>
-    public HandbookComponentIndex? Run(ItemStack[] stacks, IReadOnlyList<CookingRecipe> meals, IReadOnlyList<CookingRecipe> pies,
-        IReadOnlyList<SourceRecipe>? sourced = null)
+    public sealed record CacheInput(HandbookFingerprinter Fingerprinter, HandbookComponentRecipes? Cached);
+
+    /// <summary>
+    /// What a scan produced: the frozen index, whether it was made from the component cache, and the links to store (null: nothing to store,
+    /// e.g. no key, the cache was used, or a link is not cacheable).
+    /// </summary>
+    public sealed record Outcome(HandbookComponentIndex Index, bool FromCache, HandbookComponentRecipes? NewCache);
+
+    /// <summary>
+    /// Scans every recipe registry for the handbook <paramref name="stacks"/> (their page codes key the index), the meal and pie recipes the
+    /// build made pages for and the recipes of the mods' component sources (<paramref name="sourced"/>), and makes the index from the links
+    /// found (<see cref="HandbookComponentRecipes.Replay"/>). With <paramref name="cache"/>: the key of every input the links depend on is
+    /// made first (<see cref="Key"/>); when the stored links have it, they are replayed over the current page codes instead of scanning
+    /// (the same index), else the new links come back to be stored. Returns null when cancelled.
+    /// </summary>
+    public Outcome? Run(ItemStack[] stacks, IReadOnlyList<CookingRecipe> meals, IReadOnlyList<CookingRecipe> pies,
+        IReadOnlyList<SourceRecipe>? sourced = null, CacheInput? cache = null)
     {
         try
         {
-            return RunScan(stacks, meals, pies, sourced ?? Array.Empty<SourceRecipe>());
+            return RunScan(stacks, meals, pies, sourced ?? Array.Empty<SourceRecipe>(), cache);
         }
         catch (OperationCanceledException)
         {
@@ -134,8 +154,11 @@ internal sealed class HandbookComponentScan
         }
     }
 
-    private HandbookComponentIndex? RunScan(ItemStack[] stacks, IReadOnlyList<CookingRecipe> meals, IReadOnlyList<CookingRecipe> pies,
-        IReadOnlyList<SourceRecipe> sourced)
+    /// <summary>Time spent making the cache key (ms; 0 without a cache).</summary>
+    public long KeyMs { get; private set; }
+
+    private Outcome? RunScan(ItemStack[] stacks, IReadOnlyList<CookingRecipe> meals, IReadOnlyList<CookingRecipe> pies,
+        IReadOnlyList<SourceRecipe> sourced, CacheInput? cache)
     {
         if (ResolvedField is null && once.First("components-resolved-field"))
         {
@@ -143,6 +166,33 @@ internal sealed class HandbookComponentScan
         }
         MapPages(stacks);
         IndexCollectibles();
+        ulong? key = null;
+        if (cache is not null)
+        {
+            long keyStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            try
+            {
+                lock (cache.Fingerprinter)
+                {
+                    key = Key(cache.Fingerprinter, meals, pies, sourced);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (once.First("components-key-failed"))
+                {
+                    logger.Notification("[EvenBetterHandbook] the recipe component cache key could not be made; the recipes are scanned in full: {0}", ex.Message);
+                }
+            }
+            KeyMs = (System.Diagnostics.Stopwatch.GetTimestamp() - keyStarted) * 1000 / System.Diagnostics.Stopwatch.Frequency;
+            if (key is { } known && cache.Cached is { } cached && cached.Key == known && cached.CollectibleCount == collectibles.Count)
+            {
+                used.Add("from the component cache: " + cached.Recipes.Count + " recipes");
+                Volatile.Write(ref total, cached.Recipes.Count);
+                Volatile.Write(ref done, cached.Recipes.Count);
+                return new Outcome(Replay(cached), true, null);
+            }
+        }
         List<GridRecipe> grid = Registry("grid", () => world.GridRecipes);
         List<SmithingRecipe> smithing = Registry("smithing", () => capi.GetSmithingRecipes());
         List<ClayFormingRecipe> clayforming = Registry("clayforming", () => capi.GetClayformingRecipes());
@@ -167,8 +217,193 @@ internal sealed class HandbookComponentScan
         {
             return null;
         }
-        return index.Freeze();
+        var found = new HandbookComponentRecipes(key ?? 0, collectibles.Count, recipes);
+        return new Outcome(Replay(found), false, key is not null && !extraCollectibles ? found : null);
     }
+
+    /// <summary>
+    /// The component cache key (DES-0003 step 4): a hash of every input the scan's links depend on, read the way the scan reads them (never
+    /// through a lazy getter that writes): the format and the scan's limits; the foreign patches on the methods the scan's results depend on
+    /// and every language's hashes (<see cref="HandbookFingerprinter.AddComponentContext"/>); the collectible table (code, class, tags and
+    /// the collectible's fingerprint: attributes, properties such as the smelted stack, behaviours, code identity, language of its domains,
+    /// i.e. its name); and every recipe the scan reads (ingredients as matched: type, code, matching, variants, tags; outputs as copied),
+    /// the meal and pie recipes and the component sources' recipes. Not the handbook stacks: their page codes are applied when the links
+    /// are replayed. Throws when an input cannot be read (no cache then).
+    /// </summary>
+    private ulong Key(HandbookFingerprinter fingerprinter, IReadOnlyList<CookingRecipe> meals, IReadOnlyList<CookingRecipe> pies,
+        IReadOnlyList<SourceRecipe> sourced)
+    {
+        var fp = new HandbookFingerprint().Add("ebh-components-key").Add(HandbookComponentCacheFormat.FormatVersion).Add(MaxStacksPerIngredient)
+            .Add(ResolvedField is not null);
+        fingerprinter.AddComponentContext(fp);
+        fp.Add(collectibles.Count);
+        for (int i = 0; i < collectibles.Count; i++)
+        {
+            CheckCancel(i);
+            CollectibleObject collectible = collectibles[i];
+            ulong fingerprint = fingerprinter.CollectibleFingerprint(collectible)
+                ?? throw new InvalidOperationException("no fingerprint for " + collectible.Code);
+            fp.Add(collectible.Code.ToString()).Add((int)collectible.ItemClass).Add(collectible.Tags.ToString()).Add(fingerprint);
+        }
+        KeyRegistry(fp, "grid", () => world.GridRecipes, (f, recipe) =>
+        {
+            CraftingRecipeIngredient?[]? slots = recipe.ResolvedIngredients;
+            f.Add(slots?.Length ?? -1);
+            if (slots is not null)
+            {
+                var first = new Dictionary<CraftingRecipeIngredient, int>(ReferenceEqualityComparer.Instance);
+                for (int s = 0; s < slots.Length; s++)
+                {
+                    if (slots[s] is not { } ingredient)
+                    {
+                        f.Add(-2);
+                    }
+                    else if (first.TryGetValue(ingredient, out int seen))
+                    {
+                        f.Add(seen);
+                    }
+                    else
+                    {
+                        first[ingredient] = s;
+                        f.Add(-1);
+                        KeyIngredient(f, ingredient);
+                    }
+                }
+            }
+            KeyStack(f, OutputStack(recipe.Output));
+        });
+        KeyRegistry(fp, "smithing", () => capi.GetSmithingRecipes(), (f, recipe) => KeyGeneric(f, recipe));
+        KeyRegistry(fp, "clayforming", () => capi.GetClayformingRecipes(), (f, recipe) => KeyGeneric(f, recipe));
+        KeyRegistry(fp, "knapping", () => capi.GetKnappingRecipes(), (f, recipe) => KeyGeneric(f, recipe));
+        KeyRegistry(fp, "barrel", () => capi.GetBarrelRecipes(), (f, recipe) => KeyGeneric(f, recipe));
+        KeyRegistry(fp, "cooking", () => capi.GetCookingRecipes(), KeyCooking);
+        KeyRegistry(fp, "meal", () => meals.ToList(), KeyCooking);
+        KeyRegistry(fp, "pie", () => pies.ToList(), KeyCooking);
+        KeyRegistry(fp, "alloy", () => capi.GetMetalAlloys(), (f, recipe) =>
+        {
+            MetalAlloyIngredient?[]? ingredients = recipe.Ingredients;
+            f.Add(ingredients?.Length ?? -1);
+            foreach (MetalAlloyIngredient? ingredient in ingredients ?? Array.Empty<MetalAlloyIngredient>())
+            {
+                f.Add(ingredient is not null);
+                if (ingredient is not null)
+                {
+                    f.Add((int)ingredient.Type).Add(ingredient.Code?.ToString());
+                }
+            }
+            KeyStack(f, OutputStack(recipe.Output));
+        });
+        KeyRegistry(fp, "source", () => sourced.ToList(), (f, recipe) =>
+        {
+            f.Add(recipe.Owner);
+            KeyStack(f, recipe.Output);
+            f.Add(recipe.Inputs.Length);
+            foreach (ItemStack input in recipe.Inputs)
+            {
+                KeyStack(f, input);
+            }
+        });
+        return fp.GetHash();
+    }
+
+    private void KeyRegistry<T>(HandbookFingerprint fp, string type, Func<List<T>?> read, Action<HandbookFingerprint, T> add)
+    {
+        List<T>? list;
+        try
+        {
+            list = read();
+        }
+        catch (Exception)
+        {
+            // The scan skips a registry that cannot be read: so does the key.
+            list = null;
+        }
+        fp.Add(type).Add(list is not null);
+        if (list is null)
+        {
+            return;
+        }
+        fp.Add(list.Count);
+        for (int i = 0; i < list.Count; i++)
+        {
+            CheckCancel(i);
+            T item = list[i];
+            fp.Add(item is not null);
+            if (item is not null)
+            {
+                add(fp, item);
+            }
+        }
+    }
+
+    private void KeyGeneric(HandbookFingerprint fp, IRecipeBase recipe)
+    {
+        var ingredients = recipe.RecipeIngredients?.ToList() ?? new List<IRecipeIngredient>();
+        fp.Add(ingredients.Count);
+        foreach (IRecipeIngredient? ingredient in ingredients)
+        {
+            fp.Add(ingredient is not null);
+            if (ingredient is not null)
+            {
+                KeyIngredient(fp, ingredient);
+            }
+        }
+        KeyStack(fp, OutputStack(recipe.RecipeOutput));
+    }
+
+    private void KeyCooking(HandbookFingerprint fp, CookingRecipe recipe)
+    {
+        fp.Add(recipe.Code);
+        CookingRecipeIngredient?[]? ingredients = recipe.Ingredients;
+        fp.Add(ingredients?.Length ?? -1);
+        foreach (CookingRecipeIngredient? ingredient in ingredients ?? Array.Empty<CookingRecipeIngredient>())
+        {
+            CookingRecipeStack?[]? valid = ingredient?.ValidStacks;
+            fp.Add(valid?.Length ?? -1);
+            foreach (CookingRecipeStack? stack in valid ?? Array.Empty<CookingRecipeStack>())
+            {
+                fp.Add(stack is not null);
+                if (stack is not null)
+                {
+                    fp.Add((int)stack.Type).Add(stack.Code?.ToString());
+                }
+            }
+        }
+        fp.Add(recipe.CooksInto is not null);
+        if (recipe.CooksInto is not null)
+        {
+            KeyStack(fp, OutputStack(recipe.CooksInto));
+        }
+    }
+
+    /// <summary>What the scan reads of an ingredient (its runtime type: <c>SatisfiesAsIngredient</c> is virtual).</summary>
+    private static void KeyIngredient(HandbookFingerprint fp, IRecipeIngredientBase ingredient)
+    {
+        ComplexTagCondition<TagSet> tags = ingredient.Tags;
+        fp.Add(ingredient.GetType().FullName)
+            .Add((int)ingredient.Type)
+            .Add(ingredient.Code?.ToString())
+            .Add((int)ingredient.MatchingType)
+            .Add(ingredient.AllowedVariants is null ? null : Join(ingredient.AllowedVariants))
+            .Add(ingredient.SkipVariants is null ? null : Join(ingredient.SkipVariants))
+            .Add(tags.ToString())
+            .Add(tags.isDisjunctive);
+    }
+
+    /// <summary>A scan-owned stack as the scan reads it: class, collectible code, size, attributes.</summary>
+    private static void KeyStack(HandbookFingerprint fp, ItemStack? stack)
+    {
+        fp.Add(stack?.Collectible is not null);
+        if (stack?.Collectible is null)
+        {
+            return;
+        }
+        fp.Add((int)stack.Class).Add(stack.Collectible.Code?.ToString()).Add(stack.StackSize).Add(stack.Attributes?.ToJsonToken());
+    }
+
+    /// <summary>The index of <paramref name="links"/> over this load's page codes (<see cref="MapPages"/>) and collectible table.</summary>
+    private HandbookComponentIndex Replay(HandbookComponentRecipes links)
+        => links.Replay(i => (uint)i < (uint)table.Count ? PagesOf(table[i]) : Array.Empty<string?>(), pageCodes.Contains);
 
     // ---------- pages and collectibles ----------
 
@@ -216,6 +451,8 @@ internal sealed class HandbookComponentScan
                 continue;
             }
             collectibles.Add(collectible);
+            tableIndex.TryAdd(collectible, table.Count);
+            table.Add(collectible);
             (collectible.ItemClass == EnumItemClass.Block ? blockList : itemList).Add((code.Path, collectible));
         }
         items = new HandbookPrefixIndex<CollectibleObject>(itemList);
@@ -278,7 +515,7 @@ internal sealed class HandbookComponentScan
             return;
         }
         var distinct = new HashSet<CraftingRecipeIngredient>(ReferenceEqualityComparer.Instance);
-        var ingredients = new List<(IEnumerable<string?>, string?)>();
+        var ingredients = new List<(HandbookComponentRef, string?)>();
         foreach (CraftingRecipeIngredient? ingredient in slots)
         {
             if (ingredient is not null && distinct.Add(ingredient))
@@ -296,7 +533,7 @@ internal sealed class HandbookComponentScan
         {
             return;
         }
-        var ingredients = new List<(IEnumerable<string?>, string?)>();
+        var ingredients = new List<(HandbookComponentRef, string?)>();
         foreach (IRecipeIngredient ingredient in recipe.RecipeIngredients)
         {
             if (ingredient is not null)
@@ -318,7 +555,7 @@ internal sealed class HandbookComponentScan
     /// <summary>A cooking recipe: into its <c>CooksInto</c> stack, or (meal / pie) into the recipe page <paramref name="page"/>.</summary>
     private void AddCooking(CookingRecipe recipe, string? page, string? name)
     {
-        var ingredients = new List<(IEnumerable<string?>, string?)>();
+        var ingredients = new List<(HandbookComponentRef, string?)>();
         foreach (CookingRecipeIngredient? ingredient in recipe.Ingredients ?? Array.Empty<CookingRecipeIngredient>())
         {
             foreach (CookingRecipeStack? valid in ingredient?.ValidStacks ?? Array.Empty<CookingRecipeStack>())
@@ -331,18 +568,18 @@ internal sealed class HandbookComponentScan
                 {
                     foreach (CollectibleObject collectible in Wildcard(valid.Type, code))
                     {
-                        ingredients.Add((PagesOf(collectible), Name(collectible)));
+                        ingredients.Add((CollectibleRef(collectible), Name(collectible)));
                     }
                 }
                 else if (Lookup(valid.Type, code) is { } collectible)
                 {
-                    ingredients.Add((PagesOf(collectible), Name(collectible)));
+                    ingredients.Add((CollectibleRef(collectible), Name(collectible)));
                 }
             }
         }
         if (page is not null)
         {
-            index.AddRecipe(new[] { page }, name, ingredients);
+            recipes.Add(new HandbookComponentRecipe(new HandbookComponentRef(HandbookComponentRefKind.Page, -1, page), name, ingredients));
         }
         else if (OutputStack(recipe.CooksInto) is { } output)
         {
@@ -356,12 +593,12 @@ internal sealed class HandbookComponentScan
         {
             return;
         }
-        var ingredients = new List<(IEnumerable<string?>, string?)>();
+        var ingredients = new List<(HandbookComponentRef, string?)>();
         foreach (MetalAlloyIngredient? ingredient in recipe.Ingredients ?? Array.Empty<MetalAlloyIngredient>())
         {
             if (ingredient is not null && Lookup(ingredient.Type, ingredient.Code) is { } collectible)
             {
-                ingredients.Add((PagesOf(collectible), Name(collectible)));
+                ingredients.Add((CollectibleRef(collectible), Name(collectible)));
             }
         }
         AddRecipe(output, ingredients);
@@ -373,18 +610,18 @@ internal sealed class HandbookComponentScan
         {
             return;
         }
-        AddRecipe(output, new List<(IEnumerable<string?>, string?)> { (PagesOf(collectible), Name(collectible)) });
+        AddRecipe(output, new List<(HandbookComponentRef, string?)> { (CollectibleRef(collectible), Name(collectible)) });
     }
 
     /// <summary>A recipe of a mod's component source: its output (a scan-owned copy) made from its inputs (scan-owned copies).</summary>
     private void AddSourced(SourceRecipe recipe)
     {
-        var ingredients = new List<(IEnumerable<string?>, string?)>(recipe.Inputs.Length);
+        var ingredients = new List<(HandbookComponentRef, string?)>(recipe.Inputs.Length);
         foreach (ItemStack input in recipe.Inputs)
         {
             if (input?.Collectible is not null)
             {
-                ingredients.Add((OutputPages(input), OutputName(input)));
+                ingredients.Add((OutputRef(input), OutputName(input)));
             }
         }
         AddRecipe(recipe.Output, ingredients);
@@ -392,20 +629,20 @@ internal sealed class HandbookComponentScan
 
     // ---------- helpers ----------
 
-    private void AddRecipe(ItemStack output, List<(IEnumerable<string?>, string?)> ingredients)
+    private void AddRecipe(ItemStack output, List<(HandbookComponentRef, string?)> ingredients)
     {
         if (output.Collectible is null || ingredients.Count == 0)
         {
             return;
         }
-        index.AddRecipe(OutputPages(output), OutputName(output), ingredients);
+        recipes.Add(new HandbookComponentRecipe(OutputRef(output), OutputName(output), ingredients));
     }
 
-    private void AddIngredient(List<(IEnumerable<string?>, string?)> ingredients, IRecipeIngredientBase ingredient)
+    private void AddIngredient(List<(HandbookComponentRef, string?)> ingredients, IRecipeIngredientBase ingredient)
     {
         foreach (CollectibleObject collectible in Resolve(ingredient))
         {
-            ingredients.Add((PagesOf(collectible), Name(collectible)));
+            ingredients.Add((CollectibleRef(collectible), Name(collectible)));
         }
     }
 
@@ -484,22 +721,40 @@ internal sealed class HandbookComponentScan
         }
     }
 
-    /// <summary>The pages of an output stack: its own page code when the handbook has it, else every page of its collectible.</summary>
-    private IEnumerable<string?> OutputPages(ItemStack output)
+    /// <summary>
+    /// The pages of an output stack: its own page code when the handbook has it, else every page of its collectible (resolved when the index
+    /// is made, <see cref="HandbookComponentRecipes.Pages"/>).
+    /// </summary>
+    private HandbookComponentRef OutputRef(ItemStack output)
     {
+        string? code;
         try
         {
-            string code = VanillaHandbook.PageCodeForStack(output);
-            if (pageCodes.Contains(code))
-            {
-                return new[] { code };
-            }
+            code = VanillaHandbook.PageCodeForStack(output);
         }
         catch (Exception)
         {
-            // Fall back to the collectible's pages.
+            // Then the collectible's pages.
+            code = null;
         }
-        return PagesOf(output.Collectible);
+        return new HandbookComponentRef(HandbookComponentRefKind.Output, TableIndex(output.Collectible), code);
+    }
+
+    /// <summary>Every page of <paramref name="collectible"/> (resolved when the index is made).</summary>
+    private HandbookComponentRef CollectibleRef(CollectibleObject collectible)
+        => new(HandbookComponentRefKind.Collectible, TableIndex(collectible), null);
+
+    /// <summary>The collectible's index in the table; one not in the world's list is added (and the links are then not cached).</summary>
+    private int TableIndex(CollectibleObject collectible)
+    {
+        if (!tableIndex.TryGetValue(collectible, out int index))
+        {
+            index = table.Count;
+            table.Add(collectible);
+            tableIndex[collectible] = index;
+            extraCollectibles = true;
+        }
+        return index;
     }
 
     private IEnumerable<string?> PagesOf(CollectibleObject collectible)

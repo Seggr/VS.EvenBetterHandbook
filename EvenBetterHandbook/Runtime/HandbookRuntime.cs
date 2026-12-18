@@ -545,9 +545,10 @@ internal sealed class HandbookRuntime : IDisposable
         try
         {
             // ".debug reloadhandbook [full|verifyrecipes]": full ignores the handbook cache's reuse plan for this rebuild (DES-0002 P3b);
-            // verifyrecipes rebuilds nothing: it matches every meal / pie recipe again in full and compares (DES-0003 step 2).
+            // verifyrecipes rebuilds nothing: it matches every meal / pie recipe again in full and compares (DES-0003 step 2);
+            // verifycomponents rebuilds nothing: it scans the recipe components again without the cache and compares (DES-0003 step 4).
             capi.ChatCommands.GetOrCreate("debug").BeginSub("reloadhandbook").WithDesc(HandbookText.L("command-reload-desc"))
-                .WithArgs(capi.ChatCommands.Parsers.OptionalWordRange("mode", "full", "verifyrecipes"))
+                .WithArgs(capi.ChatCommands.Parsers.OptionalWordRange("mode", "full", "verifyrecipes", "verifycomponents"))
                 .HandleWith(args =>
                 {
                     try
@@ -555,6 +556,12 @@ internal sealed class HandbookRuntime : IDisposable
                         if (string.Equals(args[0] as string, "verifyrecipes", StringComparison.OrdinalIgnoreCase))
                         {
                             return Session?.Builder.VerifyRecipeCache() == true
+                                ? TextCommandResult.Success(HandbookText.L("command-verify-started"))
+                                : TextCommandResult.Error(HandbookText.L("command-verify-busy"));
+                        }
+                        if (string.Equals(args[0] as string, "verifycomponents", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return Session?.Builder.VerifyComponents() == true
                                 ? TextCommandResult.Success(HandbookText.L("command-verify-started"))
                                 : TextCommandResult.Error(HandbookText.L("command-verify-busy"));
                         }

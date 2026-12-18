@@ -40,15 +40,20 @@ internal sealed class StackStubPage : GuiHandbookPage
     {
     }
 
-    /// <summary>A stub with the duplicate flag and search weight offset already known (from the index cache when <paramref name="fromCache"/>).</summary>
+    /// <summary>
+    /// A stub with the duplicate flag and search weight offset already known (from the index cache when <paramref name="fromCache"/>).
+    /// <paramref name="title"/>: its search title known already (the cached page's title, <c>GetName().ToSearchFriendly()</c>, valid while
+    /// the stack's fingerprint is unchanged; DES-0003 step 3), else made from the stack's name when first asked.
+    /// </summary>
     public StackStubPage(HandbookPages owner, int index, ItemStack stack, string pageCode, ILogger logger, bool isDuplicate,
-        float searchWeightOffset, bool fromCache)
+        float searchWeightOffset, bool fromCache, string? title = null)
     {
         this.owner = owner;
         this.logger = logger;
         this.pageCode = pageCode;
         this.isDuplicate = isDuplicate;
         this.searchWeightOffset = searchWeightOffset;
+        this.title = title;
         Index = index;
         Stack = stack;
         FromCache = fromCache;

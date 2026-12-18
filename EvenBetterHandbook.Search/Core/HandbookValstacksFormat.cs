@@ -41,14 +41,28 @@ public static class HandbookValstacksFormat
     /// <summary>The file name in the context directory.</summary>
     public const string FileName = "recipe-valstacks.ebhvalstacks";
 
+    /// <summary>
+    /// The file name of the A Culinary Artillery pre-fill's matching cache (TODO-0025): the same format, its own matching key (the recipes
+    /// are resolved by ACA's resolve, so their matches are kept apart from the meal / pie recipes').
+    /// </summary>
+    public const string AcaFileName = "recipe-valstacks-aca.ebhvalstacks";
+
     /// <summary>The header size in bytes: magic, format version, context hash.</summary>
     public const int HeaderSize = 16;
 
-    /// <summary>Largest universe / recipe / match count accepted when reading (damage guard).</summary>
+    /// <summary>
+    /// Largest universe / recipe / match count accepted when reading (damage guard); <see cref="Write"/> refuses a cache that exceeds it.
+    /// </summary>
     public const int MaxCount = 4_000_000;
 
     /// <summary>Largest ingredient count of one recipe accepted when reading (damage guard).</summary>
     public const int MaxIngredients = 4096;
+
+    /// <summary>
+    /// Largest capacity reserved up front from a count read from the file: a damaged count must not allocate more than the data that is
+    /// actually there; lists grow past it as elements are read.
+    /// </summary>
+    private const int MaxInitialCapacity = 65536;
 
     private static readonly byte[] Magic = "EBHV"u8.ToArray();
     private const int EndMarker = 0x21444E45; // "END!"
@@ -57,7 +71,8 @@ public static class HandbookValstacksFormat
     /// Writes <paramref name="cache"/> in context <paramref name="contextHash"/> to <paramref name="output"/> (left open). Throws
     /// <see cref="ArgumentException"/>, before writing anything, when the cache breaks the format's rules (a null universe, recipe list,
     /// recipe, ingredient list, ingredient or match list; a null, duplicate or not valid UTF-16 recipe code; duplicate universe
-    /// fingerprints; more than <see cref="MaxIngredients"/> ingredients in a recipe; a match outside the universe, matches not strictly
+    /// fingerprints; more than <see cref="MaxCount"/> universe fingerprints or recipes; more than <see cref="MaxIngredients"/> ingredients
+    /// in a recipe; a match outside the universe, matches not strictly
     /// ascending): such a cache must never be written.
     /// </summary>
     public static void Write(Stream output, ulong contextHash, HandbookValstacksCache cache)
@@ -144,12 +159,13 @@ public static class HandbookValstacksFormat
             {
                 return Fail(HandbookShardReadStatus.Corrupt, "bad universe count " + universeCount.ToString(CultureInfo.InvariantCulture));
             }
-            var universe = new ulong[universeCount];
+            var universe = new List<ulong>(Math.Min(universeCount, MaxInitialCapacity));
             var seen = new HashSet<ulong>();
             for (int i = 0; i < universeCount; i++)
             {
-                universe[i] = reader.ReadUInt64();
-                if (!seen.Add(universe[i]))
+                ulong fingerprint = reader.ReadUInt64();
+                universe.Add(fingerprint);
+                if (!seen.Add(fingerprint))
                 {
                     return Fail(HandbookShardReadStatus.Corrupt, "a duplicate universe fingerprint");
                 }
@@ -159,7 +175,7 @@ public static class HandbookValstacksFormat
             {
                 return Fail(HandbookShardReadStatus.Corrupt, "bad recipe count " + recipeCount.ToString(CultureInfo.InvariantCulture));
             }
-            var recipes = new List<HandbookValstacksRecipe>(Math.Min(recipeCount, 65536));
+            var recipes = new List<HandbookValstacksRecipe>(Math.Min(recipeCount, MaxInitialCapacity));
             var codes = new HashSet<string>(StringComparer.Ordinal);
             for (int r = 0; r < recipeCount; r++)
             {
@@ -182,7 +198,7 @@ public static class HandbookValstacksFormat
                     {
                         return Fail(HandbookShardReadStatus.Corrupt, "bad match count " + matchCount.ToString(CultureInfo.InvariantCulture));
                     }
-                    var matches = new HandbookValstackMatch[matchCount];
+                    var matches = new List<HandbookValstackMatch>(Math.Min(matchCount, MaxInitialCapacity));
                     long previous = -1;
                     for (int m = 0; m < matchCount; m++)
                     {
@@ -193,7 +209,7 @@ public static class HandbookValstacksFormat
                         {
                             return Fail(HandbookShardReadStatus.Corrupt, "a match outside the universe");
                         }
-                        matches[m] = new HandbookValstackMatch((int)stack, size);
+                        matches.Add(new HandbookValstackMatch((int)stack, size));
                         previous = stack;
                     }
                     ingredients[i] = new HandbookValstacksIngredient(hash, matches);
@@ -227,6 +243,11 @@ public static class HandbookValstacksFormat
         if (cache.Universe is null || cache.Recipes is null)
         {
             throw new ArgumentException("the cache has no universe or no recipe list", nameof(cache));
+        }
+        if (cache.Universe.Count > MaxCount || cache.Recipes.Count > MaxCount)
+        {
+            throw new ArgumentException("the cache's universe or recipe count is above " + MaxCount.ToString(CultureInfo.InvariantCulture),
+                nameof(cache));
         }
         var universe = new HashSet<ulong>();
         foreach (ulong fingerprint in cache.Universe)

@@ -1,5 +1,7 @@
 using System;
+using System.Linq;
 using System.Reflection;
+using EvenBetterHandbook.Core;
 using EvenBetterHandbook.Runtime;
 using HarmonyLib;
 using Vintagestory.API.Common;
@@ -28,10 +30,21 @@ internal static class ItemStackPageHealPatch
     public static readonly MethodInfo? ComposeMethod = AccessTools.DeclaredMethod(typeof(GuiHandbookItemStackPage),
         nameof(GuiHandbookItemStackPage.ComposePage));
 
-    /// <summary>Installs the postfix (main thread). Returns whether it is in place; a failure is logged once by the caller.</summary>
+    private static readonly MethodInfo? PostfixMethod = AccessTools.Method(typeof(ItemStackPageHealPatch), nameof(Postfix));
+
+    /// <summary>Whether the postfix is on vanilla's compose now, read from Harmony (TODO-0031). Any thread.</summary>
+    public static bool IsPatched()
+        => ComposeMethod is { } method && PostfixMethod is { } postfix && Harmony.GetPatchInfo(method) is { } info
+            && HandbookPatchOwners.HasOwn(info.Postfixes.Select(p => (p?.owner, p?.PatchMethod)), EvenBetterHandbookModSystem.HarmonyId,
+                m => m == postfix);
+
+    /// <summary>
+    /// Installs the postfix (main thread), or installs it again when another mod removed it. Returns whether it is in place; a failure is
+    /// logged once by the caller.
+    /// </summary>
     public static bool EnsurePatched(Harmony harmony, ILogger logger)
     {
-        if (installed)
+        if (installed && IsPatched())
         {
             return true;
         }

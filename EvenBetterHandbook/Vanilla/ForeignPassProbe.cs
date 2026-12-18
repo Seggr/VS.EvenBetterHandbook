@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Reflection;
 using EvenBetterHandbook.Core;
 using HarmonyLib;
@@ -65,7 +66,8 @@ internal static class ForeignPassProbe
             }
             lock (Gate)
             {
-                if (Owners.ContainsKey(method))
+                // Remembered and still there (TODO-0031: another mod's UnpatchAll(null) may have removed the probe).
+                if (Owners.ContainsKey(method) && IsProbed(method))
                 {
                     continue;
                 }
@@ -92,6 +94,12 @@ internal static class ForeignPassProbe
             }
         }
     }
+
+    /// <summary>Whether a probe of ours is on <paramref name="method"/> now, read from Harmony.</summary>
+    private static bool IsProbed(MethodInfo method)
+        => Harmony.GetPatchInfo(method) is { } info
+            && HandbookPatchOwners.HasOwn(info.Prefixes.Select(p => (p?.owner, p?.PatchMethod)), EvenBetterHandbookModSystem.HarmonyId,
+                m => m.DeclaringType == typeof(ForeignPassProbe));
 
     /// <summary>EvenBetterHandbook unpatched its Harmony id: the probes are gone.</summary>
     public static void OnUnpatched()

@@ -156,4 +156,91 @@ public sealed class HandbookPatchOwnersTests
         Assert.False(HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(false, null));
         Assert.False(HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(false, System.Array.Empty<(string?, bool, bool)>()));
     }
+
+    // ---- HasOwn --------------------------------------------------------------------------------------------------------------------
+
+    private sealed class Patch(string name)
+    {
+        public string Name { get; } = name;
+    }
+
+    private static readonly Patch Ours = new("Ours");
+    private static readonly Patch Theirs = new("Theirs");
+
+    private static bool IsOursPatch(Patch patch) => ReferenceEquals(patch, Ours);
+
+    [Fact]
+    public void HasOwnFindsOurPatchAmongOthers()
+    {
+        (string?, Patch?)[] patches = { ("othermod", Theirs), (null, null), (Own, Ours), ("othermod", Ours) };
+        Assert.True(HandbookPatchOwners.HasOwn(patches, Own, IsOursPatch));
+    }
+
+    [Fact]
+    public void HasOwnOfANullOrEmptyListIsFalse()
+    {
+        int calls = 0;
+        Assert.False(HandbookPatchOwners.HasOwn<Patch>(null, Own, _ => { calls++; return true; }));
+        Assert.False(HandbookPatchOwners.HasOwn(System.Array.Empty<(string?, Patch?)>(), Own, _ => { calls++; return true; }));
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public void HasOwnSkipsANullPatchMethodWithoutCallingThePredicate()
+    {
+        int calls = 0;
+        (string?, Patch?)[] patches = { (Own, null), (Own, null) };
+        Assert.False(HandbookPatchOwners.HasOwn(patches, Own, _ => { calls++; return true; }));
+        Assert.Equal(0, calls);
+    }
+
+    [Theory]
+    [InlineData("othermod")]
+    [InlineData("EvenBetterHandbook")] // another casing is another Harmony id
+    [InlineData("evenbetterhandbook ")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void HasOwnIgnoresOurMethodUnderAnotherOwner(string? owner)
+    {
+        int calls = 0;
+        (string?, Patch?)[] patches = { (owner, Ours) };
+        Assert.False(HandbookPatchOwners.HasOwn(patches, Own, p => { calls++; return IsOursPatch(p); }));
+        Assert.Equal(0, calls); // the owner is checked before the predicate
+    }
+
+    [Fact]
+    public void HasOwnNeedsThePredicateToAcceptTheMethod()
+    {
+        // Our Harmony id, but another of our patches (e.g. a different method of ours on the same original).
+        (string?, Patch?)[] patches = { (Own, Theirs), (Own, new Patch("Ours")) };
+        Assert.False(HandbookPatchOwners.HasOwn(patches, Own, IsOursPatch));
+        Assert.True(HandbookPatchOwners.HasOwn(patches, Own, p => p.Name == "Ours"));
+    }
+
+    [Fact]
+    public void HasOwnStopsAtTheFirstMatch()
+    {
+        var seen = new System.Collections.Generic.List<string>();
+        (string?, Patch?)[] patches = { (Own, Theirs), (Own, Ours), (Own, new Patch("After")) };
+        Assert.True(HandbookPatchOwners.HasOwn(patches, Own, p => { seen.Add(p.Name); return IsOursPatch(p); }));
+        Assert.Equal(new[] { "Theirs", "Ours" }, seen);
+    }
+
+    [Fact]
+    public void HasOwnEnumeratesALazySequence()
+    {
+        static System.Collections.Generic.IEnumerable<(string?, Patch?)> Lazy()
+        {
+            yield return ("othermod", Ours);
+            yield return (Own, Ours);
+        }
+        Assert.True(HandbookPatchOwners.HasOwn(Lazy(), Own, IsOursPatch));
+    }
+
+    [Fact]
+    public void HasOwnRejectsANullPredicate()
+    {
+        Assert.Throws<System.ArgumentNullException>(() => HandbookPatchOwners.HasOwn(new (string?, Patch?)[] { (Own, Ours) }, Own, null!));
+        Assert.Throws<System.ArgumentNullException>(() => HandbookPatchOwners.HasOwn<Patch>(null, Own, null!));
+    }
 }

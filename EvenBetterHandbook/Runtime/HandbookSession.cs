@@ -65,6 +65,9 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             store = shardStore;
             // DES-0003 step 2: the recipe ingredient cache lives in the handbook cache's context directory.
             Builder.ValstacksWriter = shardStore.BeginWriteValstacks;
+            // DES-0003 step 4: the recipe component cache lives there too.
+            Builder.ComponentsReader = shardStore.ReadComponents;
+            Builder.ComponentsWriter = shardStore.BeginWriteComponents;
         }
     }
 

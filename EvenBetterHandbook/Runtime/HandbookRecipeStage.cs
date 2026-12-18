@@ -40,10 +40,24 @@ internal sealed class HandbookRecipeStage
 
     /// <summary>What the worker needs, read on the main thread when the stage starts.</summary>
     public sealed record Input(long BuildId, ItemStack[] AllStacks, List<CookingRecipe> Meals, CookingRecipe[]? ExistingPies,
-        HashSet<string> ExistingKeys, HandbookStackFingerprints? Prints, HandbookValstacksCache? Cache, ulong? MatchingKey, bool VanillaMatching);
+        HashSet<string> ExistingKeys, HandbookStackFingerprints? Prints, HandbookValstacksCache? Cache, ulong? MatchingKey, bool VanillaMatching,
+        AcaInput? Aca = null);
+
+    /// <summary>
+    /// The A Culinary Artillery pre-fill (TODO-0025; <see cref="AcaHandbookCompat"/>): ACA's resolve, the recipes its page list postfix
+    /// makes ObjectCache entries for (its order), and the pre-fill's own matching cache with its key (null: matched in full, not stored).
+    /// </summary>
+    public sealed record AcaInput(Action<CookingRecipeIngredient, IWorldAccessor, string> Resolve, List<CookingRecipe> Recipes,
+        HandbookValstacksCache? Cache, ulong? MatchingKey);
 
     /// <summary>What the worker hands to the main thread, in order.</summary>
     public abstract record Message(long BuildId);
+
+    /// <summary>
+    /// An ObjectCache entry ACA's page list postfix would make (TODO-0025), matched as it does: put in place with <c>GetOrCreate</c> (an
+    /// existing entry is kept) before the foreign pass, so ACA's <c>GetOrCreate</c> finds it.
+    /// </summary>
+    public sealed record Prefill(long BuildId, string Key, Dictionary<CookingRecipeIngredient, HashSet<ItemStack>> Valstacks) : Message(BuildId);
 
     /// <summary>The pie recipes (first message). <paramref name="Created"/>: made now (the main thread puts them into the ObjectCache).</summary>
     public sealed record PieRecipes(long BuildId, CookingRecipe[] Recipes, bool Created, Exception? Error) : Message(BuildId);
@@ -55,8 +69,12 @@ internal sealed class HandbookRecipeStage
     public sealed record Recipe(long BuildId, CookingRecipe Source, bool Pie, GuiHandbookMealRecipePage? Page, string Key,
         Dictionary<CookingRecipeIngredient, HashSet<ItemStack>>? Valstacks, Exception? Error) : Message(BuildId);
 
-    /// <summary>The worker ended (last message): its counts and the matching cache to store (null: nothing to store).</summary>
-    public sealed record Finished(long BuildId, Stats Counts, HandbookValstacksCache? NewCache, Exception? Error) : Message(BuildId);
+    /// <summary>
+    /// The worker ended (last message): its counts and the matching caches to store (null: nothing to store): the meal / pie one and the
+    /// ACA pre-fill's.
+    /// </summary>
+    public sealed record Finished(long BuildId, Stats Counts, HandbookValstacksCache? NewCache, Exception? Error,
+        HandbookValstacksCache? NewAcaCache = null) : Message(BuildId);
 
     /// <summary>The worker's counts and times (ms).</summary>
     public sealed class Stats
@@ -75,6 +93,19 @@ internal sealed class HandbookRecipeStage
         public bool Vanilla { get; set; }
         public string Cache { get; set; } = "off";
         public bool CacheWritten { get; set; }
+
+        // The ACA pre-fill (TODO-0025).
+        public bool Aca { get; set; }
+        public int AcaRecipes { get; set; }
+        public int AcaPrefilled { get; set; }
+        public int AcaSkipped { get; set; }
+        public int AcaFailed { get; set; }
+        public long AcaMs { get; set; }
+        public int AcaRestored { get; set; }
+        public int AcaFull { get; set; }
+        public string AcaCache { get; set; } = "off";
+        public bool AcaCacheWritten { get; set; }
+        public string? AcaError { get; set; }
     }
 
     private readonly ICoreClientAPI capi;
@@ -114,6 +145,7 @@ internal sealed class HandbookRecipeStage
     {
         var watch = Stopwatch.StartNew();
         HandbookValstacksCache? newCache = null;
+        HandbookValstacksCache? newAcaCache = null;
         Exception? failure = null;
         try
         {
@@ -180,6 +212,20 @@ internal sealed class HandbookRecipeStage
                 newCache = HandbookValstacksCache.ContentEquals(built, input.Cache) ? null : built;
                 stats.CacheWritten = newCache is not null;
             }
+            if (input.Aca is { } aca)
+            {
+                // Every key the meal and pie part took (or the game's cache held) is ACA's GetOrCreate's to find, not to make.
+                var taken = new HashSet<string>(input.ExistingKeys, StringComparer.Ordinal);
+                foreach (CookingRecipe meal in input.Meals)
+                {
+                    taken.Add(VanillaHandbook.ValstacksKeyPrefix + meal?.Code);
+                }
+                foreach (CookingRecipe pie in pies)
+                {
+                    taken.Add(VanillaHandbook.ValstacksKeyPrefix + pie?.Code);
+                }
+                newAcaCache = RunAca(aca, taken);
+            }
         }
         catch (Exception ex)
         {
@@ -188,7 +234,79 @@ internal sealed class HandbookRecipeStage
         stats.WorkerMs = watch.ElapsedMilliseconds;
         if (!cancel.IsCancellationRequested)
         {
-            queue.Enqueue(new Finished(input.BuildId, stats, newCache, failure));
+            queue.Enqueue(new Finished(input.BuildId, stats, newCache, failure, newAcaCache));
+        }
+    }
+
+    /// <summary>
+    /// The ACA pre-fill (TODO-0025): per recipe of ACA's sequence, in its order, the entry its <c>CreateCachedMealRecipeStacks</c> would make
+    /// (none for a recipe without ingredients; a key already taken, by the meal / pie part, the game's cache or an earlier recipe of the
+    /// sequence, is skipped like its <c>GetOrCreate</c> would find it), matched like it does: ACA's resolve, vanilla's matching body (with
+    /// the pre-fill's own incremental cache). A recipe whose matching fails is left to ACA. Returns the pre-fill's cache to store, or null.
+    /// </summary>
+    private HandbookValstacksCache? RunAca(AcaInput aca, HashSet<string> taken)
+    {
+        long started = Stopwatch.GetTimestamp();
+        stats.Aca = true;
+        stats.AcaRecipes = aca.Recipes.Count;
+        HandbookValstacksPlanner? planner = null;
+        if (input.Prints is { } prints && aca.MatchingKey is { } key && prints.Fingerprints.Length == input.AllStacks.Length)
+        {
+            planner = new HandbookValstacksPlanner(aca.Cache, key, prints.Fingerprints);
+            stats.AcaCache = aca.Cache is null ? "none" : planner.CacheUsable ? "used" : "stale";
+        }
+        bool complete = planner is not null;
+        var results = new List<(string Code, IReadOnlyList<(ulong Hash, IReadOnlyList<HandbookValstackMatch> Matches)> Ingredients)>();
+        try
+        {
+            foreach (CookingRecipe recipe in aca.Recipes)
+            {
+                if (cancel.IsCancellationRequested || capi.IsShuttingDown)
+                {
+                    return null;
+                }
+                if (recipe?.Ingredients is null)
+                {
+                    continue;
+                }
+                string entryKey = VanillaHandbook.ValstacksKeyPrefix + recipe.Code;
+                if (!taken.Add(entryKey))
+                {
+                    if (input.ExistingKeys.Contains(entryKey))
+                    {
+                        // A rebuild: ACA's entry of the last build is still there; the cache would miss it.
+                        complete = false;
+                    }
+                    stats.AcaSkipped++;
+                    continue;
+                }
+                Dictionary<CookingRecipeIngredient, HashSet<ItemStack>> valstacks;
+                try
+                {
+                    valstacks = Match(recipe, planner, results, aca.Resolve, acaCounts: true);
+                }
+                catch (Exception ex)
+                {
+                    complete = false;
+                    stats.AcaFailed++;
+                    stats.AcaError ??= recipe.Code + ": " + ex.GetType().Name + ": " + ex.Message;
+                    continue;
+                }
+                stats.AcaPrefilled++;
+                queue.Enqueue(new Prefill(input.BuildId, entryKey, valstacks));
+            }
+            if (complete && planner is not null && aca.MatchingKey is { } matchingKey)
+            {
+                HandbookValstacksCache built = planner.Build(matchingKey, results);
+                HandbookValstacksCache? changed = HandbookValstacksCache.ContentEquals(built, aca.Cache) ? null : built;
+                stats.AcaCacheWritten = changed is not null;
+                return changed;
+            }
+            return null;
+        }
+        finally
+        {
+            stats.AcaMs = Ms(Stopwatch.GetTimestamp() - started);
         }
     }
 
@@ -243,7 +361,8 @@ internal sealed class HandbookRecipeStage
             }
             else if (done.Add(key))
             {
-                valstacks = Match(recipe, planner, results);
+                valstacks = Match(recipe, planner, results, VanillaHandbook.ResolveIngredient
+                    ?? throw new MissingMethodException("CookingRecipeIngredient", "Resolve"), acaCounts: false);
                 stats.RecipesMatched++;
             }
             // A second recipe of the same code: vanilla's GetOrCreate returns the first one's entry; nothing to do.
@@ -265,12 +384,13 @@ internal sealed class HandbookRecipeStage
     /// copies of the handbook stacks in stack order (stored matches for stacks whose fingerprint is known, <c>GetMatchingStack</c> for the
     /// others or for all), the null entry of an optional ingredient, and the clone of the ingredient as key. The ingredients' matches go
     /// into <paramref name="results"/> for the cache (a recipe whose ingredient cannot be hashed is left out: matched in full next time).
+    /// <paramref name="resolve"/>: vanilla's <c>Resolve</c> (its patches run), or ACA's reverse patch for the ACA pre-fill
+    /// (<paramref name="acaCounts"/>: its counts).
     /// </summary>
     private Dictionary<CookingRecipeIngredient, HashSet<ItemStack>> Match(CookingRecipe recipe, HandbookValstacksPlanner? planner,
-        List<(string Code, IReadOnlyList<(ulong Hash, IReadOnlyList<HandbookValstackMatch> Matches)> Ingredients)> results)
+        List<(string Code, IReadOnlyList<(ulong Hash, IReadOnlyList<HandbookValstackMatch> Matches)> Ingredients)> results,
+        Action<CookingRecipeIngredient, IWorldAccessor, string> resolve, bool acaCounts)
     {
-        Action<CookingRecipeIngredient, IWorldAccessor, string> resolve = VanillaHandbook.ResolveIngredient
-            ?? throw new MissingMethodException("CookingRecipeIngredient", "Resolve");
         ItemStack[] all = input.AllStacks;
         var dictionary = new Dictionary<CookingRecipeIngredient, HashSet<ItemStack>>();
         var stored = new List<(ulong Hash, IReadOnlyList<HandbookValstackMatch> Matches)>();
@@ -301,12 +421,26 @@ internal sealed class HandbookRecipeStage
             List<HandbookValstackMatch> matches;
             if (hashed && planner!.TryRestore(code, j, hash, out List<HandbookValstackMatch> known))
             {
-                stats.IngredientsRestored++;
+                if (acaCounts)
+                {
+                    stats.AcaRestored++;
+                }
+                else
+                {
+                    stats.IngredientsRestored++;
+                }
                 matches = HandbookValstacksPlanner.Merge(known, MatchStacks(ingredient, all, planner.PendingStacks, copies));
             }
             else
             {
-                stats.IngredientsFull++;
+                if (acaCounts)
+                {
+                    stats.AcaFull++;
+                }
+                else
+                {
+                    stats.IngredientsFull++;
+                }
                 matches = MatchStacks(ingredient, all, null, copies);
             }
             foreach (HandbookValstackMatch match in matches)
@@ -430,11 +564,11 @@ internal sealed class HandbookRecipeStage
     /// is done again (vanilla's body, no cache) and compared with the live entry, ingredient by ingredient, matched copies by collectible
     /// code, class, size and attributes in order. Returns the counts and the first differing recipe codes.
     /// </summary>
+    /// <paramref name="resolve"/>: the resolve the entries were made with (vanilla's; ACA's reverse patch for ACA's entries).
     public static (int Recipes, int Mismatches, List<string> Codes) Verify(ICoreClientAPI capi, IReadOnlyList<CookingRecipe> recipes, ItemStack[] all,
-        IReadOnlyDictionary<string, Dictionary<CookingRecipeIngredient, HashSet<ItemStack>>> live, CancellationToken cancel)
+        IReadOnlyDictionary<string, Dictionary<CookingRecipeIngredient, HashSet<ItemStack>>> live, CancellationToken cancel,
+        Action<CookingRecipeIngredient, IWorldAccessor, string> resolve)
     {
-        Action<CookingRecipeIngredient, IWorldAccessor, string> resolve = VanillaHandbook.ResolveIngredient
-            ?? throw new MissingMethodException("CookingRecipeIngredient", "Resolve");
         var expected = new Dictionary<string, IReadOnlyList<IReadOnlyList<string?>>>(StringComparer.Ordinal);
         var actual = new Dictionary<string, IReadOnlyList<IReadOnlyList<string?>>>(StringComparer.Ordinal);
         foreach (CookingRecipe recipe in recipes)

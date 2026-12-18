@@ -22,7 +22,9 @@ namespace EvenBetterHandbook.Runtime;
 /// (<see cref="HandbookBuildPlan"/>), stepped every frame by <see cref="Step"/> within the frame budget on the MAIN thread:
 /// <list type="number">
 /// <item>Titles: the custom pages (already built by the session) with their full text, then every handbook stack by name as a
-/// <see cref="StackStubPage"/>.</item>
+/// <see cref="StackStubPage"/>: first the stacks that need the live stack, then (DES-0003 step 3) those whose page the handbook cache's
+/// reuse plan reuses, from the cached page code, flags and title (same entry, no name computed). The recipe worker starts between the two
+/// passes when its inputs allow (TODO-0026); its results are only taken in the recipe stage.</item>
 /// <item>Recipes: vanilla's meal recipe pages (cooking recipes without <c>CooksInto</c>) and pie pages (<c>handbookpierecipes</c> via
 /// <c>BlockPie.GetHandbookRecipes</c>), each with its matched ingredient stacks (vanilla's <c>CreateCachedMealRecipeStacks</c>), built on
 /// a worker thread like vanilla did (<see cref="HandbookRecipeStage"/>; DES-0003 step 2), incremental with the recipe ingredient cache of
@@ -86,16 +88,19 @@ internal sealed class HandbookBuilder : IDisposable
     private bool recipeFinished;
     private long recipeStartedMs;
     private int recipePages;
+    private bool recipeStageEntered;
+    private int acaPrefilled;
     private (string Directory, ulong ContextHash)? valstacksTarget;
 
     /// <summary>
-    /// Writes a recipe ingredient matching cache to the handbook cache's context directory (set by the session when the cache is on;
-    /// <see cref="HandbookShardStore.BeginWriteValstacks"/>). Main thread.
+    /// Writes a recipe ingredient matching cache (directory, context hash, file name, cache) to the handbook cache's context directory
+    /// (set by the session when the cache is on; <see cref="HandbookShardStore.BeginWriteValstacks"/>). Main thread.
     /// </summary>
-    public Action<string, ulong, HandbookValstacksCache>? ValstacksWriter { get; set; }
+    public Action<string, ulong, string, HandbookValstacksCache>? ValstacksWriter { get; set; }
 
-    // Load timings: the main thread's work per stage this build (Stopwatch ticks, Step only).
+    // Load timings: the main thread's work per stage this build (Stopwatch ticks, Step only) and the frames it ran in.
     private readonly long[] stageWork = new long[16];
+    private readonly int[] stageFrames = new int[16];
 
     // Item pages.
     // Factory: the page was made from the cached texts without the constructor; FactoryError: making it so failed (the constructor
@@ -192,7 +197,17 @@ internal sealed class HandbookBuilder : IDisposable
 
     // Recipe component index.
     private sealed record ComponentResult(HandbookComponentScan Scan, long BuildId, HandbookComponentIndex? Index, string Summary, long ElapsedMs,
-        Exception? Error);
+        Exception? Error, bool FromCache = false, HandbookComponentRecipes? NewCache = null, (string Directory, ulong ContextHash)? Target = null,
+        long KeyMs = 0);
+
+    /// <summary>
+    /// Reads the recipe component cache of a context directory (directory, context hash; the component scan's thread) and writes one
+    /// (directory, context hash, links; main thread). Set by the session when the handbook cache is on (DES-0003 step 4).
+    /// </summary>
+    public System.Func<string, ulong, HandbookComponentRecipes?>? ComponentsReader { get; set; }
+
+    /// <inheritdoc cref="ComponentsReader"/>
+    public Action<string, ulong, HandbookComponentRecipes>? ComponentsWriter { get; set; }
     private HandbookComponentIndex? components;
     // componentScan (the current scan) and componentResult are written under componentGate: a scan thread publishes its result only while
     // it is still the current scan, so a cancelled scan finishing late can never overwrite or stand in for the next scan's slot.
@@ -558,8 +573,17 @@ internal sealed class HandbookBuilder : IDisposable
         recipeFinished = false;
         recipeStartedMs = 0;
         recipePages = 0;
+        recipeStageEntered = false;
+        acaPrefilled = 0;
         valstacksTarget = null;
         Array.Clear(stageWork);
+        Array.Clear(stageFrames);
+        Array.Clear(titleCounts);
+        Array.Clear(titleTicks);
+        titleDone = new bool[stacks.Length];
+        titled = 0;
+        seedCursor = 0;
+        titlesLiveDone = false;
         lock (foreignGate)
         {
             foreignResult = null;
@@ -661,6 +685,7 @@ internal sealed class HandbookBuilder : IDisposable
             if ((uint)stage < (uint)stageWork.Length)
             {
                 stageWork[(int)stage] += Stopwatch.GetTimestamp() - stepStarted;
+                stageFrames[(int)stage]++;
             }
         }
         catch (Exception ex)
@@ -681,10 +706,19 @@ internal sealed class HandbookBuilder : IDisposable
 
     // ---------- titles ----------
 
+    /// <summary>
+    /// The titles stage: the custom pages with their full text, then a name-only stub entry per handbook stack, in two passes over the
+    /// stacks. Pass 1 makes the stubs that need the live stack (vanilla's page code and the stack's name); a stack whose page the handbook
+    /// cache's reuse plan reuses (DES-0003 step 3: its fingerprint is unchanged, so the cached page code, flags and title are what the live
+    /// stack would give) is left to pass 2, which makes its stub from the cached values without touching the stack. Once pass 1 is done no
+    /// main-thread work of this stage reads a handbook stack any more, so the recipe worker (which matches every handbook stack) may start
+    /// (TODO-0026). Before the plan arrived every stack is done live, as without the cache.
+    /// </summary>
     private void StepTitles(long deadline)
     {
         batchGeneration = Plan.Generation;
         IReadOnlyList<GuiHandbookPage> custom = pages.CustomPages;
+        long started = Stopwatch.GetTimestamp();
         while (cursor < 0)
         {
             int index = custom.Count + cursor;
@@ -696,68 +730,189 @@ internal sealed class HandbookBuilder : IDisposable
             }
             if (Stopwatch.GetTimestamp() > deadline)
             {
+                titleTicks[TitleCustom] += Stopwatch.GetTimestamp() - started;
                 Progress(custom.Count + cursor);
                 return;
             }
         }
+        if (custom.Count > 0 && titleCounts[TitleCustom] == 0)
+        {
+            titleCounts[TitleCustom] = custom.Count;
+            titleTicks[TitleCustom] += Stopwatch.GetTimestamp() - started;
+        }
+        // Pass 1: the stubs that need the live stack.
         while (cursor < stacks.Length)
         {
             int index = cursor++;
-            ItemStack stack = stacks[index];
-            if (stack?.Collectible is not null)
+            if (titleDone[index] || TitleSeed(index) is not null)
             {
-                try
-                {
-                    // A stub from the index cache is indexed with its cached full text already; and a page that does not own its code
-                    // (a later stack with the same page code was registered from the cache) must not replace that entry with a name.
-                    if (pages.AddStub(index, stack) is { } page && page is not StackStubPage { FromCache: true }
-                        && ReferenceEquals(pages.Get(page.PageCode), page) && Entry(page, HandbookOrder.Stack(index)) is { } entry)
-                    {
-                        batcher.Add(entry);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    LogFailure("the stack " + stack.Collectible.Code, ex);
-                }
+                continue;
             }
+            TitleStack(index, null);
             if (Stopwatch.GetTimestamp() > deadline)
             {
-                Progress(custom.Count + cursor);
+                Progress(custom.Count + titled);
+                return;
+            }
+        }
+        if (!titlesLiveDone)
+        {
+            titlesLiveDone = true;
+            HandbookLoadTimings.Metric(Plan.Builds, "titlesLive", SinceBuildStartMs, titleCounts[TitleLive], TicksMs(titleTicks[TitleLive]));
+        }
+        TryStartRecipes();
+        // Pass 2: the stubs made from the handbook cache's values.
+        while (seedCursor < stacks.Length)
+        {
+            int index = seedCursor++;
+            if (titleDone[index])
+            {
+                continue;
+            }
+            TitleStack(index, TitleSeed(index));
+            if (Stopwatch.GetTimestamp() > deadline)
+            {
+                Progress(custom.Count + titled);
                 return;
             }
         }
         batcher.Flush();
         indexer.EnqueueMilestone(HandbookSearchPhase.TitlesReady);
-        logger.Notification("[EvenBetterHandbook] {0} page names indexed in {1} ms (build {2}); recipes and item pages follow.",
-            custom.Count + stacks.Length, SinceBuildStartMs, Plan.Builds);
+        logger.Notification("[EvenBetterHandbook] {0} page names indexed in {1} ms (build {2}; {3} stacks named live, {4} from the handbook cache, {5} cached already); recipes and item pages follow.",
+            custom.Count + stacks.Length, SinceBuildStartMs, Plan.Builds, titleCounts[TitleLive], titleCounts[TitleSeeded], titleCounts[TitleCached]);
         HandbookLoadTimings.Metric(Plan.Builds, "names", SinceBuildStartMs, custom.Count + stacks.Length);
         // The titles stage's main-thread work (this frame's share is added after the step returns, so up to one frame budget is missing).
         HandbookLoadTimings.Metric(Plan.Builds, "titles", SinceBuildStartMs, custom.Count + stacks.Length,
             StageWorkMs(HandbookBuildStage.Titles) + (Stopwatch.GetTimestamp() - (deadline - budgetTicks)) * 1000 / Stopwatch.Frequency);
+        // Load timings (DES-0003 step 3): where the titles work went (custom pages; stacks named live, from the cache's values, or skipped
+        // because the cache's stub holds them already) and over how many frames the stage ran (the frame budget slices it).
+        HandbookLoadTimings.Metric(Plan.Builds, "titlesCustom", SinceBuildStartMs, titleCounts[TitleCustom], TicksMs(titleTicks[TitleCustom]));
+        HandbookLoadTimings.Metric(Plan.Builds, "titlesSeeded", SinceBuildStartMs, titleCounts[TitleSeeded], TicksMs(titleTicks[TitleSeeded]));
+        HandbookLoadTimings.Metric(Plan.Builds, "titlesCached", SinceBuildStartMs, titleCounts[TitleCached], TicksMs(titleTicks[TitleCached]));
+        StageFramesMetric("titlesFrames", HandbookBuildStage.Titles);
         Plan.TitlesDone();
         cursor = 0;
         Revision++;
     }
 
+    // Titles stage counts / work per kind (load timings).
+    private const int TitleCustom = 0;
+    private const int TitleLive = 1;
+    private const int TitleSeeded = 2;
+    private const int TitleCached = 3;
+    private readonly int[] titleCounts = new int[4];
+    private readonly long[] titleTicks = new long[4];
+    private bool[] titleDone = Array.Empty<bool>();
+    private int titled;
+    private int seedCursor;
+    private bool titlesLiveDone;
+
+    /// <summary>
+    /// The cached entry the stub of stack <paramref name="index"/> may be made from (DES-0003 step 3): the reuse plan reuses the stack's
+    /// page (its fingerprint is unchanged) and its cached entry is an item page entry under the stack's page code with a title. Null without
+    /// a plan, for a full rebuild (it ignores the plan) or any other decision.
+    /// </summary>
+    private HandbookEntry? TitleSeed(int index)
+        => !fullRebuild && ReusePlan is not null && TryGetStackDecision(index, out HandbookPageDecision decision)
+            && decision.Action == HandbookReuseAction.Reuse && decision.Cached?.Entry is { IsItemPage: true } cached && cached.Title is not null
+            && string.Equals(cached.Key, decision.PageCode, StringComparison.Ordinal)
+                ? cached
+                : null;
+
+    /// <summary>
+    /// The stub of stack <paramref name="index"/> and its name-only entry: made from <paramref name="seed"/> (the cached values) or from
+    /// the live stack. A stub from the index cache is indexed with its cached full text already; and a page that does not own its code (a
+    /// later stack with the same page code was registered from the cache) must not replace that entry with a name.
+    /// </summary>
+    private void TitleStack(int index, HandbookEntry? seed)
+    {
+        titleDone[index] = true;
+        titled++;
+        ItemStack stack = stacks[index];
+        if (stack?.Collectible is null)
+        {
+            return;
+        }
+        long started = Stopwatch.GetTimestamp();
+        int kind = seed is null ? TitleLive : TitleSeeded;
+        try
+        {
+            GuiHandbookPage? page = seed is not null
+                ? pages.AddSeededStub(index, stack, seed.Key, seed.IsDuplicate, seed.SearchWeight - 1f, seed.Title)
+                : pages.AddStub(index, stack);
+            if (page is StackStubPage { FromCache: true })
+            {
+                kind = TitleCached;
+            }
+            else if (page is not null && ReferenceEquals(pages.Get(page.PageCode), page) && Entry(page, HandbookOrder.Stack(index)) is { } entry)
+            {
+                batcher.Add(entry);
+            }
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the stack " + stack.Collectible.Code, ex);
+        }
+        titleCounts[kind]++;
+        titleTicks[kind] += Stopwatch.GetTimestamp() - started;
+    }
+
+    private static long TicksMs(long ticks) => ticks * 1000 / Stopwatch.Frequency;
+
+    /// <summary>Load timings: over how many frames <paramref name="stage"/> ran this build (pages = frames; durMs = its main-thread work).</summary>
+    private void StageFramesMetric(string metric, HandbookBuildStage stage)
+    {
+        if ((uint)stage < (uint)stageFrames.Length)
+        {
+            HandbookLoadTimings.Metric(Plan.Builds, metric, SinceBuildStartMs, stageFrames[(int)stage], StageWorkMs(stage));
+        }
+    }
+
     // ---------- recipes ----------
+
+    /// <summary>
+    /// Starts the recipe worker as soon as its inputs allow (TODO-0026): no older build's background work runs any more and the handbook
+    /// cache load arrived (or will not: missed, off, or <see cref="StoreWaitLimitMs"/> passed). Called from the titles stage once its
+    /// live pass is done (the worker then overlaps the rest of the titles stage) and from the recipe stage. Its messages are only taken in
+    /// the recipe stage (<see cref="DrainRecipes"/>), so the ObjectCache entries are still all in place before any item page is built or
+    /// composed by the build and before the foreign pass. Returns whether the worker runs. Main thread.
+    /// </summary>
+    private bool TryStartRecipes()
+    {
+        if (recipeStarted)
+        {
+            return true;
+        }
+        if (Volatile.Read(ref backgroundWork) > 0)
+        {
+            // An older build's item page worker or foreign pass is still finishing (cancelled): recipe pages are never made alongside.
+            return false;
+        }
+        if (storePending && SinceBuildStartMs < StoreWaitLimitMs)
+        {
+            // The recipe worker uses the handbook cache load (the stacks' fingerprints and the stored ingredient matches).
+            return false;
+        }
+        StartRecipes();
+        return true;
+    }
 
     private void StepRecipes(long deadline)
     {
         batchGeneration = Plan.Generation;
+        if (!recipeStageEntered)
+        {
+            recipeStageEntered = true;
+            // Load timings: the recipe stage begins (durMs: how long the recipe worker ran already; 0 when it starts now or later).
+            HandbookLoadTimings.Metric(Plan.Builds, "recipeStage", SinceBuildStartMs, null, recipeStarted ? SinceBuildStartMs - recipeStartedMs : 0);
+            if (recipeStarted)
+            {
+                Plan.SetProgress(0, mealRecipes?.Count ?? 0);
+            }
+        }
         if (!recipeStarted)
         {
-            if (Volatile.Read(ref backgroundWork) > 0)
-            {
-                // An older build's item page worker or foreign pass is still finishing (cancelled): recipe pages are never made alongside.
-                return;
-            }
-            if (storePending && SinceBuildStartMs < StoreWaitLimitMs)
-            {
-                // The recipe worker uses the handbook cache load (the stacks' fingerprints and the stored ingredient matches).
-                return;
-            }
-            StartRecipes();
+            TryStartRecipes();
             return;
         }
         DrainRecipes(deadline);
@@ -785,6 +940,7 @@ internal sealed class HandbookBuilder : IDisposable
         HandbookLoadTimings.Metric(Plan.Builds, "recipes", SinceBuildStartMs, recipePages, SinceBuildStartMs - recipeStartedMs);
         HandbookLoadTimings.Metric(Plan.Builds, "recipesMain", SinceBuildStartMs, recipePages,
             StageWorkMs(HandbookBuildStage.Recipes) + (Stopwatch.GetTimestamp() - (deadline - budgetTicks)) * 1000 / Stopwatch.Frequency);
+        StageFramesMetric("recipesFrames", HandbookBuildStage.Recipes);
         Plan.RecipesDone();
         StartWorker();
         StartComponents();
@@ -845,8 +1001,13 @@ internal sealed class HandbookBuilder : IDisposable
         HandbookStoreLoad? load = storeLoad is { } l && ReferenceEquals(l.StackArray, all) ? l : null;
         valstacksTarget = load is null ? null : (load.Directory, load.Context.Hash);
         var input = new HandbookRecipeStage.Input(Plan.BuildId, all, new List<CookingRecipe>(mealRecipes), existingPies, existingKeys,
-            load?.Stacks, load?.Valstacks, load?.ValstacksKey, vanilla);
-        Plan.SetProgress(0, mealRecipes.Count);
+            load?.Stacks, load?.Valstacks, load?.ValstacksKey, vanilla, AcaInput(all, load));
+        if (recipeStageEntered)
+        {
+            Plan.SetProgress(0, mealRecipes.Count);
+        }
+        // Load timings: when the recipe worker started (in the titles stage when its inputs allowed it, TODO-0026).
+        HandbookLoadTimings.Metric(Plan.Builds, "recipeStart", SinceBuildStartMs, mealRecipes.Count);
         var cancel = new CancellationTokenSource();
         recipeCancel = cancel;
         var thread = new Thread(() =>
@@ -881,6 +1042,51 @@ internal sealed class HandbookBuilder : IDisposable
             throw;
         }
         Revision++;
+    }
+
+    /// <summary>
+    /// What the recipe worker needs for the A Culinary Artillery pre-fill (TODO-0025), or null: no foreign pass will run, ACA's page list
+    /// postfix is not there or not of the expected shape (<see cref="AcaHandbookCompat.Detect"/>; logged once, Notification), or its
+    /// <c>handbookallstacks</c> is not the build's array (then ACA makes no entries itself either). Main thread.
+    /// </summary>
+    private HandbookRecipeStage.AcaInput? AcaInput(ItemStack[] all, HandbookStoreLoad? load)
+    {
+        try
+        {
+            if (VanillaHandbook.CreatePagesMethod is null || !ForeignPagePass.Needed() || !config.RunForeignPagePatches)
+            {
+                return null;
+            }
+            if (AcaHandbookCompat.Detect(out string? reason) is not { } aca)
+            {
+                if (reason is not null && once.First("aca-prefill-shape"))
+                {
+                    logger.Notification("[EvenBetterHandbook] A Culinary Artillery's handbook page patch is not of the shape EvenBetterHandbook knows ({0}); its recipe ingredient entries are not made ahead, it matches them itself in the foreign pass.",
+                        reason);
+                }
+                return null;
+            }
+            if (VanillaHandbook.AllStacks(capi) is not { Length: > 0 } cached || !ReferenceEquals(cached, all))
+            {
+                return null;
+            }
+            List<CookingRecipe> recipes = aca.Sequence(capi);
+            if (once.First("aca-prefill-on"))
+            {
+                logger.Notification("[EvenBetterHandbook] A Culinary Artillery ({0}) patches the handbook page list: the recipe ingredient entries its patch makes ({1} recipes) are made on the recipe worker before the foreign pass, the way it makes them, so its patch finds them.",
+                    AcaHandbookCompat.HarmonyId, recipes.Count);
+            }
+            return new HandbookRecipeStage.AcaInput(aca.Resolve, recipes, load?.AcaValstacks, load?.AcaValstacksKey);
+        }
+        catch (Exception ex)
+        {
+            if (once.First("aca-prefill-failed"))
+            {
+                logger.Notification("[EvenBetterHandbook] A Culinary Artillery's recipe ingredient entries are not made ahead (it matches them itself in the foreign pass): {0}",
+                    ex.Message);
+            }
+            return null;
+        }
     }
 
     /// <summary>
@@ -942,6 +1148,14 @@ internal sealed class HandbookBuilder : IDisposable
                     }
                     Plan.SetProgress(Plan.Done + 1, Plan.Total);
                     break;
+                case HandbookRecipeStage.Prefill prefill:
+                    // ACA's entry (TODO-0025): in place before the foreign pass, where ACA's GetOrCreate finds it.
+                    lock (capi.ObjectCache)
+                    {
+                        ObjectCacheUtil.GetOrCreate(capi, prefill.Key, () => prefill.Valstacks);
+                    }
+                    acaPrefilled++;
+                    break;
                 case HandbookRecipeStage.Finished finished:
                     FinishRecipes(finished);
                     break;
@@ -965,7 +1179,19 @@ internal sealed class HandbookBuilder : IDisposable
         HandbookRecipeStage.Stats counts = finished.Counts;
         if (finished.NewCache is { } cache && valstacksTarget is { } target && ValstacksWriter is { } writer)
         {
-            writer(target.Directory, target.ContextHash, cache);
+            writer(target.Directory, target.ContextHash, HandbookValstacksFormat.FileName, cache);
+        }
+        if (finished.NewAcaCache is { } acaCache && valstacksTarget is { } acaTarget && ValstacksWriter is { } acaWriter)
+        {
+            acaWriter(acaTarget.Directory, acaTarget.ContextHash, HandbookValstacksFormat.AcaFileName, acaCache);
+        }
+        if (counts.Aca)
+        {
+            logger.Notification("[EvenBetterHandbook] A Culinary Artillery's page list patch: {0} of its {1} recipe ingredient entries made on the recipe worker in {2} ms ({3} ingredients from its recipe cache ({4}), {5} matched in full; {6} taken already{7}{8}), {9} put in place before the foreign pass.",
+                counts.AcaPrefilled, counts.AcaRecipes, counts.AcaMs, counts.AcaRestored, counts.AcaCache, counts.AcaFull, counts.AcaSkipped,
+                counts.AcaFailed > 0 ? "; " + counts.AcaFailed + " left to it, first: " + counts.AcaError : "",
+                counts.AcaCacheWritten ? "; its recipe cache updated" : "", acaPrefilled);
+            HandbookLoadTimings.Metric(Plan.Builds, "acaPrefill", SinceBuildStartMs, counts.AcaPrefilled, counts.AcaMs);
         }
         logger.Notification("[EvenBetterHandbook] {0} meal and {1} pie recipe pages built on the recipe worker in {2} ms (pie recipes {3} ms, pages {4} ms, ingredient matching {5} ms for {6} recipes: {7} ingredients from the recipe cache ({8}; {9} stacks matched again each), {10} matched in full{11}{12}), {13} ms after build {14} started.",
             counts.Meals, counts.Pies, counts.WorkerMs, counts.PieMs, counts.PagesMs, counts.MatchingMs, counts.RecipesMatched, counts.IngredientsRestored,
@@ -1036,13 +1262,50 @@ internal sealed class HandbookBuilder : IDisposable
                 live[key] = entry;
             }
         }
+        // ACA's entries (TODO-0025): every other key of its page list patch's sequence, matched again the way it matches (its resolve).
+        AcaHandbookCompat? aca = AcaHandbookCompat.Detect(out _);
+        var acaRecipes = new List<CookingRecipe>();
+        var acaLive = new Dictionary<string, Dictionary<CookingRecipeIngredient, HashSet<ItemStack>>>(StringComparer.Ordinal);
+        if (aca is not null)
+        {
+            try
+            {
+                foreach (CookingRecipe recipe in aca.Sequence(capi))
+                {
+                    string key = VanillaHandbook.ValstacksKeyPrefix + recipe.Code;
+                    if (recipe.Code is not null && recipe.Ingredients is not null && !live.ContainsKey(key) && !acaLive.ContainsKey(key)
+                        && ObjectCacheUtil.TryGet<Dictionary<CookingRecipeIngredient, HashSet<ItemStack>>>(capi, key) is { } entry)
+                    {
+                        acaLive[key] = entry;
+                        acaRecipes.Add(recipe);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.Notification("[EvenBetterHandbook] recipe cache verification: A Culinary Artillery's recipes could not be read; its entries are not checked: {0}", ex.Message);
+                acaRecipes.Clear();
+                acaLive.Clear();
+            }
+        }
         int build = Plan.Builds;
         var thread = new Thread(() =>
         {
             try
             {
                 var watch = Stopwatch.StartNew();
-                (int compared, int mismatches, List<string> codes) = HandbookRecipeStage.Verify(capi, recipes, all, live, CancellationToken.None);
+                (int compared, int mismatches, List<string> codes) = HandbookRecipeStage.Verify(capi, recipes, all, live, CancellationToken.None,
+                    VanillaHandbook.ResolveIngredient!);
+                if (aca is not null && acaLive.Count > 0)
+                {
+                    (int acaCompared, int acaMismatches, List<string> acaCodes) = HandbookRecipeStage.Verify(capi, acaRecipes, all, acaLive,
+                        CancellationToken.None, aca.Resolve);
+                    logger.Notification("[EvenBetterHandbook] recipe cache verification (build {0}): {1} of A Culinary Artillery's entries matched again its way; {2} mismatches.",
+                        build, acaCompared, acaMismatches);
+                    compared += acaCompared;
+                    mismatches += acaMismatches;
+                    codes.AddRange(acaCodes);
+                }
                 string first = string.Join(", ", codes.Take(10)) + (codes.Count > 10 ? " (+" + (codes.Count - 10) + " more)" : "");
                 if (mismatches == 0)
                 {
@@ -1080,7 +1343,8 @@ internal sealed class HandbookBuilder : IDisposable
             Interlocked.Decrement(ref backgroundWork);
             throw;
         }
-        logger.Notification("[EvenBetterHandbook] recipe cache verification started: {0} recipe ingredient entries are matched again in full in the background.", live.Count);
+        logger.Notification("[EvenBetterHandbook] recipe cache verification started: {0} recipe ingredient entries ({1} of them A Culinary Artillery's) are matched again in full in the background.",
+            live.Count + acaLive.Count, acaLive.Count);
         return true;
     }
 
@@ -1149,9 +1413,10 @@ internal sealed class HandbookBuilder : IDisposable
             logger.Notification("[EvenBetterHandbook] unchanged item pages are made from the handbook cache without vanilla's item page constructor; their search text is what the item description gave with these patches when it was cached (a change of them rebuilds every page): {0}.",
                 string.Join(", ", owners));
         }
-        if (count > 0 && !healPatchTried)
+        if (count > 0 && (!healPatchTried || (healPatched && !ItemStackPageHealPatch.IsPatched())))
         {
-            // Heal on open: the pages made from the cache are checked when first composed (once per Harmony id lifetime).
+            // Heal on open: the pages made from the cache are checked when first composed (installed once per Harmony id lifetime, and
+            // again when another mod removed it, TODO-0031).
             healPatchTried = true;
             healPatched = ItemStackPageHealPatch.EnsurePatched(harmony, logger);
         }
@@ -1389,6 +1654,11 @@ internal sealed class HandbookBuilder : IDisposable
         // Other mods' recipe component sources: asked here, on the main thread; the scan maps the stacks (its own copies) to pages.
         List<HandbookComponentScan.SourceRecipe> sourced = ReadComponentSources();
         var scan = new HandbookComponentScan(capi, logger, once, cancel.Token);
+        // DES-0003 step 4: the component cache of the build's handbook cache context (its key needs the load's fingerprinter).
+        HandbookStoreLoad? load = storeLoad is { } l && ReferenceEquals(l.StackArray, list) && l.Fingerprinter is not null ? l : null;
+        HandbookFingerprinter? fingerprinter = load?.Fingerprinter;
+        (string Directory, ulong ContextHash)? target = load is null ? null : (load.Directory, load.Context.Hash);
+        System.Func<string, ulong, HandbookComponentRecipes?>? reader = ComponentsReader;
         lock (componentGate)
         {
             componentScan = scan;
@@ -1396,7 +1666,7 @@ internal sealed class HandbookBuilder : IDisposable
         }
         // A rescan after the page build is quiet: the status stays ready (Plan.ComponentsStarted refuses outside a build).
         Plan.ComponentsStarted();
-        var thread = new Thread(() => ScanComponents(buildId, scan, list, meals, pies, sourced))
+        var thread = new Thread(() => ScanComponents(buildId, scan, list, meals, pies, sourced, fingerprinter, target, reader))
         {
             IsBackground = true,
             Name = "EvenBetterHandbook components",
@@ -1420,19 +1690,106 @@ internal sealed class HandbookBuilder : IDisposable
     }
 
     /// <summary>
+    /// The debug verification of the component index (<c>.debug reloadhandbook verifycomponents</c>, DES-0003 step 4): once the build is
+    /// done and its index arrived, the recipes are scanned again on a background thread without the component cache and every page's
+    /// component text is compared with the build's; the mismatch count is logged. Returns false when it cannot start now. Main thread.
+    /// </summary>
+    public bool VerifyComponents()
+    {
+        if (disposed || Plan.Stage != HandbookBuildStage.Done || components is not { } live || componentScan is not null)
+        {
+            return false;
+        }
+        ItemStack[] list = stacks;
+        CookingRecipe[] meals = (mealRecipes ?? new List<CookingRecipe>()).ToArray();
+        CookingRecipe[] pies = (CookingRecipe[]?)pieRecipes?.Clone() ?? Array.Empty<CookingRecipe>();
+        List<HandbookComponentScan.SourceRecipe> sourced = ReadComponentSources();
+        var codes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (GuiHandbookPage page in pages.AllPages())
+        {
+            if (SafeCode(page) is { } code)
+            {
+                codes.Add(code);
+            }
+        }
+        int build = Plan.Builds;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var watch = Stopwatch.StartNew();
+                HandbookComponentScan.Outcome? outcome = new HandbookComponentScan(capi, logger, once, CancellationToken.None).Run(list, meals, pies, sourced);
+                if (outcome is null)
+                {
+                    return;
+                }
+                var differ = new List<string>();
+                foreach (string code in codes)
+                {
+                    if (!string.Equals(outcome.Index.Text(code), live.Text(code), StringComparison.Ordinal))
+                    {
+                        differ.Add(code);
+                    }
+                }
+                if (differ.Count == 0 && outcome.Index.PageCount == live.PageCount)
+                {
+                    logger.Notification("[EvenBetterHandbook] component verification (build {0}): {1} pages compared with a scan without the cache in {2} ms; 0 mismatches.",
+                        build, codes.Count, watch.ElapsedMilliseconds);
+                }
+                else
+                {
+                    logger.Warning("[EvenBetterHandbook] component verification (build {0}): {1} pages compared with a scan without the cache in {2} ms; {3} differ ({4} vs {5} pages with components), first: {6}",
+                        build, codes.Count, watch.ElapsedMilliseconds, differ.Count, live.PageCount, outcome.Index.PageCount, string.Join(", ", differ.Take(10)));
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.Warning("[EvenBetterHandbook] component verification failed: {0}", ex);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref backgroundWork);
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "EvenBetterHandbook component verification",
+            Priority = ThreadPriority.BelowNormal,
+        };
+        Interlocked.Increment(ref backgroundWork);
+        try
+        {
+            thread.Start();
+        }
+        catch (Exception)
+        {
+            Interlocked.Decrement(ref backgroundWork);
+            throw;
+        }
+        logger.Notification("[EvenBetterHandbook] component verification started: the recipes are scanned again without the cache in the background.");
+        return true;
+    }
+
+    /// <summary>
     /// Background thread: the component scan; publishes its result for the build <paramref name="buildId"/>, but only while
     /// <paramref name="scan"/> is still the current scan (a cancelled or replaced scan drops its result).
     /// </summary>
     private void ScanComponents(long buildId, HandbookComponentScan scan, ItemStack[] list, CookingRecipe[] meals, CookingRecipe[] pies,
-        List<HandbookComponentScan.SourceRecipe> sourced)
+        List<HandbookComponentScan.SourceRecipe> sourced, HandbookFingerprinter? fingerprinter, (string Directory, ulong ContextHash)? target,
+        System.Func<string, ulong, HandbookComponentRecipes?>? reader)
     {
         long started = Stopwatch.GetTimestamp();
         ComponentResult result;
         try
         {
-            HandbookComponentIndex? built = scan.Run(list, meals, pies, sourced);
-            result = new ComponentResult(scan, buildId, built, scan.Summary, (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency,
-                null);
+            HandbookComponentScan.CacheInput? cache = null;
+            if (fingerprinter is not null && target is { } context)
+            {
+                cache = new HandbookComponentScan.CacheInput(fingerprinter, reader?.Invoke(context.Directory, context.ContextHash));
+            }
+            HandbookComponentScan.Outcome? outcome = scan.Run(list, meals, pies, sourced, cache);
+            result = new ComponentResult(scan, buildId, outcome?.Index, scan.Summary, (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency,
+                null, outcome?.FromCache ?? false, outcome?.NewCache, target, scan.KeyMs);
         }
         catch (Exception ex)
         {
@@ -1494,9 +1851,16 @@ internal sealed class HandbookBuilder : IDisposable
             // Entries still in the batcher were made without the names: they must reach the index before the patch.
             batcher.Flush();
             indexer.EnqueuePatchComponents(built.Text);
-            logger.Notification("[EvenBetterHandbook] recipe component index: {0} pages with components in {1} ms ({2}), {3} ms after build {4} started.",
-                built.PageCount, result.ElapsedMs, result.Summary, SinceBuildStartMs, Plan.Builds);
-            HandbookLoadTimings.Metric(Plan.Builds, "components", SinceBuildStartMs, built.PageCount);
+            if (result.NewCache is { } links && result.Target is { } context && ComponentsWriter is { } writer)
+            {
+                writer(context.Directory, context.ContextHash, links);
+            }
+            logger.Notification("[EvenBetterHandbook] recipe component index: {0} pages with components in {1} ms ({2}; cache key {3} ms{4}), {5} ms after build {6} started.",
+                built.PageCount, result.ElapsedMs, result.Summary, result.KeyMs,
+                result.FromCache ? ", made from the component cache" : result.NewCache is not null ? ", component cache updated" : "", SinceBuildStartMs, Plan.Builds);
+            HandbookLoadTimings.Metric(Plan.Builds, "components", SinceBuildStartMs, built.PageCount, result.ElapsedMs);
+            HandbookLoadTimings.Metric(Plan.Builds, result.FromCache ? "componentsCached" : "componentsScanned", SinceBuildStartMs, built.PageCount,
+                result.KeyMs);
         }
         catch (Exception ex)
         {
@@ -1623,12 +1987,36 @@ internal sealed class HandbookBuilder : IDisposable
             }
             return false;
         }
+        // TODO-0031: the replacing prefix must be on the builder (installed, or installed again after another mod's UnpatchAll), else
+        // invoking it would run vanilla's whole page list builder in place of ours: no pass then.
+        bool patched;
+        try
+        {
+            patched = ForeignPagePass.EnsurePatched(harmony);
+        }
+        catch (Exception ex)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] installing the page list prefix failed: {0}", ex.Message);
+            patched = false;
+        }
+        if (patched && ForeignPagePass.Reinstalled && once.First("foreign-prefix-reinstalled"))
+        {
+            logger.Notification("[EvenBetterHandbook] EvenBetterHandbook's prefix on the handbook page list builder had been removed by another mod (Harmony UnpatchAll?) and was put back.");
+        }
+        if (!patched)
+        {
+            if (once.First("foreign-prefix-missing"))
+            {
+                logger.Notification("[EvenBetterHandbook] EvenBetterHandbook's prefix on the handbook page list builder is not in place and could not be put back (another mod removed Harmony patches?); {0} change the page list, which is skipped this build.",
+                    string.Join(", ", ForeignPagePass.Owners()));
+            }
+            return false;
+        }
         return true;
     }
 
     private void StartForeign()
     {
-        ForeignPagePass.EnsurePatched(harmony);
         if (HandbookLoadTimings.Active)
         {
             // Load timings: each foreign page list patch is measured on its own (per owner).
@@ -1746,6 +2134,19 @@ internal sealed class HandbookBuilder : IDisposable
         HandbookLoadTimings.Metric(Plan.Builds, "foreignStates", SinceBuildStartMs, foreignBefore.Length, StageWorkMs(HandbookBuildStage.ForeignPages));
         LogForeignOwners(result);
         IReadOnlyList<string> owners = ForeignPagePass.Owners();
+        if (result.Error is ForeignPagePass.PrefixMissingException)
+        {
+            // Removed between the start and the call: nothing ran (vanilla's body never runs in place of ours).
+            if (once.First("foreign-prefix-missing"))
+            {
+                logger.Notification("[EvenBetterHandbook] EvenBetterHandbook's prefix on the handbook page list builder was removed (another mod removed Harmony patches?); {0} change the page list, which is skipped this build.",
+                    string.Join(", ", owners));
+            }
+            ClearForeignStates();
+            Plan.ForeignPagesDone(changedList: false);
+            Finish();
+            return;
+        }
         if (result.Error is { } error || result.Result is null)
         {
             logger.Warning("[EvenBetterHandbook] other mods' handbook page patches ({0}) failed on EvenBetterHandbook's page list; their changes are left out: {1}",

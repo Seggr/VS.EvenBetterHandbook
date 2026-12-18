@@ -126,6 +126,30 @@ internal sealed class HandbookPages : IDisposable
     }
 
     /// <summary>
+    /// Registers the stub of stack <paramref name="index"/> (titles pass) from what the handbook cache knows of its page, valid while the
+    /// stack's fingerprint is unchanged (DES-0003 step 3): its page code, duplicate flag, search weight offset and search title, so neither
+    /// vanilla's page code nor the stack's name is computed. Its entry is the same name-only entry as <see cref="AddStub"/>'s. A page
+    /// already in the slot stays (returned).
+    /// </summary>
+    public GuiHandbookPage? AddSeededStub(int index, ItemStack stack, string pageCode, bool isDuplicate, float searchWeightOffset, string title)
+    {
+        if ((uint)index >= (uint)slots.Length)
+        {
+            return null;
+        }
+        if (slots[index] is { } existing)
+        {
+            return existing;
+        }
+        var stub = new StackStubPage(this, index, stack, pageCode, logger, isDuplicate, searchWeightOffset, fromCache: false, title);
+        slots[index] = stub;
+        Own(stub);
+        Register(stub, HandbookOrder.Stack(index));
+        Revision++;
+        return stub;
+    }
+
+    /// <summary>
     /// The index cache has the page <paramref name="pageCode"/> of stack <paramref name="index"/>: registers a cheap stub for it
     /// (<see cref="StackStubPage.FromCache"/>) when the slot is still empty. Returns the stub in the slot (new or the titles pass's), or
     /// null when the slot holds a real page already (its live entry beats the cached one) or the index is out of range.

@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using EvenBetterHandbook.Core;
 using EvenBetterHandbook.Search;
+using EvenBetterHandbook.Vanilla;
 using Vintagestory.API.Common;
 using Vintagestory.API.Config;
 
@@ -84,6 +85,18 @@ internal sealed class HandbookStoreLoad
     /// <summary>The matching key of this session (<see cref="HandbookFingerprinter.MatchingKey"/>), or null when it could not be made (then
     /// no recipe matching is restored or stored).</summary>
     public ulong? ValstacksKey { get; init; }
+
+    /// <summary>The A Culinary Artillery pre-fill's matching cache (TODO-0025; <see cref="HandbookValstacksFormat.AcaFileName"/>), or null.</summary>
+    public HandbookValstacksCache? AcaValstacks { get; init; }
+
+    /// <summary>
+    /// The pre-fill's matching key (<see cref="HandbookFingerprinter.AcaMatchingKey"/>), or null when ACA's page list patch is not there (or
+    /// not of the known shape) or the key could not be made.
+    /// </summary>
+    public ulong? AcaValstacksKey { get; init; }
+
+    /// <summary>The fingerprinter of this load (its memos; the component index key uses it once the load is done, DES-0003 step 4).</summary>
+    public HandbookFingerprinter? Fingerprinter { get; init; }
 }
 
 /// <summary>
@@ -255,7 +268,7 @@ internal sealed class HandbookShardStore
             CleanLegacy();
             contexts = RetainContexts(context.DirectoryName);
             ReadShards(directory, context.Hash, shards, shardFiles);
-            valstacks = ReadValstacks(directory, context.Hash);
+            valstacks = ReadValstacks(directory, context.Hash, HandbookValstacksFormat.FileName);
         }
         ulong? valstacksKey = null;
         try
@@ -267,6 +280,28 @@ internal sealed class HandbookShardStore
             if (once.First("valstacks-key-failed"))
             {
                 logger.Warning("[EvenBetterHandbook] the recipe ingredient cache key could not be made; the meal recipes are matched without the cache: {0}", ex);
+            }
+        }
+        // The A Culinary Artillery pre-fill's cache (TODO-0025): only when its page list patch is there and of the known shape.
+        HandbookValstacksCache? acaValstacks = null;
+        ulong? acaKey = null;
+        if (valstacksKey is { } baseKey && AcaHandbookCompat.Detect(out _) is { } aca)
+        {
+            try
+            {
+                acaKey = fingerprinter.AcaMatchingKey(baseKey, aca);
+                lock (Gate)
+                {
+                    acaValstacks = ReadValstacks(directory, context.Hash, HandbookValstacksFormat.AcaFileName);
+                }
+            }
+            catch (Exception ex)
+            {
+                acaKey = null;
+                if (once.First("valstacks-aca-key-failed"))
+                {
+                    logger.Warning("[EvenBetterHandbook] the A Culinary Artillery recipe ingredient cache key could not be made; its entries are matched without the cache: {0}", ex);
+                }
             }
         }
         int entries = 0;
@@ -309,6 +344,9 @@ internal sealed class HandbookShardStore
             ReadMs = readWatch.ElapsedMilliseconds,
             Valstacks = valstacks,
             ValstacksKey = valstacksKey,
+            AcaValstacks = acaValstacks,
+            AcaValstacksKey = acaKey,
+            Fingerprinter = fingerprinter,
         };
     }
 
@@ -316,9 +354,9 @@ internal sealed class HandbookShardStore
     /// Reads the meal recipe ingredient matching cache of a context directory (under <see cref="Gate"/>): null when there is none; a
     /// damaged file or one of another context / format is deleted (logged once), one that cannot be read now is kept (logged once).
     /// </summary>
-    private HandbookValstacksCache? ReadValstacks(string directory, ulong contextHash)
+    private HandbookValstacksCache? ReadValstacks(string directory, ulong contextHash, string fileName)
     {
-        string path = Path.Combine(directory, HandbookValstacksFormat.FileName);
+        string path = Path.Combine(directory, fileName);
         if (!File.Exists(path))
         {
             return null;
@@ -360,7 +398,7 @@ internal sealed class HandbookShardStore
     /// Writes the meal recipe ingredient matching cache of the context <paramref name="directory"/> / <paramref name="contextHash"/> on a
     /// background thread after every write queued before (temp file, then replace). Contains its failures (logged once).
     /// </summary>
-    public void BeginWriteValstacks(string directory, ulong contextHash, HandbookValstacksCache cache)
+    public void BeginWriteValstacks(string directory, ulong contextHash, string fileName, HandbookValstacksCache cache)
     {
         Enqueue(() =>
         {
@@ -369,7 +407,7 @@ internal sealed class HandbookShardStore
                 lock (Gate)
                 {
                     var watch = Stopwatch.StartNew();
-                    string path = Path.Combine(directory, HandbookValstacksFormat.FileName);
+                    string path = Path.Combine(directory, fileName);
                     string temp = path + ".tmp";
                     try
                     {
@@ -386,8 +424,8 @@ internal sealed class HandbookShardStore
                         TryDelete(temp);
                         throw;
                     }
-                    logger.VerboseDebug("[EvenBetterHandbook] recipe ingredient cache written: {0} recipes over {1} stack fingerprints, {2} KB in {3} ms.",
-                        cache.Recipes.Count, cache.Universe.Count, new FileInfo(path).Length / 1024, watch.ElapsedMilliseconds);
+                    logger.VerboseDebug("[EvenBetterHandbook] recipe ingredient cache {0} written: {1} recipes over {2} stack fingerprints, {3} KB in {4} ms.",
+                        fileName, cache.Recipes.Count, cache.Universe.Count, new FileInfo(path).Length / 1024, watch.ElapsedMilliseconds);
                 }
             }
             catch (Exception ex)
@@ -395,6 +433,100 @@ internal sealed class HandbookShardStore
                 if (once.First("valstacks-write-failed"))
                 {
                     logger.Warning("[EvenBetterHandbook] writing the recipe ingredient cache failed (the next world load matches the meal recipes in full): {0}", ex);
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// Reads the recipe component cache of a context directory (DES-0003 step 4; the component scan's thread, under <see cref="Gate"/>):
+    /// null when there is none; a damaged file or one of another context / format is deleted (logged once), one that cannot be read now is
+    /// kept (logged once). Never throws.
+    /// </summary>
+    public HandbookComponentRecipes? ReadComponents(string directory, ulong contextHash)
+    {
+        string path = Path.Combine(directory, HandbookComponentCacheFormat.FileName);
+        try
+        {
+            lock (Gate)
+            {
+                if (!File.Exists(path))
+                {
+                    return null;
+                }
+                HandbookComponentCacheReadResult result;
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
+                {
+                    result = HandbookComponentCacheFormat.Read(stream, contextHash);
+                }
+                if (result.Success)
+                {
+                    return result.Cache;
+                }
+                if (result.ShouldDelete)
+                {
+                    TryDelete(path);
+                    if (once.First("components-cache-unreadable"))
+                    {
+                        logger.Notification("[EvenBetterHandbook] the recipe component cache could not be used and was deleted ({0}); the recipes are scanned in full.", result.Error);
+                    }
+                }
+                else if (once.First("components-cache-unavailable"))
+                {
+                    logger.Notification("[EvenBetterHandbook] the recipe component cache could not be read now and is kept ({0}); the recipes are scanned in full.", result.Error);
+                }
+                return null;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (once.First("components-cache-unavailable"))
+            {
+                logger.Notification("[EvenBetterHandbook] the recipe component cache could not be read now and is kept ({0}); the recipes are scanned in full.", ex.Message);
+            }
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Writes the recipe component cache of the context <paramref name="directory"/> / <paramref name="contextHash"/> on a background thread
+    /// after every write queued before (temp file, then replace). Contains its failures (logged once).
+    /// </summary>
+    public void BeginWriteComponents(string directory, ulong contextHash, HandbookComponentRecipes cache)
+    {
+        Enqueue(() =>
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    var watch = Stopwatch.StartNew();
+                    string path = Path.Combine(directory, HandbookComponentCacheFormat.FileName);
+                    string temp = path + ".tmp";
+                    try
+                    {
+                        System.IO.Directory.CreateDirectory(directory);
+                        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+                        {
+                            HandbookComponentCacheFormat.Write(stream, contextHash, cache);
+                            stream.Flush(flushToDisk: true);
+                        }
+                        File.Move(temp, path, overwrite: true);
+                    }
+                    catch (Exception)
+                    {
+                        TryDelete(temp);
+                        throw;
+                    }
+                    logger.VerboseDebug("[EvenBetterHandbook] recipe component cache written: {0} recipes over {1} collectibles, {2} KB in {3} ms.",
+                        cache.Recipes.Count, cache.CollectibleCount, new FileInfo(path).Length / 1024, watch.ElapsedMilliseconds);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (once.First("components-cache-write-failed"))
+                {
+                    logger.Warning("[EvenBetterHandbook] writing the recipe component cache failed (the next world load scans the recipes in full): {0}", ex);
                 }
             }
         });

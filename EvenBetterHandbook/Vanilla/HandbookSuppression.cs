@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Reflection;
 using EvenBetterHandbook.Core;
 using HarmonyLib;
@@ -95,7 +96,7 @@ internal static class HandbookSuppression
         // Not replaceable or not verifiable: vanilla's handler stays subscribed and a replacing prefix runs the early step instead.
         try
         {
-            if (!prefixInstalled)
+            if (!prefixInstalled || !IsPrefixPatched())
             {
                 harmony.Patch(VanillaHandbook.LevelFinalizeMethod,
                     prefix: new HarmonyMethod(typeof(HandbookSuppression), nameof(LevelFinalizePrefix)) { priority = Priority.First });
@@ -170,6 +171,14 @@ internal static class HandbookSuppression
 
     /// <summary>EvenBetterHandbook unpatched its Harmony id: the prefix is gone.</summary>
     public static void OnUnpatched() => prefixInstalled = false;
+
+    private static readonly MethodInfo? LevelFinalizePrefixMethod = AccessTools.Method(typeof(HandbookSuppression), nameof(LevelFinalizePrefix));
+
+    /// <summary>Whether the LevelFinalize prefix is on vanilla's handler now, read from Harmony (TODO-0031). Any thread.</summary>
+    private static bool IsPrefixPatched()
+        => VanillaHandbook.LevelFinalizeMethod is { } method && LevelFinalizePrefixMethod is { } prefix && Harmony.GetPatchInfo(method) is { } info
+            && HandbookPatchOwners.HasOwn(info.Prefixes.Select(p => (p?.owner, p?.PatchMethod)), EvenBetterHandbookModSystem.HarmonyId,
+                m => m == prefix);
 
     /// <summary>
     /// Replacing prefix (fallback mode). It runs in vanilla's slot, so the early step runs there instead of vanilla's whole build; the

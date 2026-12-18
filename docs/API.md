@@ -130,25 +130,27 @@ A mod category stands for one installed mod: `"mod:" + modid`. `GetCategories` l
 exist now (duplicates left out), except the base game's domains `game`, `survival`, `creative` and `essentials`. A page's domain is the
 mod it belongs to, first match wins:
 
-1. a page of a type from a mod's assembly (pages another mod adds through an `onCreatePagesAsync` postfix or `OnInitCustomPages`,
-   such as grouped weapon pages, and other mods' `GuiHandbookItemStackPage` subclasses): that mod's id, even when the page shows a
-   stack of another domain. The game's own assemblies (VintagestoryAPI, VintagestoryLib, VSEssentials, VSSurvivalMod, VSCreativeMod)
-   and EvenBetterHandbook never count here, so vanilla's own page types (item page, text page, meal / pie recipe page, command page)
-   and EvenBetterHandbook's item stand-ins always go on to the next rules;
-2. a page showing a stack (vanilla's item page or its stand-in): the collectible code's domain;
-3. a text page loaded from a `config/handbook` asset: the asset's domain (pages a mod ships under `assets/game/...` count as `game`);
-4. a meal / pie recipe page: the recipe code's domain when it names one (`domain:code`), else the domain of the recipe's `CooksInto`
+1. a page of a type from a mod's assembly that does not derive from `GuiHandbookItemStackPage` (pages another mod adds through an
+   `onCreatePagesAsync` postfix or `OnInitCustomPages`, such as grouped weapon pages): that mod's id, whatever its page code says. The
+   game's own assemblies (VintagestoryAPI, VintagestoryLib, VSEssentials, VSSurvivalMod, VSCreativeMod) and EvenBetterHandbook never
+   count here, so vanilla's own page types (text page, meal / pie recipe page, command page) and EvenBetterHandbook's item stand-ins
+   always go on to the next rules;
+2. a page showing a stack (vanilla's item page, its stand-in, and every `GuiHandbookItemStackPage` subclass, another mod's included):
+   the collectible code's domain, so an item page subclass from a library mod still counts for the mod the item comes from;
+3. a `GuiHandbookItemStackPage` subclass from a mod's assembly that shows no stack: that mod's id;
+4. a text page loaded from a `config/handbook` asset: the asset's domain (pages a mod ships under `assets/game/...` count as `game`);
+5. a meal / pie recipe page: the recipe code's domain when it names one (`domain:code`), else the domain of the recipe's `CooksInto`
    stack, else `game`;
-5. a command page: `game`;
-6. the domain in the page code, the text before the first `:`: the longest installed mod id it ends with at a `-` boundary
+6. a command page: `game`;
+7. the domain in the page code, the text before the first `:`: the longest installed mod id it ends with at a `-` boundary
    (`item-mymod:thing` and `mymod:page` give `mymod`; `item-my-mod:thing` gives `my-mod` when that mod is installed), else that text
    without its leading type token (the part up to the first `-`);
-7. else `game`.
+8. else `game`.
 
 So a `GuiHandbookTextPage` that a mod creates in code (not from an asset) with a page code without a domain counts as `game`.
 
 **Known gap:** a mod's meal and pie recipe pages usually count as `game`. Cooking recipes carry no domain of their own (their codes
-rarely name one) and most `CooksInto` stacks are vanilla's, so rule 4 ends at `game`; those pages are not listed under the mod's
+rarely name one) and most `CooksInto` stacks are vanilla's, so rule 5 ends at `game`; those pages are not listed under the mod's
 category.
 
 Selecting a mod category in a skin window works like an item category (`SearchGroups`' `category`). A remembered mod category of a

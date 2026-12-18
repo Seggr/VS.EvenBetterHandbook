@@ -109,6 +109,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private string statusShown = "";
     /// <summary>Width of the title bar status line (unscaled), set when a frame is composed.</summary>
     private float titleStatusWidth;
+    /// <summary>The search text's right spacing (unscaled, clear of the search options button), set when the overview is composed.</summary>
+    private float searchTextSpacing;
 
     public PlainHandbookDialog(ICoreClientAPI capi, HandbookSession session) : base(capi)
     {
@@ -273,7 +275,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
             // the button (SetSearchTextSpacing, between AddTextInput and Compose).
             .AddIconButton("menuicon", OnSearchOptions, B(g.SearchOptions), SearchOptionsKey)
             .AddTextInput(B(g.SearchInput), OnSearchChanged, CairoFont.WhiteSmallishText(), SearchKey);
-        SetSearchTextSpacing(composer.GetTextInput(SearchKey), HandbookLayout.SearchTextSpacing(g));
+        searchTextSpacing = HandbookLayout.SearchTextSpacing(g);
+        SetSearchTextSpacing(composer.GetTextInput(SearchKey), searchTextSpacing);
         composer
             .AddInteractiveElement(optionsMenu, SearchOptionsMenuKey)
             .AddDropDown(categoryCodes, categoryNames, categoryIndex, OnItemCategoryChanged, B(g.CategoryFilter), CairoFont.WhiteSmallText(), CategoryKey)
@@ -292,7 +295,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
         FinishFrame(composer, selected);
         SyncCategoryEnabled();
         GuiElementTextInput search = composer.GetTextInput(SearchKey);
-        search.SetPlaceHolderText(SearchPlaceholder());
+        SetSearchPlaceholder(search);
         search.SetValue(searchText);
         if (composer.GetFlatList(ListKey) is { } list)
         {
@@ -441,6 +444,29 @@ internal sealed class PlainHandbookDialog : GuiDialog
         ? Lang.Get("Search...")
         : HandbookText.L("search-placeholder-scoped", Lang.Get(HandbookSearchScopes.LangKey(scope)));
 
+    /// <summary>
+    /// Sets the search placeholder (<see cref="SearchPlaceholder"/>) ellipsized to the input's inner width less the scaled
+    /// <see cref="searchTextSpacing"/>: vanilla draws the placeholder unclipped (VS 1.22.7 <c>GuiElementTextInput</c> renders its texture
+    /// 3 px right of the inner left edge with no scissor), so a long scoped placeholder would run under the search options button. Call
+    /// after <c>Compose</c> (the bounds must be calculated); the overview recomposes on a GUI scale change, which refits it.
+    /// </summary>
+    private void SetSearchPlaceholder(GuiElementTextInput search)
+    {
+        string text = SearchPlaceholder();
+        try
+        {
+            // 3 px: vanilla's placeholder offset from the inner left edge (screen pixels, not scaled).
+            double max = search.Bounds.InnerWidth - GuiElement.scaled(searchTextSpacing) - 3.0;
+            CairoFont font = search.Font ?? CairoFont.WhiteSmallishText();
+            text = HandbookTextFit.Ellipsize(text, max, t => font.GetTextExtents(t).XAdvance);
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the search placeholder", ex);
+        }
+        search.SetPlaceHolderText(text);
+    }
+
     /// <summary>The search options button: opens the scope list under it (a vanilla list menu; it closes when it loses the focus).</summary>
     private void OnSearchOptions(bool on)
     {
@@ -478,7 +504,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
             capi.Settings.String[SearchScopeSettingKey] = HandbookSearchScopes.Code(value);
             if (overview?.GetTextInput(SearchKey) is { } search)
             {
-                search.SetPlaceHolderText(SearchPlaceholder());
+                SetSearchPlaceholder(search);
                 overview.FocusElement(search.TabIndex);
             }
             Filter(resetScroll: true);
@@ -1039,7 +1065,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
     /// <c>RecomposeText</c> (text texture width; runs from <c>ComposeTextElements</c> at <c>Compose</c> and on every text change),
     /// <c>SetCaretPos</c> (horizontal scroll that keeps the caret left of the spacing), <c>GuiElementTextInput.RenderInteractiveElements</c>
     /// (the scissor width, every frame) and <c>OnKeyPress</c> (wrap width, multi-line only). So setting it after <c>AddTextInput</c> and
-    /// before <c>Compose</c> takes effect from the first compose. Not covered: the placeholder text, which vanilla draws unclipped.
+    /// before <c>Compose</c> takes effect from the first compose. Not covered: the placeholder text, which vanilla draws unclipped
+    /// (<see cref="SetSearchPlaceholder"/> ellipsizes it instead).
     /// </summary>
     private void SetSearchTextSpacing(GuiElementTextInput? input, float spacing)
     {

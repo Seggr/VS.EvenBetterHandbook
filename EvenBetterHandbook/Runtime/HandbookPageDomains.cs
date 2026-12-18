@@ -14,12 +14,15 @@ namespace EvenBetterHandbook.Runtime;
 /// The asset domain (the mod) of a handbook page, for <see cref="HandbookEntry.Domain"/> and the mod categories
 /// (<see cref="HandbookModCategories"/>). First match wins:
 /// <list type="number">
-/// <item>A page of a type from a mod's assembly (other mods' custom pages and page subclasses, e.g. pages a mod's
-/// <c>onCreatePagesAsync</c> postfix adds, or a mod's <c>GuiHandbookItemStackPage</c> subclass): that mod's id, even when the page shows
-/// a stack of another domain. Checked FIRST so a mod's page is credited to the mod that made it. The game's assemblies (API, lib,
-/// essentials, survival, creative) and EvenBetterHandbook never count here, so vanilla's own page types (the exact item and text page,
-/// the meal / pie recipe page, the command page) and EvenBetterHandbook's stand-ins always fall through to the rules below.</item>
-/// <item>A page showing a stack (vanilla's item page, its stand-in): the collectible code's domain.</item>
+/// <item>A page of a type from a mod's assembly that does NOT derive from <c>GuiHandbookItemStackPage</c> (other mods' custom pages,
+/// e.g. pages a mod's <c>onCreatePagesAsync</c> postfix adds): that mod's id. Checked FIRST so a mod's own page is credited to the mod
+/// that made it, not to whatever its page code names. The game's assemblies (API, lib, essentials, survival, creative) and
+/// EvenBetterHandbook never count here, so vanilla's own page types (the text page, the meal / pie recipe page, the command page) and
+/// EvenBetterHandbook's stand-ins always fall through to the rules below.</item>
+/// <item>A page showing a stack (vanilla's item page, its stand-in, and every <c>GuiHandbookItemStackPage</c> subclass, a mod's
+/// included): the collectible code's domain. For item stack pages the item's own mod wins over the mod whose assembly holds the page
+/// type, so a library mod's item page subclass does not pull every mod's items into the library's category.</item>
+/// <item>A <c>GuiHandbookItemStackPage</c> subclass from a mod's assembly that shows no stack: that mod's id.</item>
 /// <item>A text page loaded from a <c>config/handbook</c> asset: the asset's domain (<see cref="RememberAsset"/>).</item>
 /// <item>A meal / pie recipe page: the recipe code's domain when it names one (<c>domain:code</c>), else the domain of its
 /// <c>CooksInto</c> stack, else <c>game</c> (cooking recipes carry no domain of their own; known gap: a mod's meal and pie recipes
@@ -78,7 +81,7 @@ internal sealed class HandbookPageDomains
         }
         catch (Exception ex)
         {
-            // Without the map other mods' custom page types fall back to their stack or page code (rules 2 and 6).
+            // Without the map other mods' custom page types fall back to their stack or page code (rules 2 and 7).
             logger.Warning("[EvenBetterHandbook] the mods' assemblies could not be listed; other mods' custom pages are attributed by stack or page code only: {0}", ex.Message);
         }
     }
@@ -110,13 +113,19 @@ internal sealed class HandbookPageDomains
     public string Of(GuiHandbookPage page, ItemStack? stack)
     {
         ArgumentNullException.ThrowIfNull(page);
-        if (modByAssembly.TryGetValue(page.GetType().Assembly, out string? modId))
+        string? modId = modByAssembly.TryGetValue(page.GetType().Assembly, out string? owner) ? owner : null;
+        bool stackPage = page is GuiHandbookItemStackPage;
+        if (modId is not null && !stackPage)
         {
             return modId;
         }
         if (stack?.Collectible?.Code?.Domain is { Length: > 0 } stackDomain)
         {
             return stackDomain;
+        }
+        if (modId is not null)
+        {
+            return modId;
         }
         if (assetDomains.TryGetValue(page, out string? assetDomain))
         {

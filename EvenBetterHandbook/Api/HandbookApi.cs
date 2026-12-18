@@ -30,7 +30,10 @@ public static class HandbookApi
 
     // ---------- state ----------
 
-    /// <summary>Whether EvenBetterHandbook replaces the vanilla handbook this game session (config enabled and the start succeeded).</summary>
+    /// <summary>
+    /// Whether EvenBetterHandbook replaces the vanilla handbook this game session (config enabled, the start succeeded, and it did not
+    /// fall back to vanilla because the world's handbook could not be built).
+    /// </summary>
     public static bool IsActive => HandbookRuntime.Current is not null;
 
     /// <summary>Whether a world's handbook exists (pages and search index; possibly still building).</summary>
@@ -205,14 +208,38 @@ public static class HandbookApi
     /// <summary>Rebuilds every page (like <c>.debug reloadhandbook</c> without the asset reload).</summary>
     public static void Rebuild() => HandbookRuntime.Current?.Rebuild();
 
+    /// <summary>
+    /// Drops the list row textures of the handbook's pages, so the next <c>RenderListEntryTo</c> draws them again with the current fonts
+    /// and colours (e.g. after a skin changed its theme). Never disposes a page: vanilla's item, text, tutorial, meal recipe and command
+    /// pages lose only their row texture (they make it again when drawn); EvenBetterHandbook's item stand-ins reset their own; pages of
+    /// other types (other mods' page classes) are left as they are. Does nothing without a session. Main thread.
+    /// </summary>
+    public static void ResetRowTextures()
+    {
+        if (HandbookRuntime.Current?.Session is not { } session)
+        {
+            return;
+        }
+        try
+        {
+            session.Pages.ResetRowTextures();
+        }
+        catch (Exception ex)
+        {
+            session.Logger.Warning("[EvenBetterHandbook] resetting the handbook list rows failed: {0}", ex.Message);
+        }
+    }
+
     // ---------- presenter slot ----------
 
     /// <summary>
     /// Registers a skin's handbook window: from now on the hotkeys (H / Shift+H), the <c>handbook://</c> and <c>handbooksearch://</c>
     /// links, the vanilla dialog stand-in and <see cref="Open"/> / <see cref="OpenPage"/> / <see cref="SelectTab"/> /
     /// <see cref="Close"/> go to these callbacks instead of EvenBetterHandbook's own window (which closes if it was open). The newest
-    /// registration wins; disposing the result unregisters (the previous presenter, if any, takes over again). A callback that throws
-    /// is logged and the presenter unregistered. Registrations end with the game session.
+    /// registration wins; disposing the result removes exactly this registration (the one below it, if any, takes over again; every
+    /// call is a registration of its own). A callback that throws is logged and the presenter unregistered. Registrations last for the
+    /// game session (register once, e.g. in StartClientSide) but are only called while a world session exists (between the world's
+    /// LevelFinalize and leaving it); without one the opening members do nothing.
     /// </summary>
     /// <param name="ownerModId">The registering mod's id (for the log).</param>
     /// <param name="isOpened">Whether the skin's window is open.</param>

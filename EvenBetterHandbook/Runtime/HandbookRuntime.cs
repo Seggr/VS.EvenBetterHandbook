@@ -15,9 +15,35 @@ using Vintagestory.GameContent;
 
 namespace EvenBetterHandbook.Runtime;
 
-/// <summary>A registered skin presenter (public API <c>HandbookApi.RegisterPresenter</c>).</summary>
-internal sealed record HandbookPresenter(string Owner, System.Func<bool> IsOpened, Action<string?> Open, System.Func<string, bool> OpenPage,
-    Action<string> SelectTab, Action Close);
+/// <summary>
+/// A registered skin presenter (public API <c>HandbookApi.RegisterPresenter</c>). A class, not a record: every registration is its own
+/// object, compared by reference (two registrations with the same callbacks stay two).
+/// </summary>
+internal sealed class HandbookPresenter
+{
+    public HandbookPresenter(string owner, System.Func<bool> isOpened, Action<string?> open, System.Func<string, bool> openPage,
+        Action<string> selectTab, Action close)
+    {
+        Owner = owner;
+        IsOpened = isOpened;
+        Open = open;
+        OpenPage = openPage;
+        SelectTab = selectTab;
+        Close = close;
+    }
+
+    public string Owner { get; }
+
+    public System.Func<bool> IsOpened { get; }
+
+    public Action<string?> Open { get; }
+
+    public System.Func<string, bool> OpenPage { get; }
+
+    public Action<string> SelectTab { get; }
+
+    public Action Close { get; }
+}
 
 /// <summary>
 /// EvenBetterHandbook for one game session (created in the mod system's StartClientSide when the config enables it): switches the
@@ -25,16 +51,26 @@ internal sealed record HandbookPresenter(string Owner, System.Func<bool> IsOpene
 /// <c>selectionhandbook</c> Shift+H) and link protocols (<c>handbook://</c>, <c>handbooksearch://</c>), creates the world's
 /// <see cref="HandbookSession"/> at LevelFinalize (ended at LeftWorld / Dispose, replaced if LevelFinalize fires again), installs the
 /// compat stand-in (<see cref="HandbookStandInDialog"/>) and <c>.debug reloadhandbook</c>, and routes every open / page / tab / close
-/// request to the registered skin presenter or, without one, to the plain window. If the session cannot be created at LevelFinalize,
-/// vanilla's handbook is restored for the session (its build runs, its hotkeys and links come back). Every handler contains its
-/// exceptions. Main thread.
+/// request to the registered skin presenter or, without one, to the plain window, but only while a world session exists. If the
+/// session cannot be created at LevelFinalize, vanilla's handbook is restored for the rest of the game session (its build runs now and
+/// at any later LevelFinalize, its hotkeys and links come back) and EvenBetterHandbook steps aside completely (inactive, presenters
+/// cleared, its events unsubscribed). Every handler contains its exceptions. Main thread.
+/// <para>
+/// One game session (one <c>ICoreClientAPI</c>, one instance of this class) has at most one world: the game destroys the whole client
+/// right after LeftWorld (<c>ClientMain.DestroyGameSession</c>: LeftWorld, then <c>Dispose</c>, which disposes every loaded dialog and
+/// the mod systems). The next world is a new game session with new mod systems, a new runtime and a new stand-in.
+/// </para>
 /// </summary>
 internal sealed class HandbookRuntime : IDisposable
 {
     public const string HandbookHotkey = "handbook";
     public const string SelectionHotkey = "selectionhandbook";
 
-    /// <summary>Skin presenters (process-wide: a skin may register before the runtime starts; cleared when the session ends).</summary>
+    /// <summary>
+    /// Skin presenters (process-wide: a skin may register before the runtime starts, e.g. in its StartClientSide). Registrations last
+    /// for the game session (cleared when the runtime is disposed or falls back to vanilla), not just the world session, but are only
+    /// called while a world session exists.
+    /// </summary>
     public static readonly HandbookPresenterSlot<HandbookPresenter> Presenters = new();
 
     private static Action? changed;
@@ -233,6 +269,8 @@ internal sealed class HandbookRuntime : IDisposable
     {
         if (Session is { } running)
         {
+            // While the session still exists (the presenter's close may ask the API), before its pages are disposed.
+            ClosePresenterForSessionEnd();
             Session = null;
             try
             {
@@ -291,7 +329,9 @@ internal sealed class HandbookRuntime : IDisposable
         {
             standIn = new HandbookStandInDialog(capi, this);
             VanillaHandbook.SetDialog(system, standIn);
-            // Only so the tutorial pages, which close "the first loaded GuiDialogSurvivalHandbook", find it.
+            // Only so the tutorial pages, which close "the first loaded GuiDialogSurvivalHandbook", find it. Once per game session is
+            // enough: LeftWorld does not touch the loaded dialogs (the game's GuiManager disposes them all when the client is destroyed
+            // right after LeftWorld, and the next world is a new game session with a new runtime and stand-in).
             capi.Gui.RegisterDialog(standIn);
         }
         catch (Exception ex)
@@ -339,19 +379,143 @@ internal sealed class HandbookRuntime : IDisposable
     /// </summary>
     private void FallBackToVanilla()
     {
+        if (fellBack)
+        {
+            return;
+        }
         fellBack = true;
+        // Step aside completely: no more LevelFinalize / LeftWorld / hotkey change handling, the public API reports inactive, the
+        // presenters are dropped (they would get nothing to show) and the stand-in leaves the loaded dialogs (vanilla's own dialog takes
+        // the dialog field when its handler runs below). Dispose later does not restore anything again.
+        try
+        {
+            capi.Event.LevelFinalize -= OnLevelFinalize;
+            capi.Event.LeftWorld -= OnLeftWorld;
+            capi.Event.HotkeysChanged -= OnHotkeysChanged;
+        }
+        catch (Exception ex)
+        {
+            logger.Warning("[EvenBetterHandbook] unsubscribing from the world events failed: {0}", ex.Message);
+        }
+        if (ReferenceEquals(Current, this))
+        {
+            Current = null;
+        }
+        Presenters.Clear();
+        RemoveStandIn();
         try
         {
             ActionConsumable<KeyCombination> vanilla = VanillaHandbook.HotkeyHandler(system);
             capi.Input.SetHotKeyHandler(HandbookHotkey, vanilla);
             capi.Input.SetHotKeyHandler(SelectionHotkey, vanilla);
             RestoreLinkProtocols();
-            HandbookSuppression.Restore(system);
-            NotifyChanged();
+            HandbookSuppression.Restore(capi, system, logger);
         }
         catch (Exception ex)
         {
             logger.Error("[EvenBetterHandbook] restoring the vanilla handbook failed too; the handbook is unavailable this session: {0}", ex);
+        }
+        NotifyChanged();
+    }
+
+    /// <summary>Takes the stand-in out of the game's loaded dialogs and disposes it (fallback to vanilla). Never throws.</summary>
+    private void RemoveStandIn()
+    {
+        if (standIn is not { } dialog)
+        {
+            return;
+        }
+        standIn = null;
+        try
+        {
+            // The dialog field keeps it until vanilla's handler puts its own dialog there (if that fails, the disposed stand-in still
+            // forwards, to an inactive runtime: better than a null field vanilla's hotkey would trip over).
+            capi.Gui.LoadedGuis.Remove(dialog);
+            dialog.Dispose();
+        }
+        catch (Exception ex)
+        {
+            logger.Warning("[EvenBetterHandbook] removing the compat stand-in failed: {0}", ex.Message);
+        }
+    }
+
+    // ---------- page disposal after a session ----------
+
+    /// <summary>
+    /// The ended session's pages: disposed now, or (while a presenter still says it is open after being asked to close) once it closed,
+    /// checked once per frame for at most <see cref="PageReleaseMaxChecks"/> frames, then disposed anyway; at the latest when the
+    /// runtime is disposed. Main thread.
+    /// </summary>
+    public void ReleasePages(HandbookPages pages)
+    {
+        if (disposed || !ClosePresenterForSessionEnd())
+        {
+            DisposePages(pages);
+            return;
+        }
+        pagesAwaitingClose.Add(pages);
+        if (pagesAwaitingClose.Count == 1)
+        {
+            pageReleaseChecks = 0;
+            ScheduleReleaseCheck();
+        }
+    }
+
+    private const int PageReleaseMaxChecks = 600;
+    private readonly List<HandbookPages> pagesAwaitingClose = new();
+    private int pageReleaseChecks;
+
+    private void ScheduleReleaseCheck()
+    {
+        try
+        {
+            capi.Event.EnqueueMainThreadTask(CheckPageRelease, "evenbetterhandbook-release-pages");
+        }
+        catch (Exception)
+        {
+            // The game is shutting down: Dispose releases them.
+        }
+    }
+
+    private void CheckPageRelease()
+    {
+        if (pagesAwaitingClose.Count == 0)
+        {
+            return;
+        }
+        bool open = !disposed && ++pageReleaseChecks < PageReleaseMaxChecks && Presenters.Current is { } p && Call(p, () => p.IsOpened(), false);
+        if (open)
+        {
+            ScheduleReleaseCheck();
+            return;
+        }
+        if (!disposed && pageReleaseChecks >= PageReleaseMaxChecks)
+        {
+            logger.Warning("[EvenBetterHandbook] the handbook presenter of {0} stays open after the world session ended; the session's pages are disposed anyway.",
+                Presenters.Current?.Owner ?? "?");
+        }
+        DisposeAwaitingPages();
+    }
+
+    private void DisposeAwaitingPages()
+    {
+        List<HandbookPages> list = new(pagesAwaitingClose);
+        pagesAwaitingClose.Clear();
+        foreach (HandbookPages pages in list)
+        {
+            DisposePages(pages);
+        }
+    }
+
+    private void DisposePages(HandbookPages pages)
+    {
+        try
+        {
+            pages.Dispose();
+        }
+        catch (Exception ex)
+        {
+            logger.Warning("[EvenBetterHandbook] disposing the handbook pages failed: {0}", ex.Message);
         }
     }
 
@@ -386,13 +550,29 @@ internal sealed class HandbookRuntime : IDisposable
 
     // ---------- routing ----------
 
+    /// <summary>The presenter to route to: none without a world session (it would have no pages to show).</summary>
     private HandbookPresenter? Presenter
     {
         get
         {
             SyncPresenter();
-            return Presenters.Current;
+            return Session is null ? null : Presenters.Current;
         }
+    }
+
+    /// <summary>
+    /// The world session ends: closes the active presenter if it says it is open, before the session's pages are disposed (called at
+    /// the end of the session, and by the session's own Dispose as a safety net). Returns whether a presenter still says it is open
+    /// afterwards. Main thread.
+    /// </summary>
+    public bool ClosePresenterForSessionEnd()
+    {
+        if (Presenters.Current is not { } p || !Call(p, () => p.IsOpened(), false))
+        {
+            return false;
+        }
+        Call(p, () => { p.Close(); return true; }, false);
+        return Presenters.Current is { } still && Call(still, () => still.IsOpened(), false);
     }
 
     /// <summary>
@@ -661,6 +841,7 @@ internal sealed class HandbookRuntime : IDisposable
             // The session's event bus may already be gone.
         }
         EndSession();
+        DisposeAwaitingPages();
         if (ReferenceEquals(Current, this))
         {
             Current = null;

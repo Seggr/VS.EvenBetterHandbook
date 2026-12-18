@@ -397,7 +397,16 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             logger.VerboseDebug("[EvenBetterHandbook] dialog cleanup: {0}", ex.Message);
         }
         Builder.Dispose();
-        Pages.Dispose();
+        // The plain window is closed above; the runtime closes an open presenter first and disposes the pages once nothing shows them.
+        try
+        {
+            runtime.ReleasePages(Pages);
+        }
+        catch (Exception ex)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] page cleanup: {0}", ex.Message);
+            Pages.Dispose();
+        }
         // Non-blocking: the writer thread is stopped and the index disposed on a background task.
         Indexer.Dispose();
     }

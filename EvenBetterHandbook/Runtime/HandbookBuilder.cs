@@ -25,7 +25,8 @@ namespace EvenBetterHandbook.Runtime;
 /// <see cref="StackStubPage"/>.</item>
 /// <item>Recipes: vanilla's meal recipe pages (cooking recipes without <c>CooksInto</c>) and pie pages (<c>handbookpierecipes</c> via
 /// <c>BlockPie.GetHandbookRecipes</c>), each with vanilla's <c>CreateCachedMealRecipeStacks</c>, on the main thread (they touch
-/// <c>World.Rand</c> and the ObjectCache).</item>
+/// <c>World.Rand</c> and the ObjectCache). Like vanilla (recipes, then item pages, one thread) they never run alongside item page
+/// construction: the stage waits until a cancelled older build's worker / foreign pass has ended.</item>
 /// <item>ItemPages: a background worker builds <c>new GuiHandbookItemStackPage(capi, stack)</c> per stack (vanilla built them on a
 /// worker too) and publishes them through a concurrent queue; the main thread drains it, swaps each stub for its page and indexes
 /// the full text.</item>
@@ -65,13 +66,27 @@ internal sealed class HandbookBuilder : IDisposable
     private CancellationTokenSource? workerCancel;
     private long workerFinishedBuild;
 
+    /// <summary>
+    /// Background work still running (item page workers and foreign passes, also cancelled ones of an older build). The recipe stage
+    /// waits for it: vanilla built recipe pages before item pages on one thread, and both touch <c>World.Rand</c> and the ObjectCache.
+    /// </summary>
+    private int backgroundWork;
+
     // Foreign pass.
     private sealed record ForeignResult(long BuildId, List<GuiHandbookPage>? Result, Exception? Error);
     private GuiHandbookPage[] foreignBefore = Array.Empty<GuiHandbookPage>();
-    private volatile ForeignResult? foreignResult;
+    private readonly object foreignGate = new();
+    private long foreignBuildId; // the build whose foreign pass may publish a result (under foreignGate)
+    private ForeignResult? foreignResult; // under foreignGate
     private List<GuiHandbookPage> reindexList = new();
 
-    private bool disposed;
+    /// <summary>
+    /// Item pages indexed with their cached full text (<see cref="ApplyCache"/>) whose live entry has not been indexed yet in this build,
+    /// by page code. Whatever is left when the build finishes (the live page could not be built or read) loses its stale cached text.
+    /// </summary>
+    private readonly Dictionary<string, HandbookEntry> pendingCached = new(StringComparer.Ordinal);
+
+    private volatile bool disposed;
 
     public HandbookBuilder(ICoreClientAPI capi, ILogger logger, HandbookConfig config, HandbookIndexer indexer, HandbookPages pages,
         ModSystemSurvivalHandbook system, Harmony harmony, HandbookOnceLog once)
@@ -125,7 +140,9 @@ internal sealed class HandbookBuilder : IDisposable
                 skipped++;
                 continue;
             }
-            current.Add(entry with { Order = HandbookOrder.Stack(cached.Index) });
+            HandbookEntry placed = entry with { Order = HandbookOrder.Stack(cached.Index) };
+            current.Add(placed);
+            pendingCached[placed.Key] = placed;
         }
         var hidden = new List<HandbookEntry>(load.Others.Count);
         foreach (HandbookEntry entry in load.Others)
@@ -165,7 +182,12 @@ internal sealed class HandbookBuilder : IDisposable
         cursor = -customPages.Count; // negative: custom pages first, then stacks from 0
         mealRecipes = null;
         pieRecipes = null;
-        foreignResult = null;
+        lock (foreignGate)
+        {
+            foreignResult = null;
+            foreignBuildId = 0;
+        }
+        pendingCached.Clear();
         foreignBefore = Array.Empty<GuiHandbookPage>();
         reindexList = new List<GuiHandbookPage>();
         buildStartedMs = capi.ElapsedMilliseconds;
@@ -274,6 +296,11 @@ internal sealed class HandbookBuilder : IDisposable
 
     private void StepRecipes(long deadline)
     {
+        if (Volatile.Read(ref backgroundWork) > 0)
+        {
+            // An older build's item page worker or foreign pass is still finishing (cancelled): recipe pages are never made alongside.
+            return;
+        }
         batchGeneration = Plan.Generation;
         if (mealRecipes is null)
         {
@@ -386,7 +413,16 @@ internal sealed class HandbookBuilder : IDisposable
             Name = "EvenBetterHandbook pages",
             Priority = ThreadPriority.BelowNormal,
         };
-        thread.Start();
+        Interlocked.Increment(ref backgroundWork);
+        try
+        {
+            thread.Start();
+        }
+        catch (Exception)
+        {
+            Interlocked.Decrement(ref backgroundWork);
+            throw;
+        }
     }
 
     /// <summary>Background thread: vanilla's item page constructor per stack, published in order.</summary>
@@ -406,14 +442,23 @@ internal sealed class HandbookBuilder : IDisposable
                     builtQueue.Enqueue(new Built(buildId, i, null, null));
                     continue;
                 }
+                GuiHandbookItemStackPage page;
                 try
                 {
-                    builtQueue.Enqueue(new Built(buildId, i, new GuiHandbookItemStackPage(capi, stack) { Visible = true }, null));
+                    page = new GuiHandbookItemStackPage(capi, stack) { Visible = true };
                 }
                 catch (Exception ex)
                 {
                     builtQueue.Enqueue(new Built(buildId, i, null, ex));
+                    continue;
                 }
+                if (cancel.IsCancellationRequested)
+                {
+                    // Nobody takes it any more (rebuild or disposed). Never drawn, so no texture: disposing it off the main thread is safe.
+                    DisposeQuietly(page);
+                    return;
+                }
+                builtQueue.Enqueue(new Built(buildId, i, page, null));
             }
         }
         catch (Exception ex)
@@ -422,6 +467,12 @@ internal sealed class HandbookBuilder : IDisposable
         }
         finally
         {
+            Interlocked.Decrement(ref backgroundWork);
+            if (disposed)
+            {
+                // Dispose may have drained the queue before this worker's last page arrived: drain again (pages never drawn, see above).
+                DrainBuilt();
+            }
             // Only ever forward: a cancelled older worker finishing late must not mark a newer build's worker as done.
             long seen = Interlocked.Read(ref workerFinishedBuild);
             while (buildId > seen)
@@ -455,6 +506,7 @@ internal sealed class HandbookBuilder : IDisposable
                 if (Entry(kept, HandbookOrder.Stack(built.Index)) is { } entry)
                 {
                     batcher.Add(entry);
+                    pendingCached.Remove(entry.Key);
                 }
             }
             else if (built.Error is { } error)
@@ -516,26 +568,50 @@ internal sealed class HandbookBuilder : IDisposable
         List<GuiHandbookPage> ours = pages.AsyncPages();
         foreignBefore = ours.ToArray();
         long buildId = Plan.BuildId;
+        lock (foreignGate)
+        {
+            foreignBuildId = buildId;
+            foreignResult = null;
+        }
+        Interlocked.Increment(ref backgroundWork);
         Task.Run(() =>
         {
+            ForeignResult result;
             try
             {
-                foreignResult = new ForeignResult(buildId, ForeignPagePass.Run(system, ours), null);
+                result = new ForeignResult(buildId, ForeignPagePass.Run(system, ours), null);
             }
             catch (Exception ex)
             {
-                foreignResult = new ForeignResult(buildId, null, ex);
+                result = new ForeignResult(buildId, null, ex);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref backgroundWork);
+            }
+            // Only the current build's pass publishes: an older pass finishing late must not take (and wedge) the current one's place.
+            lock (foreignGate)
+            {
+                if (buildId == foreignBuildId)
+                {
+                    foreignResult = result;
+                }
             }
         });
     }
 
     private void StepForeign()
     {
-        if (foreignResult is not { } result)
+        ForeignResult? result;
+        lock (foreignGate)
+        {
+            result = foreignResult;
+            foreignResult = null;
+        }
+        if (result is null)
         {
             return;
         }
-        foreignResult = null;
         if (result.BuildId != Plan.BuildId)
         {
             return;
@@ -576,6 +652,7 @@ internal sealed class HandbookBuilder : IDisposable
             if (Entry(reindexList[index], index) is { } entry)
             {
                 batcher.Add(entry);
+                pendingCached.Remove(entry.Key);
             }
             if (Stopwatch.GetTimestamp() > deadline)
             {
@@ -595,11 +672,51 @@ internal sealed class HandbookBuilder : IDisposable
     private void Finish()
     {
         batcher.Flush();
+        ReplaceStaleCachedEntries();
         indexer.EnqueueDeleteStale(Plan.FinalGeneration);
         indexer.EnqueueMilestone(HandbookSearchPhase.FullTextReady);
         logger.Notification("[EvenBetterHandbook] handbook build {0} finished in {1} ms: {2} pages{3}.", Plan.Builds,
             capi.ElapsedMilliseconds - buildStartedMs, pages.Count, failures > 0 ? ", " + failures + " left out (see above)" : "");
         Revision++;
+    }
+
+    /// <summary>
+    /// Cached item page entries the live build never replaced (the real page could not be built, or its text not read) must not keep
+    /// the cached full text (it may be stale, and the cache written next would keep it): a page still a stub gets its live name-only
+    /// entry, a real page whose text failed a title-only entry from the cache, and an entry whose page is gone is dropped (generation 0,
+    /// deleted with the stale entries). Main thread, at the end of a build.
+    /// </summary>
+    private void ReplaceStaleCachedEntries()
+    {
+        if (pendingCached.Count == 0)
+        {
+            return;
+        }
+        long generation = Plan.FinalGeneration;
+        var replaced = new List<HandbookEntry>(pendingCached.Count);
+        var dropped = new List<HandbookEntry>();
+        foreach (HandbookEntry cached in pendingCached.Values)
+        {
+            GuiHandbookPage? page = pages.Get(cached.Key);
+            if (page is null)
+            {
+                dropped.Add(cached);
+                continue;
+            }
+            HandbookEntry? live = page is StackStubPage stub ? Entry(stub, cached.Order) : null;
+            replaced.Add(live ?? cached with { Body = cached.Title });
+        }
+        pendingCached.Clear();
+        if (replaced.Count > 0)
+        {
+            indexer.Enqueue(replaced, generation);
+        }
+        if (dropped.Count > 0)
+        {
+            indexer.Enqueue(dropped, 0);
+        }
+        logger.VerboseDebug("[EvenBetterHandbook] {0} cached item page texts were not refreshed by build {1} and are reduced to the page name ({2} dropped).",
+            replaced.Count, Plan.Builds, dropped.Count);
     }
 
     private void Progress(int done, int total = -1)
@@ -680,17 +797,40 @@ internal sealed class HandbookBuilder : IDisposable
             return;
         }
         disposed = true;
+        // Full fence: the flag is visible before the queue is drained, so a worker that enqueues after this drain sees it in its finally
+        // and drains again itself.
+        Interlocked.MemoryBarrier();
         CancelWorker();
+        lock (foreignGate)
+        {
+            foreignBuildId = 0;
+            foreignResult = null;
+        }
+        DrainBuilt();
+        batcher.Clear();
+        pendingCached.Clear();
+    }
+
+    /// <summary>Disposes every built page waiting in the queue. Any thread (the pages were never drawn: no textures).</summary>
+    private void DrainBuilt()
+    {
         while (builtQueue.TryDequeue(out Built? built))
         {
-            try
+            if (built.Page is { } page)
             {
-                built.Page?.Dispose();
-            }
-            catch (Exception)
-            {
+                DisposeQuietly(page);
             }
         }
-        batcher.Clear();
+    }
+
+    private static void DisposeQuietly(GuiHandbookPage page)
+    {
+        try
+        {
+            page.Dispose();
+        }
+        catch (Exception)
+        {
+        }
     }
 }

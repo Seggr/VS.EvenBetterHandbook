@@ -12,8 +12,10 @@ EvenBetterHandbook type. Names, signatures and semantics are stable within a con
 `Version`. Check `Version == 1` before binding.
 
 All members are **main thread only** (the game's client thread), except the `Version` constant. Nothing throws for a missing
-session: before the world's LevelFinalize, after leaving the world, or when EvenBetterHandbook is disabled, `IsReady` is false
-and the queries return empty results.
+session: before the world's LevelFinalize, after leaving the world, or when EvenBetterHandbook is disabled, `IsReady` is false,
+the queries return empty results and the opening members do nothing (`OpenPage` returns false).
+
+Members added later within contract 1 (bind them optionally: a missing one means an older EvenBetterHandbook): `ResetRowTextures`.
 
 ## Finding it
 
@@ -34,7 +36,7 @@ Bind once per game session; treat a missing member or a wrong version as "not av
 | Member | Signature | Meaning |
 |---|---|---|
 | `Version` | `public const int Version = 1` | Contract version. |
-| `IsActive` | `public static bool IsActive { get; }` | EvenBetterHandbook replaces the vanilla handbook this game session. |
+| `IsActive` | `public static bool IsActive { get; }` | EvenBetterHandbook replaces the vanilla handbook this game session. False when it is disabled, could not start, or fell back to vanilla because the world's handbook could not be built (it then steps aside for the rest of the game session: vanilla's build, hotkeys and links come back, presenters are dropped). |
 | `IsReady` | `public static bool IsReady { get; }` | The world's handbook exists (pages + index; possibly still building). |
 | `Revision` | `public static long Revision { get; }` | Increments when pages, index, status, bookmarks or presenter changed. Poll-friendly. |
 | `Changed` | `public static event Action? Changed` | Raised on the main thread when `Revision` changed (at most every 250 ms while building; at once for a bookmark change). Handler exceptions are logged and contained. |
@@ -64,7 +66,14 @@ Pages are the handbook's own `GuiHandbookPage` objects: draw list rows with `Ren
 your window's page navigation). While the build runs, an item page may be a lightweight stand-in that lists and searches by
 name; composing it builds the real page. A page can leave the list later (rebuild, the real page replacing a stand-in):
 refresh your list when `Changed` fires, and drop every page reference when the world is left. EvenBetterHandbook disposes the
-pages it owns once nothing it knows of shows them; all vanilla page types rebuild their textures lazily if drawn again.
+pages it owns once nothing it knows of shows them; all vanilla page types rebuild their textures lazily if drawn again, a stand-in
+draws an empty row once disposed.
+
+### Display
+
+| Member | Signature | Meaning |
+|---|---|---|
+| `ResetRowTextures` | `public static void ResetRowTextures()` | Drops the list row textures of the handbook's pages so the next `RenderListEntryTo` draws them with the current fonts and colours (e.g. after your skin changed its theme). Never disposes a page: vanilla's item, text, tutorial, meal recipe and command pages lose only their row texture (they make it again when drawn), the item stand-ins reset their own, pages of other types (other mods' page classes) are left alone. Does nothing without a session. Optional (added within contract 1). |
 
 ### Bookmarks
 
@@ -113,12 +122,37 @@ presenter instead of EvenBetterHandbook's own window (which closes if it was ope
 - `selectTab(tabCode)`: open (if needed) on the tab.
 - `close()`: close your window.
 
-The newest registration wins; disposing the returned object unregisters (the previous presenter, if still registered, takes
-over). A callback that throws is logged and the presenter unregistered (EvenBetterHandbook's own window takes over).
-Registrations end with the game session (register again in your `StartClientSide`).
+The newest registration wins; disposing the returned object removes exactly that registration (the one below it, if still
+registered, takes over). Every call is a registration of its own, even with the same callbacks: registering twice and disposing one
+leaves the other. A callback that throws is logged and the presenter unregistered (EvenBetterHandbook's own window takes over).
+
+Registrations last for the game session: register once (e.g. in your `StartClientSide`, which may run before EvenBetterHandbook's);
+they are cleared when the game session ends or EvenBetterHandbook falls back to vanilla. They are only called while a world session
+exists (from the world's LevelFinalize until it is left): without one, the hotkeys, links and `Open`/`OpenPage`/`SelectTab`/`Close`
+do not reach your presenter. When the world session ends, your `close()` is called if `isOpened()` says your window is open, before
+the session's pages are disposed; the pages are disposed once your window reports closed (at the latest shortly after, or when the
+game session ends).
 
 Your window owns its browse history (Back / Overview semantics are yours). Respect the client setting `noHandbookPause` for
 single-player pausing like vanilla.
+
+## Other mods' patches on vanilla's page list builder
+
+Mods that add a Harmony postfix or finalizer to `ModSystemSurvivalHandbook.onCreatePagesAsync` (to insert, replace or regroup
+pages) still act on the handbook: when the build's item pages are done (and `RunForeignPagePatches` in
+`ModConfig/evenbetterhandbook.json` is on, the default), EvenBetterHandbook invokes that method once on a background thread with a
+replacing prefix (Harmony id `evenbetterhandbook`, priority First, returns false) that hands back EvenBetterHandbook's own page
+list as the result; the foreign postfixes and finalizers then change that list, and the difference is applied and re-indexed.
+
+- During that pass the replacing prefix (it runs first) skips vanilla's body and with it other mods' **prefixes** on
+  `onCreatePagesAsync` (they may not run). Accepted: such prefixes would build or replace vanilla's list, which EvenBetterHandbook does
+  not use. Each mod with a prefix there is named once per session in the log (Notification, not an error); outside the pass the
+  prefix lets the method run as usual.
+- Pages the pass adds are owned like vanilla's: vanilla's dialog disposed every page in its list (`allHandbookPages`, including what
+  `onCreatePagesAsync` returned) when it was disposed, and on `.debug reloadhandbook` only cleared the list (the old pages were never
+  disposed). EvenBetterHandbook owns every page in its list the same way and disposes it at the end of the world session; a page
+  that leaves the list (a rebuild, or a page the pass dropped) is disposed once nothing it knows of shows it, instead of being left
+  undisposed.
 
 ## Not part of the contract
 

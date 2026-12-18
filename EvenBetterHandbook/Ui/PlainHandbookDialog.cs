@@ -50,7 +50,6 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private const string BookmarkKey = "bookmark";
 
     private const long PollIntervalMs = 250;
-    private const long RefilterIntervalMs = 500;
 
     private readonly HandbookSession session;
     private readonly HandbookBrowseHistory history = new();
@@ -72,6 +71,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private long lastFilterMs;
     private long seenRevision = -1;
     private int seenBookmarks = -1;
+    private HandbookBuildStatusKind? seenKind;
     private long lastBookmarkSyncMs;
     private string statusText = "";
 
@@ -343,6 +343,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
         lastFilterMs = capi.ElapsedMilliseconds;
         seenRevision = session.Revision;
         seenBookmarks = session.Runtime.Bookmarks.Revision;
+        seenKind = SafeKind();
         if (overview is null)
         {
             return;
@@ -615,9 +616,23 @@ internal sealed class PlainHandbookDialog : GuiDialog
         }
     }
 
+    /// <summary>The build status kind now, or null when it cannot be read.</summary>
+    private HandbookBuildStatusKind? SafeKind()
+    {
+        try
+        {
+            return session.StatusKind;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// While the overview shows: every <see cref="PollIntervalMs"/> the status line follows the build, and the list is re-filtered
-    /// (scroll kept) when the session changed, at most every <see cref="RefilterIntervalMs"/>.
+    /// (scroll kept) when the session changed (<see cref="HandbookRefilter"/>: at most every 2 s while the build runs, at once on a
+    /// phase or bookmark change and when the build is ready).
     /// </summary>
     private void PollIndex()
     {
@@ -635,8 +650,10 @@ internal sealed class PlainHandbookDialog : GuiDialog
                 statusText = text;
                 label.SetNewText(text);
             }
-            bool changed = session.Revision != seenRevision || session.Runtime.Bookmarks.Revision != seenBookmarks;
-            if (changed && now - lastFilterMs >= RefilterIntervalMs)
+            HandbookBuildStatusKind? kind = SafeKind();
+            if (HandbookRefilter.Due(changed: session.Revision != seenRevision, phaseChanged: kind != seenKind,
+                    bookmarksChanged: session.Runtime.Bookmarks.Revision != seenBookmarks, building: session.Builder.Plan.IsBuilding,
+                    sinceLastMs: now - lastFilterMs))
             {
                 Filter(resetScroll: false);
             }

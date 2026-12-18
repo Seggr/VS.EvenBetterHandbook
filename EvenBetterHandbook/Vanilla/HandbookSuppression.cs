@@ -97,14 +97,29 @@ internal static class HandbookSuppression
     }
 
     /// <summary>
-    /// Lets vanilla's handbook build run (a failed EvenBetterHandbook start at LevelFinalize): clears <see cref="Active"/> and calls
-    /// vanilla's handler now (the game's own LevelFinalize already passed it). Exceptions propagate (vanilla's own).
+    /// Lets vanilla's handbook build run (a failed EvenBetterHandbook start at LevelFinalize): clears <see cref="Active"/>, subscribes
+    /// vanilla's handler to LevelFinalize again when it was removed (so a later LevelFinalize builds vanilla's handbook, as without
+    /// EvenBetterHandbook; the event's trigger works on a copy of its invocation list, so the running one does not call it twice), and
+    /// calls the handler now (the game's own LevelFinalize already passed it). Exceptions of vanilla's handler propagate.
     /// </summary>
-    public static void Restore(ModSystemSurvivalHandbook system)
+    public static void Restore(ICoreClientAPI capi, ModSystemSurvivalHandbook system, ILogger logger)
     {
+        SuppressionMode mode = Mode;
         active = false;
         Mode = SuppressionMode.None;
-        VanillaHandbook.LevelFinalizeHandler(system)();
+        Action handler = VanillaHandbook.LevelFinalizeHandler(system);
+        if (mode == SuppressionMode.Unsubscribed)
+        {
+            try
+            {
+                capi.Event.LevelFinalize += handler;
+            }
+            catch (Exception ex)
+            {
+                logger.Warning("[EvenBetterHandbook] re-subscribing vanilla's handbook build to LevelFinalize failed; it runs once now: {0}", ex.Message);
+            }
+        }
+        handler();
     }
 
     /// <summary>

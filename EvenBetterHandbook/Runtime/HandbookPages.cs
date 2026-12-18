@@ -354,6 +354,107 @@ internal sealed class HandbookPages : IDisposable
         }
     }
 
+    // ---------- row textures ----------
+
+    /// <summary>Per page type: whether its list row texture can be dropped safely (see <see cref="ResetRowTextures"/>).</summary>
+    private static readonly Dictionary<Type, bool> RowResettable = new();
+
+    /// <summary>
+    /// Drops the list row textures of every page (listed or retired-but-maybe-shown), so the next draw makes them again with the current
+    /// fonts and colours. Never calls <see cref="GuiHandbookPage.Dispose"/> (a tutorial page's Dispose drops its buttons): a stub drops
+    /// its own texture; vanilla's item stack, text (and tutorial), meal recipe and command pages get their public <c>Texture</c> field
+    /// disposed and cleared, which their <c>RenderListEntryTo</c> makes again when null. A page type whose <c>RenderListEntryTo</c> is not
+    /// vanilla's own (another mod's subclass, a foreign page) is left alone: it may not make the texture again. Returns how many rows
+    /// were reset. Main thread.
+    /// </summary>
+    public int ResetRowTextures()
+    {
+        var seen = new HashSet<GuiHandbookPage>(ReferenceEqualityComparer.Instance);
+        int reset = 0;
+        foreach (GuiHandbookPage page in AllPages())
+        {
+            if (seen.Add(page) && ResetRowTexture(page))
+            {
+                reset++;
+            }
+        }
+        foreach (GuiHandbookPage page in retired.Snapshot())
+        {
+            if (seen.Add(page) && ResetRowTexture(page))
+            {
+                reset++;
+            }
+        }
+        return reset;
+    }
+
+    private bool ResetRowTexture(GuiHandbookPage page)
+    {
+        try
+        {
+            if (page is StackStubPage stub)
+            {
+                stub.ResetRowTexture();
+                return true;
+            }
+            if (!IsRowResettable(page.GetType()))
+            {
+                return false;
+            }
+            switch (page)
+            {
+                case GuiHandbookItemStackPage item:
+                    item.Texture?.Dispose();
+                    item.Texture = null!;
+                    return true;
+                case GuiHandbookTextPage text:
+                    text.Texture?.Dispose();
+                    text.Texture = null!;
+                    return true;
+                case GuiHandbookMealRecipePage meal:
+                    meal.Texture?.Dispose();
+                    meal.Texture = null;
+                    return true;
+                case GuiHandbookCommandPage command:
+                    command.Texture?.Dispose();
+                    command.Texture = null!;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (disposeFailures++ == 0)
+            {
+                logger.Warning("[EvenBetterHandbook] resetting the list row of a handbook page ({0}) failed: {1}", page.GetType().FullName, ex.Message);
+            }
+            return false;
+        }
+    }
+
+    /// <summary>Whether the type's list row drawing is vanilla's own (it makes the texture again when the field is null).</summary>
+    private static bool IsRowResettable(Type type)
+    {
+        if (RowResettable.TryGetValue(type, out bool known))
+        {
+            return known;
+        }
+        bool resettable;
+        try
+        {
+            System.Reflection.MethodInfo? draw = type.GetMethod(nameof(GuiHandbookPage.RenderListEntryTo),
+                new[] { typeof(ICoreClientAPI), typeof(float), typeof(double), typeof(double), typeof(double), typeof(double) });
+            resettable = draw?.DeclaringType is { } declaring && declaring.Assembly == typeof(GuiHandbookItemStackPage).Assembly;
+        }
+        catch (Exception)
+        {
+            resettable = false;
+        }
+        RowResettable[type] = resettable;
+        return resettable;
+    }
+
     private void SafeDispose(GuiHandbookPage page)
     {
         try

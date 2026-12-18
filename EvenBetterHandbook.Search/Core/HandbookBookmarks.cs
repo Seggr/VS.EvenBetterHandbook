@@ -4,13 +4,31 @@ using System.Collections.Generic;
 namespace EvenBetterHandbook.Core;
 
 /// <summary>
-/// The bookmarks file <c>ModConfig/evenbetterhandbook-bookmarks.json</c> (read and written by the game's <c>LoadModConfig</c> /
-/// <c>StoreModConfig</c>; public settable properties). Pure: no game or JSON library reference.
+/// The bookmarks file <c>ModConfig/evenbetterhandbook-bookmarks.json</c> (read by the game's <c>LoadModConfig</c>, written atomically
+/// by EvenBetterHandbook as indented JSON with the same property names; public settable properties). Pure: no game reference.
 /// </summary>
 public sealed class HandbookBookmarksFile
 {
     /// <summary>The file name under <c>ModConfig/</c>.</summary>
     public const string FileName = "evenbetterhandbook-bookmarks.json";
+
+    /// <summary>
+    /// The backup name for an unreadable bookmarks file <paramref name="path"/> made at <paramref name="time"/>:
+    /// <c>&lt;path&gt;.bak-yyyyMMddHHmmss</c>, with <c>-2</c>, <c>-3</c>, ... appended while <paramref name="exists"/> reports the name
+    /// taken (an existing backup is never overwritten).
+    /// </summary>
+    public static string BackupPath(string path, DateTime time, Func<string, bool> exists)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(exists);
+        string stem = path + ".bak-" + time.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        string candidate = stem;
+        for (int n = 2; exists(candidate); n++)
+        {
+            candidate = stem + "-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        return candidate;
+    }
 
     /// <summary>The format version written now.</summary>
     public const int CurrentVersion = 1;

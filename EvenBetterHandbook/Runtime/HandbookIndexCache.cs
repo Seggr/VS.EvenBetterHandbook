@@ -28,12 +28,13 @@ internal sealed record HandbookCacheLoad(long BuildId, List<HandbookCachedStack>
 
 /// <summary>
 /// The on-disk index cache: per mod setup (fingerprint: <see cref="HandbookCacheFingerprint"/> of EvenBetterHandbook's cache schema,
-/// version and build, the game version, the language, the enabled mods and the handbook stack count) one file
+/// version and build, the game version, the language, the enabled mods, the handbook stack count and the hotkey bindings) one file
 /// <c>&lt;fingerprint&gt;.ebhcache</c> (<see cref="HandbookIndexCacheFormat"/>) in <c>Cache/evenbetterhandbook</c> under the game's data
 /// folder, holding the indexed entries of the last complete build. Loaded on a background thread at world load
 /// (<see cref="BeginLoad"/>, picked up by the main thread with <see cref="TakeLoaded"/>), written on a background thread after a build
-/// reached "ready" (<see cref="BeginWrite"/>: temp file, then replace). A file that cannot be read (damage, other schema) is deleted
-/// and logged once. Only the <see cref="HandbookIndexCacheEviction.DefaultKeep"/> most recently used files are kept (a load counts as
+/// reached "ready" (<see cref="BeginWrite"/>: temp file, then replace; writes never overlap, process-wide). A file that is damaged or
+/// not a cache of this setup (<see cref="HandbookIndexCacheFormat.IsCorruption"/>) is deleted and logged once; one that cannot be read
+/// for another reason (in use, access denied, a disk error) is kept and logged once. Only the <see cref="HandbookIndexCacheEviction.DefaultKeep"/> most recently used files are kept (a load counts as
 /// a use). Everything here contains its failures.
 /// </summary>
 internal sealed class HandbookIndexCache
@@ -41,7 +42,8 @@ internal sealed class HandbookIndexCache
     private readonly ILogger logger;
     private readonly HandbookOnceLog once;
     private readonly string directory;
-    private readonly object writeGate = new();
+    /// <summary>Process-wide: a write of an ended session (still running in the background) must not overlap the next session's.</summary>
+    private static readonly object WriteGate = new();
     private HandbookCacheLoad? loaded;
 
     public HandbookIndexCache(ILogger logger, HandbookOnceLog once, string? directory = null)
@@ -55,11 +57,27 @@ internal sealed class HandbookIndexCache
     public static string DefaultDirectory => Path.Combine(GamePaths.Cache, EvenBetterHandbookModSystem.ModId);
 
     /// <summary>
-    /// The fingerprint of this game session's mod setup for <paramref name="stackCount"/> handbook stacks. Main thread (reads the mod
-    /// loader and the language).
+    /// The fingerprint of this game session's mod setup for <paramref name="stackCount"/> handbook stacks, including the hotkey
+    /// bindings (item descriptions name keys). Main thread (reads the mod loader, the language and the hotkeys).
     /// </summary>
     public static string Fingerprint(ICoreClientAPI capi, int stackCount)
     {
+        var bindings = new List<(string? Code, string? Combination)>();
+        try
+        {
+            foreach (KeyValuePair<string, HotKey> pair in capi.Input.HotKeys)
+            {
+                KeyCombination? keys = pair.Value?.CurrentMapping;
+                bindings.Add((pair.Key, keys is null
+                    ? ""
+                    : string.Join(",", keys.KeyCode, keys.SecondKeyCode?.ToString() ?? "", keys.Ctrl ? 1 : 0, keys.Alt ? 1 : 0, keys.Shift ? 1 : 0)));
+            }
+        }
+        catch (Exception)
+        {
+            // Unreadable: the bindings hashed so far (an incomplete list only means a cache miss more often).
+        }
+        string hotkeys = HandbookCacheFingerprint.HotkeysHash(bindings);
         var mods = new List<(string Id, string Version)>();
         foreach (Mod mod in capi.ModLoader.Mods)
         {
@@ -71,7 +89,7 @@ internal sealed class HandbookIndexCache
         string modVersion = capi.ModLoader.GetMod(EvenBetterHandbookModSystem.ModId)?.Info?.Version ?? "";
         string build = typeof(HandbookIndexCache).Assembly.ManifestModule.ModuleVersionId.ToString("N");
         return HandbookCacheFingerprint.Compute(new HandbookCacheKey(HandbookIndexCacheFormat.SchemaVersion, modVersion, build,
-            GameVersion.LongGameVersion ?? "", Lang.CurrentLocale ?? "", mods, stackCount));
+            GameVersion.LongGameVersion ?? "", Lang.CurrentLocale ?? "", mods, stackCount, hotkeys));
     }
 
     // ---------- load ----------
@@ -120,12 +138,22 @@ internal sealed class HandbookIndexCache
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
             entries = HandbookIndexCacheFormat.Read(stream, fingerprint);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (HandbookIndexCacheFormat.IsCorruption(ex))
         {
             TryDelete(path);
             if (once.First("cache-unreadable"))
             {
                 logger.Notification("[EvenBetterHandbook] the index cache {0} could not be used and was deleted ({1}); the handbook builds from scratch.",
+                    Path.GetFileName(path), ex.Message);
+            }
+            return;
+        }
+        catch (Exception ex)
+        {
+            // Not the file's fault (in use by another game instance, access denied, a disk error): keep it for the next load.
+            if (once.First("cache-unavailable"))
+            {
+                logger.Notification("[EvenBetterHandbook] the index cache {0} could not be read now and is kept ({1}); the handbook builds from scratch.",
                     Path.GetFileName(path), ex.Message);
             }
             return;
@@ -187,7 +215,7 @@ internal sealed class HandbookIndexCache
         }
         Task.Run(() =>
         {
-            lock (writeGate)
+            lock (WriteGate)
             {
                 Write(fingerprint, entries);
             }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.Json;
 using EvenBetterHandbook.Core;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
@@ -10,12 +11,17 @@ namespace EvenBetterHandbook.Runtime;
 
 /// <summary>
 /// The user's bookmarks (<see cref="HandbookBookmarks"/>) and their file <c>ModConfig/evenbetterhandbook-bookmarks.json</c>: global,
-/// not per world. Loaded once per game session on first use; written (<c>StoreModConfig</c>) on every change. A file that cannot be
-/// read is logged, the bookmarks start empty, and the file stays untouched until the user changes a bookmark: it is then copied to
-/// <c>.bak</c> first (while that copy fails, nothing is written). Main thread.
+/// not per world. Loaded once per game session on first use (<c>LoadModConfig</c>); written on every change, atomically (a temp file next
+/// to it, then replaced: the game's <c>StoreModConfig</c> is a plain <c>File.WriteAllText</c>, which a crash mid-write leaves
+/// truncated). A file that cannot be read is logged, the bookmarks start empty, and the file stays untouched until the user changes a
+/// bookmark: it is then copied to <c>.bak-yyyyMMddHHmmss</c> first (never over an existing backup; while that copy fails, nothing is
+/// written). Main thread.
 /// </summary>
 internal sealed class HandbookBookmarkStore
 {
+    /// <summary>Like the game's <c>StoreModConfig</c> (Newtonsoft, indented, property names as declared), which reads it back.</summary>
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+
     private readonly ICoreClientAPI capi;
     private readonly ILogger logger;
     private HandbookBookmarks? data;
@@ -78,9 +84,10 @@ internal sealed class HandbookBookmarkStore
             {
                 if (File.Exists(path))
                 {
-                    File.Copy(path, path + ".bak", overwrite: true);
-                    logger.Notification("[EvenBetterHandbook] the unreadable ModConfig/{0} was backed up as {0}.bak and is replaced now.",
-                        HandbookBookmarksFile.FileName);
+                    string backup = HandbookBookmarksFile.BackupPath(path, DateTime.Now, File.Exists);
+                    File.Copy(path, backup, overwrite: false);
+                    logger.Notification("[EvenBetterHandbook] the unreadable ModConfig/{0} was backed up as {1} and is replaced now.",
+                        HandbookBookmarksFile.FileName, Path.GetFileName(backup));
                 }
                 bookmarks.BackupDone();
             }
@@ -91,12 +98,26 @@ internal sealed class HandbookBookmarkStore
                 return;
             }
         }
+        string temp = path + ".tmp";
         try
         {
-            capi.StoreModConfig(bookmarks.ToFile(), HandbookBookmarksFile.FileName);
+            Directory.CreateDirectory(GamePaths.ModConfig);
+            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, bookmarks.ToFile(), JsonOptions);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temp, path, overwrite: true);
         }
         catch (Exception ex)
         {
+            try
+            {
+                File.Delete(temp);
+            }
+            catch (Exception)
+            {
+            }
             if (!saveFailureLogged)
             {
                 saveFailureLogged = true;

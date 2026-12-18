@@ -33,6 +33,7 @@ internal sealed class StackStubPage : GuiHandbookPage
     private ElementBounds? scissor;
     private GuiHandbookItemStackPage? orphanPage;
     private bool broken;
+    private bool disposed;
 
     public StackStubPage(HandbookPages owner, int index, ItemStack stack, string pageCode, ILogger logger)
         : this(owner, index, stack, pageCode, logger, VanillaHandbook.IsDuplicate(stack), VanillaHandbook.SearchWeightOffset(stack), false)
@@ -86,6 +87,11 @@ internal sealed class StackStubPage : GuiHandbookPage
         GuiHandbookPage? real = owner.Materialize(pageCode);
         if (real is null || real is StackStubPage)
         {
+            if (disposed)
+            {
+                // Disposed (left the handbook): no page of our own any more, it would never be disposed.
+                return;
+            }
             // Not (or no longer) in the registry: a page of our own, disposed with this stub.
             real = orphanPage ??= new GuiHandbookItemStackPage(owner.Api, Stack) { Visible = true };
         }
@@ -96,8 +102,9 @@ internal sealed class StackStubPage : GuiHandbookPage
 
     public override void RenderListEntryTo(ICoreClientAPI capi, float dt, double x, double y, double cellWidth, double cellHeight)
     {
-        if (broken)
+        if (broken || disposed)
         {
+            // Disposed: no texture is made again (nothing would dispose it); the row stays empty.
             return;
         }
         try
@@ -150,10 +157,22 @@ internal sealed class StackStubPage : GuiHandbookPage
             y + size / 4f - GuiElement.scaled(3.0), texture.Width, texture.Height, 50f, null);
     }
 
-    public override void Dispose()
+    /// <summary>
+    /// Drops the list row texture only (the stub stays usable): the next draw makes it again with the current font and colours
+    /// (<c>HandbookApi.ResetRowTextures</c>). Main thread.
+    /// </summary>
+    public void ResetRowTexture()
     {
         texture?.Dispose();
         texture = null;
+    }
+
+    public override void Dispose()
+    {
+        disposed = true;
+        texture?.Dispose();
+        texture = null;
         orphanPage?.Dispose();
+        orphanPage = null;
     }
 }

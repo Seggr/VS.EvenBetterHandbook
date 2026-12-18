@@ -17,8 +17,10 @@ namespace EvenBetterHandbook.Core;
 /// <param name="Language">The current language code.</param>
 /// <param name="Mods">The enabled mods (id, version); any order.</param>
 /// <param name="StackCount">The number of handbook stacks (vanilla <c>handbookallstacks</c>).</param>
+/// <param name="Hotkeys">The hash of the hotkey bindings (<see cref="HandbookCacheFingerprint.HotkeysHash"/>; item descriptions name
+/// keys); empty = not part of the key.</param>
 public sealed record HandbookCacheKey(int SchemaVersion, string ModVersion, string ModBuild, string GameVersion, string Language,
-    IReadOnlyList<(string Id, string Version)> Mods, int StackCount);
+    IReadOnlyList<(string Id, string Version)> Mods, int StackCount, string Hotkeys = "");
 
 /// <summary>The fingerprint of a mod setup (pure): names the cache file of that setup.</summary>
 public static class HandbookCacheFingerprint
@@ -53,11 +55,43 @@ public static class HandbookCacheFingerprint
         sb.Append("game=").Append(Escape(key.GameVersion)).Append('\n');
         sb.Append("lang=").Append(Escape(key.Language)).Append('\n');
         sb.Append("stacks=").Append(key.StackCount.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        if (!string.IsNullOrEmpty(key.Hotkeys))
+        {
+            // Only when set, so keys without hotkeys keep their earlier text (and fingerprint).
+            sb.Append("keys=").Append(Escape(key.Hotkeys)).Append('\n');
+        }
         foreach ((string id, string version) in mods)
         {
             sb.Append("m=").Append(Escape(id)).Append('@').Append(Escape(version)).Append('\n');
         }
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// The hash of the hotkey bindings (code, key combination text): bindings sorted by code (ordinal), escaped, one per line, the first
+    /// <see cref="Length"/> lower-case hex characters of the SHA-256 (UTF-8). Order of <paramref name="bindings"/> does not matter;
+    /// null codes / combinations count as empty. Empty input gives the hash of the empty text (never "").
+    /// </summary>
+    public static string HotkeysHash(IEnumerable<(string? Code, string? Combination)> bindings)
+    {
+        ArgumentNullException.ThrowIfNull(bindings);
+        var list = new List<(string Code, string Combination)>();
+        foreach ((string? code, string? combination) in bindings)
+        {
+            list.Add((code ?? "", combination ?? ""));
+        }
+        list.Sort((a, b) =>
+        {
+            int c = string.CompareOrdinal(a.Code, b.Code);
+            return c != 0 ? c : string.CompareOrdinal(a.Combination, b.Combination);
+        });
+        var sb = new StringBuilder(list.Count * 24);
+        foreach ((string code, string combination) in list)
+        {
+            sb.Append(Escape(code)).Append('@').Append(Escape(combination)).Append('\n');
+        }
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
+        return Convert.ToHexString(hash).ToLowerInvariant().Substring(0, Length);
     }
 
     /// <summary>The fingerprint of <paramref name="key"/>: the first <see cref="Length"/> lower-case hex characters of the SHA-256 of
@@ -119,6 +153,24 @@ public static class HandbookIndexCacheFormat
 
     /// <summary>The cache file name of <paramref name="fingerprint"/>.</summary>
     public static string FileName(string fingerprint) => fingerprint + Extension;
+
+    /// <summary>
+    /// Whether <paramref name="error"/> (thrown while opening or reading a cache file) means the file itself is unusable (damaged, not a
+    /// cache file, another schema or setup: delete it), as opposed to a passing I/O problem (sharing violation, access denied, a disk
+    /// error: keep it). Corruption: <see cref="InvalidDataException"/> (unless it only wraps a plain <see cref="IOException"/>),
+    /// <see cref="EndOfStreamException"/>, <see cref="DecoderFallbackException"/>, <see cref="FormatException"/>. Everything else
+    /// (other <see cref="IOException"/>s, <see cref="UnauthorizedAccessException"/>, ...) is not.
+    /// </summary>
+    public static bool IsCorruption(Exception? error) => error switch
+    {
+        null => false,
+        InvalidDataException { InnerException: IOException inner } => inner is EndOfStreamException,
+        InvalidDataException => true,
+        EndOfStreamException => true,
+        DecoderFallbackException => true,
+        FormatException => true,
+        _ => false,
+    };
 
     /// <summary>Writes <paramref name="entries"/> of the setup <paramref name="fingerprint"/> to <paramref name="output"/> (left open).</summary>
     public static void Write(Stream output, string fingerprint, IReadOnlyCollection<HandbookEntry> entries)

@@ -61,7 +61,24 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         {
             logger.Error("[EvenBetterHandbook] starting failed; the vanilla handbook runs: {0}", ex);
             runtime = null;
-            HandbookSuppression.Reset();
+            // Full restore: vanilla's LevelFinalize handler is subscribed again if the suppression had removed it (Reset alone would
+            // leave vanilla's handbook unbuilt).
+            try
+            {
+                if (api.ModLoader.GetModSystem<Vintagestory.GameContent.ModSystemSurvivalHandbook>() is { } system)
+                {
+                    HandbookSuppression.Undo(api, system, logger);
+                }
+                else
+                {
+                    HandbookSuppression.Reset();
+                }
+            }
+            catch (Exception undoEx)
+            {
+                logger.Error("[EvenBetterHandbook] restoring the vanilla handbook build failed: {0}", undoEx);
+                HandbookSuppression.Reset();
+            }
         }
     }
 

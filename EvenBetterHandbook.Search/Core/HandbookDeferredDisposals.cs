@@ -30,6 +30,9 @@ public sealed class HandbookDeferredDisposals<T> where T : class
     /// <summary>Whether <paramref name="item"/> is queued.</summary>
     public bool Contains(T item) => queued.Contains(item);
 
+    /// <summary>A copy of the waiting items (oldest first); they stay queued.</summary>
+    public List<T> Snapshot() => new(queue);
+
     /// <summary>Takes back an item that is in use again (e.g. re-registered): it will not be handed out for disposal.</summary>
     public bool Revive(T item)
     {
@@ -37,7 +40,12 @@ public sealed class HandbookDeferredDisposals<T> where T : class
         {
             return false;
         }
-        queue.Remove(item);
+        // By reference: List.Remove compares with Equals and could drop another, equal item that is still waiting.
+        int at = queue.FindIndex(x => ReferenceEquals(x, item));
+        if (at >= 0)
+        {
+            queue.RemoveAt(at);
+        }
         return true;
     }
 

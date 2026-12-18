@@ -61,7 +61,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         {
             logger.Error("[EvenBetterHandbook] starting failed; the vanilla handbook runs: {0}", ex);
             runtime = null;
-            // Full restore: vanilla's LevelFinalize handler is subscribed again if the suppression had removed it (Reset alone would
+            // Full restore: vanilla's LevelFinalize handler goes back into its slot if the suppression had replaced it (Reset alone would
             // leave vanilla's handbook unbuilt).
             try
             {

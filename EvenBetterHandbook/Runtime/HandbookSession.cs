@@ -86,15 +86,15 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     /// <summary>
     /// The world's first build (vanilla's LevelFinalize work): the <c>handbookallstacks</c> cache (vanilla's
     /// <c>SetupBehaviorAndGetItemStacks</c>, which also attaches the handbook behaviour to every collectible), the custom pages, then
-    /// the progressive build. With the index cache on, the cache of this mod setup is loaded in the background meanwhile and put into
-    /// the build when it arrives (<see cref="HandbookBuilder.ApplyCache"/>). Main thread. Throws what the vanilla helpers throw (the
-    /// runtime then falls back to vanilla).
+    /// the progressive build. The behaviours and the cache normally come from <see cref="HandbookEarlySetup"/>, which ran earlier in
+    /// this LevelFinalize at vanilla's position (later subscribers such as vanilla's TradeHandbookInfo need them); when it did not run,
+    /// they are made here. With the index cache on, the cache of this mod setup is loaded in the background meanwhile and put into the
+    /// build when it arrives (<see cref="HandbookBuilder.ApplyCache"/>). Main thread. Throws what the vanilla helpers throw (the runtime
+    /// then falls back to vanilla).
     /// </summary>
     public void Start()
     {
-        // Like vanilla: the behaviours are attached every time, even when another mod created the cache entry already.
-        List<ItemStack> setup = VanillaHandbook.SetupBehaviorAndGetItemStacks(system);
-        ItemStack[] stacks = ObjectCacheUtil.GetOrCreate(capi, VanillaHandbook.AllStacksKey, setup.ToArray) ?? Array.Empty<ItemStack>();
+        ItemStack[] stacks = HandbookEarlySetup.Take() ?? HandbookEarlySetup.Execute(capi, system);
         Builder.StartBuild(LoadCustomPages(), stacks);
         capi.Event.RegisterRenderer(this, EnumRenderStage.Before, RendererName);
         rendererRegistered = true;

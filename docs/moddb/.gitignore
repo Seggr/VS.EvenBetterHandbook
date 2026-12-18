@@ -1,0 +1,4 @@
+# Local preview built by preview.ps1; what goes to the mod DB is description.html
+preview.html
+# Raw captures; make-screenshots.ps1 builds screenshots/ from them
+screenshots-src/

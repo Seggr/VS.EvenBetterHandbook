@@ -93,6 +93,64 @@ internal sealed class HandbookBuilder : IDisposable
     /// <summary>Increments whenever the build moved on (stage, progress, pages).</summary>
     public int Revision { get; private set; }
 
+    /// <summary>The number of handbook stacks of the current build.</summary>
+    public int StackCount => stacks.Length;
+
+    /// <summary>
+    /// Puts a loaded index cache into the running build (main thread): every cached item page whose slot is still empty gets a cheap
+    /// stub (<see cref="HandbookPages.AddCachedStub"/>) and, like an item whose stub the titles pass made already, its cached full-text
+    /// entry with this build's generation (the titles pass then leaves it alone; the item page worker replaces it with the live text).
+    /// Cached entries of pages that do not exist yet (recipe and mod pages) go in with generation 0: hidden until their live page
+    /// exists (the search only lists pages that exist), replaced by the live entry, and deleted when the build finishes if no live page
+    /// came. Live pages (custom pages, item pages already built) keep their own entries. Returns false (dropped) when another build
+    /// runs by now or this one is past the item pages.
+    /// </summary>
+    public bool ApplyCache(HandbookCacheLoad load)
+    {
+        if (disposed || load.BuildId != Plan.BuildId || !Plan.MarkFromCache())
+        {
+            return false;
+        }
+        long started = Stopwatch.GetTimestamp();
+        // Entries queued before must not land after (and overwrite) the cached full text.
+        batcher.Flush();
+        var current = new List<HandbookEntry>(load.Stacks.Count);
+        int skipped = 0;
+        foreach (HandbookCachedStack cached in load.Stacks)
+        {
+            HandbookEntry entry = cached.Entry;
+            StackStubPage? stub = pages.AddCachedStub(cached.Index, cached.Stack, entry.Key, entry.IsDuplicate, entry.SearchWeight - 1f);
+            if (stub is null || !ReferenceEquals(pages.Get(entry.Key), stub))
+            {
+                skipped++;
+                continue;
+            }
+            current.Add(entry with { Order = HandbookOrder.Stack(cached.Index) });
+        }
+        var hidden = new List<HandbookEntry>(load.Others.Count);
+        foreach (HandbookEntry entry in load.Others)
+        {
+            if (!pages.Knows(entry.Key))
+            {
+                hidden.Add(entry);
+            }
+        }
+        int size = Math.Max(1, batcher.Size);
+        for (int i = 0; i < current.Count; i += size)
+        {
+            indexer.Enqueue(current.GetRange(i, Math.Min(size, current.Count - i)), Plan.Generation);
+        }
+        for (int i = 0; i < hidden.Count; i += size)
+        {
+            indexer.Enqueue(hidden.GetRange(i, Math.Min(size, hidden.Count - i)), 0);
+        }
+        long applyMs = (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency;
+        logger.Notification("[EvenBetterHandbook] index cache loaded: {0} item pages and {1} other pages searchable at once ({2} live already), read in {3} ms, applied in {4} ms, {5} ms after build {6} started.",
+            current.Count, hidden.Count, skipped + (load.Others.Count - hidden.Count), load.ElapsedMs, applyMs, capi.ElapsedMilliseconds - buildStartedMs, Plan.Builds);
+        Revision++;
+        return true;
+    }
+
     /// <summary>
     /// Starts a (re)build over <paramref name="customPages"/> (built and raised through <c>OnInitCustomPages</c> by the session) and
     /// the handbook <paramref name="allStacks"/>. A running build is abandoned (its worker cancelled, its results dropped). Main thread.
@@ -184,7 +242,10 @@ internal sealed class HandbookBuilder : IDisposable
             {
                 try
                 {
-                    if (pages.AddStub(index, stack) is { } page && Entry(page, HandbookOrder.Stack(index)) is { } entry)
+                    // A stub from the index cache is indexed with its cached full text already; and a page that does not own its code
+                    // (a later stack with the same page code was registered from the cache) must not replace that entry with a name.
+                    if (pages.AddStub(index, stack) is { } page && page is not StackStubPage { FromCache: true }
+                        && ReferenceEquals(pages.Get(page.PageCode), page) && Entry(page, HandbookOrder.Stack(index)) is { } entry)
                     {
                         batcher.Add(entry);
                     }

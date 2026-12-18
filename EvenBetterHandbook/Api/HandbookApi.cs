@@ -51,7 +51,8 @@ public static class HandbookApi
 
     /// <summary>
     /// The build status: <c>Phase</c> is one of <c>loading</c>, <c>names</c>, <c>recipes</c>, <c>pages</c>, <c>modpages</c>, <c>ready</c>,
-    /// <c>incomplete</c>, <c>failed</c> (or <c>inactive</c> without a session); <c>Done</c> / <c>Total</c> the progress of the current
+    /// <c>incomplete</c>, <c>failed</c>, <c>cached</c> (the build runs but started from the index cache: the full text of the same mod
+    /// setup's last build is searchable meanwhile) (or <c>inactive</c> without a session); <c>Done</c> / <c>Total</c> the progress of the current
     /// phase (0 / 0 when not counted); <c>Line</c> the localized status line EvenBetterHandbook's own window shows.
     /// </summary>
     public static (string Phase, int Done, int Total, string Line) GetStatus()

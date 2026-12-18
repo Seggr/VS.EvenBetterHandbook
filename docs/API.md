@@ -36,9 +36,16 @@ Bind once per game session; treat a missing member or a wrong version as "not av
 | `Version` | `public const int Version = 1` | Contract version. |
 | `IsActive` | `public static bool IsActive { get; }` | EvenBetterHandbook replaces the vanilla handbook this game session. |
 | `IsReady` | `public static bool IsReady { get; }` | The world's handbook exists (pages + index; possibly still building). |
-| `Revision` | `public static long Revision { get; }` | Increments when pages, index, status or presenter changed. Poll-friendly. |
-| `Changed` | `public static event Action? Changed` | Raised on the main thread when `Revision` changed (at most every 250 ms while building). Handler exceptions are logged and contained. |
-| `GetStatus` | `public static (string Phase, int Done, int Total, string Line) GetStatus()` | `Phase`: `loading`, `names`, `recipes`, `pages`, `modpages`, `ready`, `incomplete`, `failed`, or `inactive` (no session). `Done`/`Total`: progress of the phase (0/0 when not counted). `Line`: the localized status line. |
+| `Revision` | `public static long Revision { get; }` | Increments when pages, index, status, bookmarks or presenter changed. Poll-friendly. |
+| `Changed` | `public static event Action? Changed` | Raised on the main thread when `Revision` changed (at most every 250 ms while building; at once for a bookmark change). Handler exceptions are logged and contained. |
+| `GetStatus` | `public static (string Phase, int Done, int Total, string Line) GetStatus()` | `Phase`: `loading`, `names`, `recipes`, `pages`, `modpages`, `ready`, `incomplete`, `failed`, `cached`, or `inactive` (no session). `Done`/`Total`: progress of the phase (0/0 when not counted). `Line`: the localized status line. |
+
+`cached`: the build is running, but it started from EvenBetterHandbook's on-disk index cache of the same mod setup (game version,
+language, enabled mods and versions), so the full text of the last complete build is searchable already; the build refreshes it
+page by page (`Done`/`Total`: progress of the build's current stage) and the phase becomes `ready` (or `incomplete`/`failed`) when it
+ends. Items listed meanwhile are the handbook's pages: an item page that is not built yet is a stand-in (composing it builds the real
+page), pages without a live page yet (recipe and mod pages) are not listed until they exist. Without a matching cache (first load
+of a setup, `UseIndexCache` false in `ModConfig/evenbetterhandbook.json`) the phases are the ones above.
 
 ### Data
 

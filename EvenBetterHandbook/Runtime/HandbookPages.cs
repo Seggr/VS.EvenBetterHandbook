@@ -121,6 +121,29 @@ internal sealed class HandbookPages : IDisposable
         return stub;
     }
 
+    /// <summary>
+    /// The index cache has the page <paramref name="pageCode"/> of stack <paramref name="index"/>: registers a cheap stub for it
+    /// (<see cref="StackStubPage.FromCache"/>) when the slot is still empty. Returns the stub in the slot (new or the titles pass's), or
+    /// null when the slot holds a real page already (its live entry beats the cached one) or the index is out of range.
+    /// </summary>
+    public StackStubPage? AddCachedStub(int index, ItemStack stack, string pageCode, bool isDuplicate, float searchWeightOffset)
+    {
+        if ((uint)index >= (uint)slots.Length || foreignAsync is not null)
+        {
+            return null;
+        }
+        if (slots[index] is { } existing)
+        {
+            return existing as StackStubPage;
+        }
+        var stub = new StackStubPage(this, index, stack, pageCode, logger, isDuplicate, searchWeightOffset, fromCache: true);
+        slots[index] = stub;
+        Own(stub);
+        Register(stub, HandbookOrder.Stack(index));
+        Revision++;
+        return stub;
+    }
+
     /// <summary>Adds a recipe page (meal / pie) at the end of the recipe pages. Returns its order.</summary>
     public int AddRecipe(GuiHandbookPage page)
     {

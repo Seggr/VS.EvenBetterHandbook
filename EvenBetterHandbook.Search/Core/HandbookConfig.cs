@@ -52,6 +52,12 @@ public sealed class HandbookConfig
     public bool RegisterReloadCommand { get; set; } = true;
 
     /// <summary>
+    /// Keep the indexed pages of the last few mod setups on disk (<c>Cache/evenbetterhandbook/*.ebhcache</c> under the game's data
+    /// folder) and load the matching one at world load, so the full text is searchable at once while the pages are rebuilt. Default true.
+    /// </summary>
+    public bool UseIndexCache { get; set; } = true;
+
+    /// <summary>
     /// A copy with every value in range: a non-finite or out-of-range <see cref="FrameBudgetMs"/> / <see cref="IndexBatchSize"/>
     /// becomes the default (non-finite) or the nearest bound (out of range). Never throws; null gives the defaults.
     /// </summary>
@@ -65,6 +71,7 @@ public sealed class HandbookConfig
         result.Enabled = config.Enabled;
         result.RunForeignPagePatches = config.RunForeignPagePatches;
         result.RegisterReloadCommand = config.RegisterReloadCommand;
+        result.UseIndexCache = config.UseIndexCache;
         double budget = config.FrameBudgetMs;
         result.FrameBudgetMs = double.IsFinite(budget) ? Math.Clamp(budget, MinFrameBudgetMs, MaxFrameBudgetMs) : DefaultFrameBudgetMs;
         result.IndexBatchSize = Math.Clamp(config.IndexBatchSize, MinIndexBatchSize, MaxIndexBatchSize);

@@ -72,6 +72,12 @@ public sealed class HandbookBuildPlan
     /// <summary>Whether a build is running (not idle, not done).</summary>
     public bool IsBuilding => Stage is not (HandbookBuildStage.Idle or HandbookBuildStage.Done);
 
+    /// <summary>
+    /// Whether the current build started from the index cache (the previous session's pages of the same mod setup are searchable while
+    /// this build refreshes them).
+    /// </summary>
+    public bool FromCache { get; private set; }
+
     /// <summary>Whether <paramref name="buildId"/> is the running build's id (background results of other builds are stale).</summary>
     public bool IsCurrent(long buildId) => buildId == BuildId && IsBuilding;
 
@@ -83,8 +89,23 @@ public sealed class HandbookBuildPlan
         Generation = Generation == 0 ? 1 : Generation + 2;
         Reindexed = false;
         Incomplete = false;
+        FromCache = false;
         Enter(HandbookBuildStage.Titles);
         return BuildId;
+    }
+
+    /// <summary>
+    /// The index cache was applied to the running build (<see cref="FromCache"/>). False (nothing changes) when no build runs or it is
+    /// past the item pages (the cache only helps before the pages are built).
+    /// </summary>
+    public bool MarkFromCache()
+    {
+        if (Stage is not (HandbookBuildStage.Titles or HandbookBuildStage.Recipes or HandbookBuildStage.ItemPages))
+        {
+            return false;
+        }
+        FromCache = true;
+        return true;
     }
 
     /// <summary>Progress of the current stage.</summary>
@@ -172,6 +193,12 @@ public enum HandbookBuildStatusKind
 
     /// <summary>The index failed: "Search index failed".</summary>
     Failed,
+
+    /// <summary>
+    /// The build runs but started from the index cache (the full text of the same mod setup's last build is searchable):
+    /// "Ready (cached), refreshing…".
+    /// </summary>
+    Cached,
 }
 
 /// <summary>Pure choice of the status line, and the stable phase names of the public API.</summary>
@@ -179,8 +206,9 @@ public static class HandbookBuildStatus
 {
     /// <summary>
     /// The status for the indexer's <paramref name="status"/> and the build <paramref name="plan"/>: a failed index wins; while the
-    /// build runs its stage decides (Loading until the first page is in the index); a finished build is Ready once the index reached
-    /// its full-text milestone (Indexing pages until the queued work drained), Incomplete when it was settled after a failure.
+    /// build runs it is Cached when the build started from the index cache, else its stage decides (Loading until the first page is in
+    /// the index); a finished build is Ready once the index reached its full-text milestone (Indexing pages until the queued work
+    /// drained), Incomplete when it was settled after a failure.
     /// </summary>
     public static HandbookBuildStatusKind Kind(HandbookSearchStatus status, HandbookBuildPlan plan)
     {
@@ -189,6 +217,10 @@ public static class HandbookBuildStatus
         if (status.Phase == HandbookSearchPhase.Failed)
         {
             return HandbookBuildStatusKind.Failed;
+        }
+        if (plan.IsBuilding && plan.FromCache)
+        {
+            return HandbookBuildStatusKind.Cached;
         }
         switch (plan.Stage)
         {
@@ -215,10 +247,11 @@ public static class HandbookBuildStatus
 
     /// <summary>
     /// The public API's phase name of <paramref name="kind"/> (stable strings: <c>loading</c>, <c>names</c>, <c>recipes</c>,
-    /// <c>pages</c>, <c>modpages</c>, <c>ready</c>, <c>incomplete</c>, <c>failed</c>).
+    /// <c>pages</c>, <c>modpages</c>, <c>ready</c>, <c>incomplete</c>, <c>failed</c>, <c>cached</c>).
     /// </summary>
     public static string PhaseName(HandbookBuildStatusKind kind) => kind switch
     {
+        HandbookBuildStatusKind.Cached => "cached",
         HandbookBuildStatusKind.Loading => "loading",
         HandbookBuildStatusKind.IndexingNames => "names",
         HandbookBuildStatusKind.IndexingRecipes => "recipes",

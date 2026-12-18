@@ -9,6 +9,8 @@
   "status-ready": "Full text ready",
   "status-incomplete": "Some pages are missing (see client-main.log)",
   "status-failed": "Search index failed",
+  "status-cached": "Ready (cached), refreshing…",
+  "status-cached-pages": "Ready (cached), refreshing… {0} / {1}",
   "result-count": "{0} pages",
   "unavailable": "EvenBetterHandbook: the handbook is not available right now (see client-main.log).",
   "command-reload-desc": "Reload handbook pages",

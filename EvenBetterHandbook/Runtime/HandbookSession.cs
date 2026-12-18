@@ -40,6 +40,8 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     private long lastChangeCheckMs;
     private long lastFlushMs;
     private (int, int, int, HandbookSearchPhase, bool, HandbookBuildStatusKind) seen;
+    private readonly HandbookIndexCache? cache;
+    private long cacheWrittenForBuild;
 
     public HandbookSession(HandbookRuntime runtime, ICoreClientAPI capi, ILogger logger, HandbookConfig config, ModSystemSurvivalHandbook system,
         Harmony harmony, HandbookOnceLog once)
@@ -51,6 +53,10 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         Indexer = new HandbookIndexer();
         Pages = new HandbookPages(capi, logger);
         Builder = new HandbookBuilder(capi, logger, config, Indexer, Pages, system, harmony, once);
+        if (config.UseIndexCache)
+        {
+            cache = new HandbookIndexCache(logger, once);
+        }
     }
 
     public HandbookIndexer Indexer { get; }
@@ -80,16 +86,29 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     /// <summary>
     /// The world's first build (vanilla's LevelFinalize work): the <c>handbookallstacks</c> cache (vanilla's
     /// <c>SetupBehaviorAndGetItemStacks</c>, which also attaches the handbook behaviour to every collectible), the custom pages, then
-    /// the progressive build. Main thread. Throws what the vanilla helpers throw (the runtime then falls back to vanilla).
+    /// the progressive build. With the index cache on, the cache of this mod setup is loaded in the background meanwhile and put into
+    /// the build when it arrives (<see cref="HandbookBuilder.ApplyCache"/>). Main thread. Throws what the vanilla helpers throw (the
+    /// runtime then falls back to vanilla).
     /// </summary>
     public void Start()
     {
         // Like vanilla: the behaviours are attached every time, even when another mod created the cache entry already.
         List<ItemStack> setup = VanillaHandbook.SetupBehaviorAndGetItemStacks(system);
-        ItemStack[] stacks = ObjectCacheUtil.GetOrCreate(capi, VanillaHandbook.AllStacksKey, setup.ToArray);
-        Builder.StartBuild(LoadCustomPages(), stacks ?? Array.Empty<ItemStack>());
+        ItemStack[] stacks = ObjectCacheUtil.GetOrCreate(capi, VanillaHandbook.AllStacksKey, setup.ToArray) ?? Array.Empty<ItemStack>();
+        Builder.StartBuild(LoadCustomPages(), stacks);
         capi.Event.RegisterRenderer(this, EnumRenderStage.Before, RendererName);
         rendererRegistered = true;
+        if (cache is not null)
+        {
+            try
+            {
+                cache.BeginLoad(HandbookIndexCache.Fingerprint(capi, stacks.Length), stacks, Builder.Plan.BuildId);
+            }
+            catch (Exception ex)
+            {
+                logger.Warning("[EvenBetterHandbook] the index cache could not be looked up; the handbook builds without it: {0}", ex.Message);
+            }
+        }
     }
 
     /// <summary>A rebuild (<c>.debug reloadhandbook</c>, hotkey changes): custom pages again, then every other page. Main thread.</summary>
@@ -245,12 +264,24 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         {
             return;
         }
+        if (cache?.TakeLoaded() is { } load)
+        {
+            try
+            {
+                Builder.ApplyCache(load);
+            }
+            catch (Exception ex)
+            {
+                logger.Warning("[EvenBetterHandbook] applying the index cache failed; the build goes on without it: {0}", ex);
+            }
+        }
         Builder.Step();
         long now = capi.ElapsedMilliseconds;
         if (now - lastChangeCheckMs >= ChangeIntervalMs)
         {
             lastChangeCheckMs = now;
             CheckChanged();
+            MaybeWriteCache();
         }
         if (Pages.RetiredCount > 0 && now - lastFlushMs >= FlushIntervalMs)
         {
@@ -277,6 +308,32 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         catch (Exception ex)
         {
             logger.VerboseDebug("[EvenBetterHandbook] change check failed: {0}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Once per build that reached "ready" (finished, not settled after a failure, the index caught up): writes the index cache of this
+    /// mod setup from a snapshot of the index (background). An incomplete or failed build keeps the previous cache.
+    /// </summary>
+    private void MaybeWriteCache()
+    {
+        HandbookBuildPlan plan = Builder.Plan;
+        if (cache is null || plan.Stage != HandbookBuildStage.Done || plan.Incomplete || plan.BuildId == cacheWrittenForBuild)
+        {
+            return;
+        }
+        try
+        {
+            if (StatusKind != HandbookBuildStatusKind.Ready)
+            {
+                return;
+            }
+            cacheWrittenForBuild = plan.BuildId;
+            cache.BeginWrite(HandbookIndexCache.Fingerprint(capi, Builder.StackCount), Indexer.Index.GetEntries());
+        }
+        catch (Exception ex)
+        {
+            logger.Warning("[EvenBetterHandbook] writing the index cache could not start: {0}", ex.Message);
         }
     }
 

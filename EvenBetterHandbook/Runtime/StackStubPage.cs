@@ -14,36 +14,43 @@ namespace EvenBetterHandbook.Runtime;
 /// arrived yet. It lists and searches by the stack's name, draws its list row exactly like vanilla's item page row (item icon in a
 /// 25 px scissor, name beside it) without vanilla's page constructor (which builds the whole description, several ms per stack), and
 /// when composed builds the real page on demand (<see cref="HandbookPages.Materialize"/>) and composes that. Skin presenters may hold
-/// stubs: they stay usable after the real page arrived. Main thread.
+/// stubs: they stay usable after the real page arrived. A stub made from the index cache (<see cref="FromCache"/>) takes its duplicate
+/// flag and search weight from the cached entry, so creating it costs next to nothing (its full text is in the index already). The
+/// item slot and the title are made when first needed. Main thread.
 /// </summary>
 internal sealed class StackStubPage : GuiHandbookPage
 {
     private static int failureLogged;
 
     private readonly HandbookPages owner;
-    private readonly DummySlot slot;
     private readonly ILogger logger;
     private readonly string pageCode;
-    private readonly string title;
     private readonly bool isDuplicate;
     private readonly float searchWeightOffset;
+    private DummySlot? slot;
+    private string? title;
     private LoadedTexture? texture;
     private ElementBounds? scissor;
     private GuiHandbookItemStackPage? orphanPage;
     private bool broken;
 
     public StackStubPage(HandbookPages owner, int index, ItemStack stack, string pageCode, ILogger logger)
+        : this(owner, index, stack, pageCode, logger, VanillaHandbook.IsDuplicate(stack), VanillaHandbook.SearchWeightOffset(stack), false)
+    {
+    }
+
+    /// <summary>A stub with the duplicate flag and search weight offset already known (from the index cache when <paramref name="fromCache"/>).</summary>
+    public StackStubPage(HandbookPages owner, int index, ItemStack stack, string pageCode, ILogger logger, bool isDuplicate,
+        float searchWeightOffset, bool fromCache)
     {
         this.owner = owner;
         this.logger = logger;
         this.pageCode = pageCode;
+        this.isDuplicate = isDuplicate;
+        this.searchWeightOffset = searchWeightOffset;
         Index = index;
         Stack = stack;
-        // Vanilla's item page: new DummySlot(stack, new CreativeInventoryTab(1, "not-used", null)) (no spoiling in the handbook).
-        slot = new DummySlot(stack, new CreativeInventoryTab(1, "not-used", null));
-        title = (stack.GetName() ?? "").ToSearchFriendly();
-        isDuplicate = VanillaHandbook.IsDuplicate(stack);
-        searchWeightOffset = VanillaHandbook.SearchWeightOffset(stack);
+        FromCache = fromCache;
         Visible = true;
     }
 
@@ -53,6 +60,9 @@ internal sealed class StackStubPage : GuiHandbookPage
     /// <summary>The stack.</summary>
     public ItemStack Stack { get; }
 
+    /// <summary>Made from the index cache: its index entry is the cached full text (the build must not replace it with the name only).</summary>
+    public bool FromCache { get; }
+
     public override string PageCode => pageCode;
 
     public override string CategoryCode => "stack";
@@ -61,7 +71,14 @@ internal sealed class StackStubPage : GuiHandbookPage
 
     public override float SearchWeightOffset => searchWeightOffset;
 
-    public override PageText GetPageText() => new() { Title = title, Text = title };
+    public override PageText GetPageText()
+    {
+        string text = title ??= (Stack.GetName() ?? "").ToSearchFriendly();
+        return new PageText { Title = text, Text = text };
+    }
+
+    // Vanilla's item page: new DummySlot(stack, new CreativeInventoryTab(1, "not-used", null)) (no spoiling in the handbook).
+    private DummySlot Slot => slot ??= new DummySlot(Stack, new CreativeInventoryTab(1, "not-used", null));
 
     public override void ComposePage(GuiComposer detailViewGui, ElementBounds textBounds, ItemStack[] allstacks,
         ActionConsumable<string> openDetailPageFor)
@@ -123,7 +140,7 @@ internal sealed class StackStubPage : GuiHandbookPage
         capi.Render.PushScissor(scissor, true);
         try
         {
-            capi.Render.RenderItemstackToGui(slot, x + pad + size / 2f, y + size / 2f, 100.0, size, -1, true, false, false);
+            capi.Render.RenderItemstackToGui(Slot, x + pad + size / 2f, y + size / 2f, 100.0, size, -1, true, false, false);
         }
         finally
         {

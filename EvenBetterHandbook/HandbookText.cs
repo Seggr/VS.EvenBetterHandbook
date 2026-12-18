@@ -24,6 +24,9 @@ internal static class HandbookText
         HandbookBuildStatusKind.AddingModPages => L("status-mod-pages"),
         HandbookBuildStatusKind.Ready => L("status-ready"),
         HandbookBuildStatusKind.Incomplete => L("status-incomplete"),
+        HandbookBuildStatusKind.Cached => plan.Stage == HandbookBuildStage.ItemPages && plan.Total > 0
+            ? L("status-cached-pages", plan.Done, plan.Total)
+            : L("status-cached"),
         _ => L("status-failed"),
     };
 }

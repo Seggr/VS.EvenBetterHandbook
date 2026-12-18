@@ -135,15 +135,18 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         var list = new List<GuiHandbookPage>();
         try
         {
-            List<GuiHandbookTextPage> textPages = (from pair in capi.Assets.GetMany<GuiHandbookTextPage>(capi.Logger, VanillaHandbook.TextPagesPath)
-                                                   orderby pair.Key.ToString()
-                                                   select pair.Value).ToList();
-            foreach (GuiHandbookTextPage page in textPages)
+            List<KeyValuePair<AssetLocation, GuiHandbookTextPage>> textPages =
+                (from pair in capi.Assets.GetMany<GuiHandbookTextPage>(capi.Logger, VanillaHandbook.TextPagesPath)
+                 orderby pair.Key.ToString()
+                 select pair).ToList();
+            foreach ((AssetLocation location, GuiHandbookTextPage page) in textPages)
             {
                 try
                 {
                     page.Init(capi);
                     list.Add(page);
+                    // The mod categories: a text page belongs to the mod whose assets it came from.
+                    Pages.Domains.RememberAsset(page, location);
                 }
                 catch (Exception ex)
                 {
@@ -221,10 +224,11 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     /// <summary>
     /// The tiered search (<see cref="HandbookTiers"/>) over the index: with text the groups Tutorials, Title, Components and Body (only
     /// the fields <paramref name="scope"/> looks at), without text Tutorials then every other page in handbook order (the Bookmarks tab:
-    /// bookmark order). <paramref name="tab"/> as in <see cref="Search"/>; <paramref name="itemCategory"/> (null / empty: none) keeps only
-    /// the item pages of that creative tab and every non-item page, on the tabs that list item pages
-    /// (<see cref="HandbookItemCategories.AppliesTo"/>: Everything, Blocks and Items, Bookmarks; ignored on every other tab, like the plain
-    /// window). Only pages that exist now are listed and counted; at most
+    /// bookmark order). <paramref name="tab"/> as in <see cref="Search"/>; <paramref name="itemCategory"/> (null / empty: none) is the
+    /// category filter (<see cref="HandbookItemCategories.Keeps"/>: an item category keeps only the item pages of that creative tab and
+    /// every non-item page, a mod category <c>"mod:" + modid</c> only that mod's pages), on the tabs it applies to
+    /// (<see cref="HandbookItemCategories.AppliesTo"/>: Everything, Blocks and Items, Guides, Bookmarks; ignored on every other tab, like
+    /// the plain window). Only pages that exist now are listed and counted; at most
     /// <paramref name="max"/> pages across the groups in order (&lt;= 0: all); groups without a listed page are left out. Main thread.
     /// </summary>
     public (List<(HandbookTier Tier, List<GuiHandbookPage> Pages)> Groups, int Total) SearchGroups(string? text, string? tab, string? itemCategory,
@@ -271,8 +275,10 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     private IReadOnlyList<(string Code, string Label)> categories = Array.Empty<(string, string)>();
 
     /// <summary>
-    /// The item categories (creative tab codes) that have item pages in this world now, with their localized names
-    /// (<c>tabname-{code}</c>, else the code), sorted by name. Recomputed when the session changed. Main thread.
+    /// The categories of the category filter: first the item categories (creative tab codes) that have item pages in this world now,
+    /// with their localized names (<c>tabname-{code}</c>, else the code), sorted by name; then one mod category (<c>"mod:" + modid</c>,
+    /// <see cref="HandbookModCategories"/>) per non-vanilla page domain among the pages that exist now, labelled <c>"Mod: {name}"</c>
+    /// (<see cref="ModCategoryLabel"/>), sorted by mod name. Recomputed when the session changed. Main thread.
     /// </summary>
     public IReadOnlyList<(string Code, string Label)> Categories()
     {
@@ -280,11 +286,36 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         {
             return categories;
         }
-        List<string> codes = HandbookItemCategories.Codes(Indexer.Index.GetEntries(), Pages.Knows);
-        categories = HandbookItemCategories.Sorted(codes, TabName);
+        IReadOnlyCollection<HandbookEntry> entries = Indexer.Index.GetEntries();
+        List<string> codes = HandbookItemCategories.Codes(entries, Pages.Knows);
+        List<(string Code, string Label)> list = HandbookItemCategories.Sorted(codes, TabName);
+        list.AddRange(HandbookModCategories.Sorted(HandbookModCategories.Domains(entries, Pages.Knows), ModName, ModLabel));
+        categories = list;
         categoriesRevision = Revision;
         return categories;
     }
+
+    /// <summary>The label of a category code: a mod category's <c>"Mod: {name}"</c>, else the creative tab name (<see cref="TabName"/>).</summary>
+    public string CategoryLabel(string code)
+        => HandbookModCategories.TryParse(code, out string modId) ? ModCategoryLabel(modId) : TabName(code);
+
+    /// <summary>The label of the mod category of <paramref name="modId"/>: <c>"Mod: {name}"</c> (name: <see cref="ModName"/>, else the id).</summary>
+    public string ModCategoryLabel(string modId) => ModLabel(ModName(modId) is { Length: > 0 } name ? name : modId);
+
+    /// <summary>The installed mod's display name (<c>ModInfo.Name</c>), or null when the mod is not loaded or has none.</summary>
+    public string? ModName(string modId)
+    {
+        try
+        {
+            return capi.ModLoader.GetMod(modId)?.Info?.Name is { } name && !string.IsNullOrWhiteSpace(name) ? name : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static string ModLabel(string name) => Lang.Get(HandbookModCategories.LabelLangKey, name);
 
     /// <summary>The localized name of a creative tab code (vanilla <c>tabname-{code}</c>), else the code.</summary>
     public static string TabName(string code)

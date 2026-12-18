@@ -30,9 +30,10 @@ public sealed record HandbookQuery
     public IReadOnlySet<string>? Keys { get; init; }
 
     /// <summary>
-    /// The item category filter (EvenBetterHandbook extension, BetterUIX's category filter semantics): item pages
-    /// (<see cref="HandbookEntry.IsItemPage"/>) only when they list this creative tab code (ordinal); every other page is kept. Null or
-    /// empty: no filter. Checked on the stored entries after the Lucene candidates.
+    /// The category filter (EvenBetterHandbook extension, BetterUIX's category filter semantics, <see cref="HandbookItemCategories.Keeps"/>):
+    /// an item category keeps item pages (<see cref="HandbookEntry.IsItemPage"/>) only when they list this creative tab code (ordinal) and
+    /// every other page; a mod category (<c>"mod:" + modid</c>) keeps only the pages whose <see cref="HandbookEntry.Domain"/> is that mod.
+    /// Null or empty: no filter. Checked on the stored entries after the Lucene candidates.
     /// </summary>
     public string? ItemCategory { get; init; }
 

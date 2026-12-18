@@ -21,6 +21,9 @@ public static class HandbookTabs
     /// <summary>The tutorial category code.</summary>
     public const string Tutorial = "tutorial";
 
+    /// <summary>The guide (vanilla text page) category code: the Guides tab.</summary>
+    public const string Guide = "guide";
+
     /// <summary>The item / block page category code (always present).</summary>
     public const string Stack = "stack";
 

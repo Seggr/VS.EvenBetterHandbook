@@ -63,7 +63,10 @@ public sealed record HandbookEntry
     /// <summary>Raw vanilla category code (<c>"stack"</c>, <c>"guide"</c>, <c>"tutorial"</c>, ...). Null or empty: none.</summary>
     public string? CategoryCode { get; init; }
 
-    /// <summary>Asset domain of the page (<c>"game"</c>, a mod id, ...).</summary>
+    /// <summary>
+    /// Asset domain of the page (<c>"game"</c>, a mod id, ...): the mod the page belongs to, for the mod categories
+    /// (<see cref="HandbookModCategories"/>). Empty: not known (no mod category keeps it).
+    /// </summary>
     public string Domain { get; init; } = "";
 
     /// <summary>Creative inventory tab codes of the page's stack (empty for text pages).</summary>

@@ -29,6 +29,7 @@
   "group-body": "Body",
   "group-pages": "Pages",
   "category-all": "All categories",
+  "category-mod": "Mod: {0}",
   "search-options": "Search options",
   "search-placeholder-scoped": "Search: {0}"
 }

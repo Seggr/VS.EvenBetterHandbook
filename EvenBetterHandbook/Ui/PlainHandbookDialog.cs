@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using EvenBetterHandbook.Core;
 using EvenBetterHandbook.Runtime;
 using EvenBetterHandbook.Search;
+using HarmonyLib;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
 using Vintagestory.API.Config;
@@ -17,12 +19,13 @@ namespace EvenBetterHandbook.Ui;
 /// EvenBetterHandbook's own handbook window, used when no skin presenter is registered. Vanilla's survival handbook behaviour (VS
 /// 1.22.7 <c>GuiDialogHandbook</c> / <c>GuiDialogSurvivalHandbook</c>) in the LAYOUT of the BetterUIX handbook window
 /// (<see cref="HandbookLayout"/>: category tabs and the Pause game switch in a column inside the window, search row with the search
-/// options button, item category dropdown and result count, list or page well, one button row with the status line) with the plain
+/// options button inside the search box, category dropdown and result count, list or page well, one button row; the index status line
+/// in the title bar) with the plain
 /// vanilla look (vanilla dialog background, title bar, vertical tabs, text input, icon button, dropdown, inset, flat list, scrollbar and
 /// small buttons). Differences from vanilla: the list comes from the Lucene index, grouped (<see cref="HandbookSession.SearchGroups"/>:
 /// tutorials, title, component and text matches under small header rows; a browse lists tutorials first), is usable while the pages are
 /// still being built, refreshes itself as the index grows (keeping the first row in view), can be narrowed to an item category and to
-/// one searched field (both remembered in client settings), and the status line shows how far the build is.
+/// one searched field (both remembered in client settings), and the title bar shows how far the build is (nothing once it is ready).
 /// <list type="bullet">
 /// <item>Tabs: Tutorials, Everything, Bookmarks, the custom page categories, Blocks and Items; the selection is remembered in vanilla's client
 /// setting <c>currentSurvivalHandbookCategoryCode</c>.</item>
@@ -52,7 +55,10 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private const string TabsKey = "verticalTabs";
     private const string PauseKey = "pausegame";
     private const string SearchKey = "searchField";
-    private const string StatusKey = "status";
+    private const string TitleStatusKey = "titlestatus";
+
+    /// <summary>The title bar status line's text top inside the title bar (centres vanilla's detail font like the title text).</summary>
+    private const float TitleStatusTop = 8f;
     private const string CountKey = "count";
     private const string ListKey = "stacklist";
     private const string ScrollbarKey = "scrollbar";
@@ -89,12 +95,20 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private long categoriesSeenRevision = -1;
 
     private long lastPollMs;
+    private long lastStatusPollMs;
     private long lastFilterMs;
     private long seenRevision = -1;
     private int seenBookmarks = -1;
     private HandbookBuildStatusKind? seenKind;
     private long lastBookmarkSyncMs;
-    private string statusText = "";
+    private readonly CairoFont titleStatusFont = CairoFont.WhiteDetailText().WithOrientation(EnumTextOrientation.Right);
+    /// <summary>The status line last fitted (<see cref="TitleStatus"/>), the width / GUI scale it was fitted to, and the fitted text.</summary>
+    private string statusRaw = "";
+    private float statusFitWidth = -1f;
+    private float statusFitScale = -1f;
+    private string statusShown = "";
+    /// <summary>Width of the title bar status line (unscaled), set when a frame is composed.</summary>
+    private float titleStatusWidth;
 
     public PlainHandbookDialog(ICoreClientAPI capi, HandbookSession session) : base(capi)
     {
@@ -209,6 +223,11 @@ internal sealed class PlainHandbookDialog : GuiDialog
             .AddDialogTitleBar(DialogTitle, () => TryClose())
             .BeginChildElements(bg)
             .AddVerticalTabs(guiTabs, B(g.Nav), (index, _) => OnTab(index, onDetail), TabsKey);
+        // The index status line in the title bar, right-aligned before its icons, after the title text; updated in place (SyncTitleStatus).
+        HandbookRect titleStatus = HandbookLayout.TitleStatusAfter(g.TitleStatus, TitleTextWidth());
+        titleStatusWidth = titleStatus.Width;
+        HandbookRect titleStatusText = titleStatus with { Y = titleStatus.Y + TitleStatusTop, Height = Math.Max(1f, titleStatus.Height - TitleStatusTop) };
+        composer.AddDynamicText(TitleStatus(), titleStatusFont, B(titleStatusText), TitleStatusKey);
         if (ShowsPause)
         {
             composer.AddToggleButton(Lang.Get("Pause game"), CairoFont.WhiteDetailText(), OnTogglePause, B(g.Pause), PauseKey);
@@ -233,8 +252,6 @@ internal sealed class PlainHandbookDialog : GuiDialog
         GuiTab[] guiTabs = BuildTabs(out int selected);
         GuiComposer composer = BeginFrame(OverviewComposerKey, g, guiTabs, onDetail: false);
 
-        statusText = session.StatusLine;
-        HandbookRect status = g.Status with { Y = g.Status.Y + 7f, Height = Math.Max(1f, g.Status.Height - 7f) };
         HandbookRect count = g.ResultCount with { Y = g.ResultCount.Y + 7f, Height = Math.Max(1f, g.ResultCount.Height - 7f) };
         ElementBounds listBounds = B(g.List);
         ElementBounds listClip = listBounds.ForkBoundingParent();
@@ -248,13 +265,15 @@ internal sealed class PlainHandbookDialog : GuiDialog
         var optionsMenu = new GuiElementListMenu(capi, scopeCodes, scopeNames, Math.Max(0, Array.IndexOf(scopeCodes, HandbookSearchScopes.Code(scope))),
             OnSearchScopeSelected, B(menu), CairoFont.WhiteSmallText(), false);
         composer
-            .AddTextInput(B(g.SearchInput), OnSearchChanged, CairoFont.WhiteSmallishText(), SearchKey)
-            .AddIconButton("menuicon", OnSearchOptions, B(g.SearchOptions), SearchOptionsKey)
             // Popups get the mouse before the elements under them only when added before them (the composer stops at the first element
-            // that handles a click): the options list right after its button, the dropdown before the list.
+            // that handles a click): the search options button sits inside the search box, so it comes before the text input (whose
+            // text stops left of it, SetSearchTextSpacing); the options list right after its button, the dropdown before the list.
+            .AddIconButton("menuicon", OnSearchOptions, B(g.SearchOptions), SearchOptionsKey)
             .AddInteractiveElement(optionsMenu, SearchOptionsMenuKey)
+            .AddTextInput(B(g.SearchInput), OnSearchChanged, CairoFont.WhiteSmallishText(), SearchKey);
+        SetSearchTextSpacing(composer.GetTextInput(SearchKey), HandbookLayout.SearchTextSpacing(g));
+        composer
             .AddDropDown(categoryCodes, categoryNames, categoryIndex, OnItemCategoryChanged, B(g.CategoryFilter), CairoFont.WhiteSmallText(), CategoryKey)
-            .AddDynamicText(statusText, CairoFont.WhiteDetailText(), B(status), StatusKey)
             .AddDynamicText("", CairoFont.WhiteDetailText().WithOrientation(EnumTextOrientation.Right), B(count), CountKey)
             .AddInset(B(g.ListWell), 3)
             .BeginClip(listClip)
@@ -299,8 +318,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
     }
 
     /// <summary>
-    /// The item category dropdown's values and names: "All categories" (value "") first, then the categories with item pages
-    /// (<see cref="HandbookSession.Categories"/>). The remembered category is kept while the build runs even when no page offers it yet
+    /// The category dropdown's values and names: "All categories" (value "") first, then the item categories with item pages and the
+    /// mod categories (<see cref="HandbookSession.Categories"/>). The remembered category is kept while the build runs even when no page offers it yet
     /// (BetterUIX's rule); once the build is done a category nobody offers is dropped.
     /// </summary>
     private (string[] Codes, string[] Names) CategoryOptions()
@@ -326,7 +345,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
             if (session.Builder.Plan.IsBuilding || session.Builder.Plan.ComponentsPending)
             {
                 codes.Add(current);
-                names.Add(HandbookSession.TabName(current));
+                names.Add(session.CategoryLabel(current));
             }
             else
             {
@@ -812,6 +831,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
             {
                 SyncBookmarkSwitch();
             }
+            SyncTitleStatus(current);
             base.OnRenderGUI(deltaTime);
         }
         catch (Exception ex)
@@ -841,7 +861,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
     }
 
     /// <summary>
-    /// While the overview shows: every <see cref="PollIntervalMs"/> the status line follows the build, and the list is re-filtered
+    /// While the overview shows: every <see cref="PollIntervalMs"/> the category list follows the build, and the list is re-filtered
     /// (scroll kept) when the session changed (<see cref="HandbookRefilter"/>: at most every 2 s while the build runs, at once on a
     /// phase or bookmark change and when the build is ready).
     /// </summary>
@@ -855,12 +875,6 @@ internal sealed class PlainHandbookDialog : GuiDialog
         lastPollMs = now;
         try
         {
-            string text = session.StatusLine;
-            if (!string.Equals(text, statusText, StringComparison.Ordinal) && overview?.GetDynamicText(StatusKey) is { } label)
-            {
-                statusText = text;
-                label.SetNewText(text);
-            }
             HandbookBuildStatusKind? kind = SafeKind();
             if (session.Revision != categoriesSeenRevision)
             {
@@ -912,6 +926,105 @@ internal sealed class PlainHandbookDialog : GuiDialog
             {
                 toggle.SetValue(on);
             }
+        }
+    }
+
+    // ---------- title bar status ----------
+
+    /// <summary>The build status for the title bar: the status line, nothing once the build is ready; one line, ellipsized to fit.</summary>
+    private string TitleStatus()
+    {
+        string raw;
+        try
+        {
+            raw = session.StatusKind == HandbookBuildStatusKind.Ready ? "" : session.StatusLine;
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the index status", ex);
+            raw = "";
+        }
+        float scale = RuntimeEnv.GUIScale;
+        if (string.Equals(raw, statusRaw, StringComparison.Ordinal) && statusFitWidth == titleStatusWidth && statusFitScale == scale)
+        {
+            return statusShown;
+        }
+        statusRaw = raw;
+        statusFitWidth = titleStatusWidth;
+        statusFitScale = scale;
+        CairoFont font = titleStatusFont;
+        // 2 px slack: the text element wraps at its own width.
+        double max = GuiElement.scaled(titleStatusWidth) - GuiElement.scaled(2.0);
+        statusShown = HandbookTextFit.Ellipsize(raw, max, text => font.GetTextExtents(text).XAdvance);
+        return statusShown;
+    }
+
+    /// <summary>Every <see cref="PollIntervalMs"/>: the shown frame's title bar status follows the build (updated in place, no recompose).</summary>
+    private void SyncTitleStatus(GuiComposer composer)
+    {
+        long now = capi.ElapsedMilliseconds;
+        if (now - lastStatusPollMs < PollIntervalMs)
+        {
+            return;
+        }
+        lastStatusPollMs = now;
+        try
+        {
+            // SetNewText does nothing when the text is unchanged.
+            composer.GetDynamicText(TitleStatusKey)?.SetNewText(TitleStatus());
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the index status", ex);
+        }
+    }
+
+    /// <summary>Width of the dialog title text (vanilla's title bar font), unscaled; 0 when it cannot be measured.</summary>
+    private float TitleTextWidth()
+    {
+        try
+        {
+            double scale = RuntimeEnv.GUIScale;
+            return scale > 0 ? (float)(CairoFont.WhiteSmallText().GetTextExtents(DialogTitle).XAdvance / scale) : 0f;
+        }
+        catch (Exception)
+        {
+            return 0f;
+        }
+    }
+
+    // ---------- search box ----------
+
+    private static readonly FieldInfo? RightSpacingField = AccessTools.Field(typeof(GuiElementEditableTextBase), "rightSpacing");
+    private static bool rightSpacingMissingLogged;
+
+    /// <summary>
+    /// Makes the search text stop <paramref name="spacing"/> (unscaled) before the input's right edge, left of the search options button
+    /// inside the box: vanilla's own right spacing of an editable text (internal, set by reflection). Without the field (another game
+    /// version) the text may run under the button (logged once per game session).
+    /// </summary>
+    private void SetSearchTextSpacing(GuiElementTextInput? input, float spacing)
+    {
+        if (input is null)
+        {
+            return;
+        }
+        if (RightSpacingField is null || RightSpacingField.FieldType != typeof(double))
+        {
+            if (!rightSpacingMissingLogged)
+            {
+                rightSpacingMissingLogged = true;
+                session.Logger.Notification("[EvenBetterHandbook] GuiElementEditableTextBase.rightSpacing not found; the search text is not kept clear of the search options button.");
+            }
+            return;
+        }
+        try
+        {
+            RightSpacingField.SetValue(input, GuiElement.scaled(spacing));
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the search box", ex);
         }
     }
 

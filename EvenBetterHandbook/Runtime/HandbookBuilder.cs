@@ -931,7 +931,7 @@ internal sealed class HandbookBuilder : IDisposable
                 Body = text.Text ?? "",
                 Kind = HandbookKinds.FromCategoryCode(category),
                 CategoryCode = category,
-                Domain = stack?.Collectible?.Code?.Domain ?? "",
+                Domain = pages.Domains.Of(page, stack),
                 CreativeTabs = stack is null ? Array.Empty<string>() : VanillaHandbook.CreativeTabs(stack.Collectible),
                 IsDuplicate = page.IsDuplicate,
                 Order = order,

@@ -130,8 +130,10 @@ public static class HandbookApi
     // ---------- tiered search (contract 2) ----------
 
     /// <summary>
-    /// The item categories (creative inventory tab codes) that have item pages in the current world, with their localized names
-    /// (vanilla <c>tabname-{code}</c>, else the code), sorted by name. No "all" entry. Empty without a session. Contract 2.
+    /// The categories of the category filter: first the item categories (creative inventory tab codes) that have item pages in the current
+    /// world, with their localized names (vanilla <c>tabname-{code}</c>, else the code), sorted by name; then one mod category per
+    /// installed mod with pages in the world (<c>"mod:" + modid</c>, label <c>"Mod: {name}"</c>), sorted by mod name; the base game's
+    /// domains get none. No "all" entry. Empty without a session. Contract 2 (the mod categories were added within contract 2).
     /// </summary>
     public static IReadOnlyList<(string Code, string Label)> GetCategories()
     {
@@ -172,8 +174,9 @@ public static class HandbookApi
     /// order, components search weight then shorter title, body vanilla's text order. With an empty or null query: <c>"tutorials"</c>
     /// (on tabs that list tutorials) then <c>"pages"</c>, in handbook order (the Bookmarks tab: bookmark order).
     /// <paramref name="tabCode"/> as in <see cref="Search"/> (null = everything, <c>"bookmarks"</c> = the bookmarked pages).
-    /// <paramref name="category"/> null / empty = no filter, otherwise only the item pages of that creative tab code stay (every page that is
-    /// not an item page stays). <c>Total</c> counts the pages across all groups; at most <paramref name="max"/> pages are returned across the
+    /// <paramref name="category"/> null / empty = no filter; an item category code: only the item pages of that creative tab code stay
+    /// (every page that is not an item page stays); a mod category code <c>"mod:" + modid</c>: only that mod's pages stay, of every kind.
+    /// The filter applies on Everything, Blocks and Items, Guides and Bookmarks, and is ignored on the other tabs. <c>Total</c> counts the pages across all groups; at most <paramref name="max"/> pages are returned across the
     /// groups in order (0 or less = no limit); a group cut to nothing by the limit is left out. <c>Label</c> is the localized group name.
     /// Only pages that exist right now are listed and counted. Contract 2.
     /// </summary>

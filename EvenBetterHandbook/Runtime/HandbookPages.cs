@@ -38,9 +38,13 @@ internal sealed class HandbookPages : IDisposable
     {
         this.capi = capi;
         this.logger = logger;
+        Domains = new HandbookPageDomains(capi, logger);
     }
 
     public ICoreClientAPI Api => capi;
+
+    /// <summary>The asset domain (mod) of each page, for <see cref="EvenBetterHandbook.Search.HandbookEntry.Domain"/>.</summary>
+    public HandbookPageDomains Domains { get; }
 
     /// <summary>The category codes of the custom pages, in page order (tabs; "stack" is always added).</summary>
     public IReadOnlyList<string?> CustomCategories { get; private set; } = Array.Empty<string?>();

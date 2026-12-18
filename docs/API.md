@@ -19,6 +19,10 @@ the queries return empty results and the opening members do nothing (`OpenPage` 
 
 Members added later within contract 1 (bind them optionally: a missing one means an older EvenBetterHandbook): `ResetRowTextures`.
 
+Additions within contract 2 (no signature changed): `GetCategories` also returns the mod categories (`"mod:<modid>"`) after the item
+categories, `SearchGroups` takes them as `category`, and the category filter also applies on the Guides tab (`"guide"`); see
+[Mod categories](#mod-categories). A caller that only knows item categories keeps working: it simply never passes a `"mod:"` code.
+
 ## Finding it
 
 ```csharp
@@ -83,7 +87,7 @@ draws an empty row once disposed.
 | Member | Signature | Meaning |
 |---|---|---|
 | `SearchGroups` | `public static (IReadOnlyList<(string Group, string Label, IReadOnlyList<GuiHandbookPage> Pages)> Groups, int Total) SearchGroups(string? query, string? tabCode, string? category, string? scope, int max)` | The grouped search (below). |
-| `GetCategories` | `public static IReadOnlyList<(string Code, string Label)> GetCategories()` | The item categories (creative inventory tab codes) that have item pages in the current world, sorted by `Label` (vanilla `tabname-{code}`, else the code; current culture, ignoring case; ties by code). No "all" entry. Empty without a session. |
+| `GetCategories` | `public static IReadOnlyList<(string Code, string Label)> GetCategories()` | First the item categories (creative inventory tab codes) that have item pages in the current world, sorted by `Label` (vanilla `tabname-{code}`, else the code; current culture, ignoring case; ties by code); then the mod categories: one per installed mod with pages in the world, `Code` = `"mod:" + modid`, `Label` = `"Mod: {name}"` (lang key `evenbetterhandbook:category-mod`, name = the mod's `ModInfo.Name`, else the mod id), sorted by mod name (current culture, ignoring case; ties by mod id). See [Mod categories](#mod-categories). No "all" entry. Empty without a session. |
 | `GetSearchScopes` | `public static IReadOnlyList<(string Code, string Label)> GetSearchScopes()` | In order: `("all", "Everything")`, `("title", "Title")`, `("components", "Components")`, `("body", "Body")`; labels localized (`evenbetterhandbook:scope-{code}`). Works without a session. |
 | `StatusRevision` | `public static long StatusRevision { get; }` | Increments whenever `GetStatus()` may have changed (checked at most every 250 ms): on every `Revision` change and on progress alone (`Done`/`Total`, e.g. the `components` phase's recipe count), which leaves `Revision` alone. Poll it to refresh a status line without re-filtering. No event. 0 without a session. |
 
@@ -104,16 +108,43 @@ draws an empty row once disposed.
 - **Empty or null query**: `"tutorials"` (on tabs that list tutorials: Tutorials, Everything, Bookmarks) then `"pages"`, both in
   handbook order (the Bookmarks tab: bookmark order). `scope` does not matter.
 - **`tabCode`**: as for `Search` (null = everything, `"bookmarks"` = the bookmarked pages, duplicates included there).
-- **`category`**: null or empty = no filter; otherwise an item category code (`GetCategories`): item pages stay only when their
-  stack is in that creative tab; every page that is not an item page (guides, tutorials, recipe pages, mod pages) stays, like
-  BetterUIX's category filter. Applied on Everything (`tabCode` null), Blocks and Items (`stack`) and Bookmarks (`bookmarks`), the
-  tabs that list item pages; ignored on every other tab.
+- **`category`**: null or empty = no filter; otherwise a code from `GetCategories`:
+  - an item category code: item pages stay only when their stack is in that creative tab; every page that is not an item page
+    (guides, tutorials, recipe pages, mod pages) stays, like BetterUIX's category filter;
+  - a mod category code `"mod:<modid>"`: ONLY the pages of that mod stay, of every kind (item pages, guides, recipe pages, other
+    mods' custom pages): the pages whose domain is `<modid>` (see [Mod categories](#mod-categories)).
+
+  Applied on Everything (`tabCode` null), Blocks and Items (`stack`), Guides (`guide`) and Bookmarks (`bookmarks`); ignored on every
+  other tab (Tutorials, the other custom page category tabs). On Guides an item category keeps every page (there are no item pages
+  there); a mod category keeps that mod's guides.
 - **`max`**: 0 or less = no limit; otherwise at most `max` pages across the groups, taken in group order; a group cut to nothing is
   left out. **`Total`** counts the pages of all groups before the limit (header rows are not pages).
 - **`Label`**: the localized group name (`evenbetterhandbook:group-{group}`). Group codes are stable API strings.
 - Only pages that exist right now are listed and counted (as for `Search`).
 
 Group codes: `tutorials`, `title`, `components`, `body` (search), `tutorials`, `pages` (browse).
+
+#### Mod categories
+
+A mod category stands for one installed mod: `"mod:" + modid`. `GetCategories` lists one for every page domain among the pages that
+exist now (duplicates left out), except the base game's domains `game`, `survival`, `creative` and `essentials`. A page's domain is the
+mod it belongs to, first match wins:
+
+1. a page showing a stack (vanilla's item page or its stand-in, and other mods' `GuiHandbookItemStackPage` subclasses): the
+   collectible code's domain;
+2. a text page loaded from a `config/handbook` asset: the asset's domain (pages a mod ships under `assets/game/...` count as `game`);
+3. a meal / pie recipe page: the recipe code's domain when it names one (`domain:code`), else the domain of the recipe's `CooksInto`
+   stack, else `game` (cooking recipes carry no domain of their own, so in practice a mod's meal recipes count as `game`);
+4. a command page: `game`;
+5. a page of a type from a mod's assembly (e.g. pages another mod adds through an `onCreatePagesAsync` postfix or
+   `OnInitCustomPages`, such as grouped weapon pages): that mod's id;
+6. the domain in the page code (`item-mymod:thing`, `mymod:page`: the text before the first `:`, after its last `-`);
+7. else `game`.
+
+So a `GuiHandbookTextPage` that a mod creates in code (not from an asset) with a page code without a domain counts as `game`.
+
+Selecting a mod category in a skin window works like an item category (`SearchGroups`' `category`). A remembered mod category of a
+mod that is not installed (no pages) should be dropped once the build has settled, like a remembered item category nobody offers.
 
 The **recipe component index** behind `components` is built per build (world load, `.debug reloadhandbook`) from the client's recipe
 registries on a background thread, after the recipe pages and never alongside their main-thread work: grid recipes

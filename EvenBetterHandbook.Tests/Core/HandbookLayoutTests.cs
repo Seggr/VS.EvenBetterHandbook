@@ -48,7 +48,7 @@ public sealed class HandbookLayoutTests
         // EvenBetterHandbook's own additions (no BetterUIX counterpart): the status line in the button row and the search options gap.
         Assert.Equal(8f, HandbookLayout.StatusGap);
         Assert.Equal(250f, HandbookLayout.StatusWidth);
-        Assert.Equal(2f, HandbookLayout.SearchOptionsGap);
+        Assert.Equal(8f, HandbookLayout.SearchOptionsGap);
         Assert.Equal(150f, HandbookLayout.BookmarkWidth);
         Assert.Equal(30f, HandbookLayout.DefaultControlHeight);
     }
@@ -65,7 +65,7 @@ public sealed class HandbookLayoutTests
         Rect(g.Search, 202, 32, 230, 30);
         Rect(g.CategoryFilter, 440, 32, 180, 30); // BetterUIX CategoryFilter
         Rect(g.ResultCount, 632, 32, 96, 30);
-        Rect(g.SearchInput, 202, 32, 198, 30);
+        Rect(g.SearchInput, 202, 32, 192, 30); // 230 - 30 (options) - 8 (SearchOptionsGap)
         Rect(g.SearchOptions, 402, 32, 30, 30);
         Rect(g.Status, 320, 588, 250, 30); // Back.Right + 8 .. Close Handbook - 8
         Rect(g.ListWell, 202, 70, 508, 508);
@@ -94,7 +94,7 @@ public sealed class HandbookLayoutTests
         Rect(g.Bookmark, 578, 37, 150, 30);
         Rect(g.Back, 202, 593, 110, 30);
         Rect(g.CategoryFilter, 440, 37, 180, 30);
-        Rect(g.SearchInput, 202, 37, 198, 30);
+        Rect(g.SearchInput, 202, 37, 192, 30);
         Rect(g.SearchOptions, 402, 37, 30, 30);
         Rect(g.Status, 320, 593, 250, 30);
         Rect(g.CloseHandbook, 578, 593, 150, 30);

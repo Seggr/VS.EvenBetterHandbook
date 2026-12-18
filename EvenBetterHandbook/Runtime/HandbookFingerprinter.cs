@@ -54,7 +54,7 @@ internal sealed class HandbookStackFingerprints
 /// Gathers the inputs of the incremental handbook cache (DES-0002 sections 1 and 2) in game: the global context key
 /// (<see cref="ContextKey"/>) and a fingerprint per handbook stack (<see cref="Compute"/>). Made on the main thread by
 /// <see cref="Capture"/> (it snapshots what is not safe to read later: the language entries, which load lazily, the mod list, the
-/// hotkeys, the world config); <see cref="Compute"/> then runs on ONE background thread (the collectibles are read-only after loading,
+/// hotkeys); <see cref="Compute"/> then runs on ONE background thread (the collectibles are read-only after loading,
 /// like for the page worker). The hashing itself is the pure <see cref="HandbookFingerprint"/> / <see cref="HandbookLangHashes"/>.
 /// <para>
 /// Per collectible (memoized): code, runtime type, attributes JSON, light, the hand-serialized properties (output stacks as code + size +
@@ -180,33 +180,12 @@ internal sealed class HandbookFingerprinter
     }
 
     /// <summary>
-    /// The global context key of this session (main thread): EvenBetterHandbook's build, the game version, the language, the calendar,
-    /// the world config, the hotkeys, the extended debug info setting and the foreign patch owners on the base description surface.
+    /// The global context key of this session (main thread): EvenBetterHandbook's build, the game version, the language, the hotkeys, the
+    /// extended debug info setting and the foreign patch owners on the base description surface. Nothing world-specific (every world
+    /// shares one context). Logs its inputs and directory name (VerboseDebug) so context switches can be told apart in the log.
     /// </summary>
     public HandbookContextKey ContextKey(ICoreClientAPI capi)
     {
-        double hoursPerDay = 0;
-        int daysPerMonth = 0;
-        try
-        {
-            if (capi.World?.Calendar is { } calendar)
-            {
-                hoursPerDay = calendar.HoursPerDay;
-                daysPerMonth = calendar.DaysPerMonth;
-            }
-        }
-        catch (Exception)
-        {
-            // No calendar yet: zeros (a context of its own).
-        }
-        ulong worldConfig = 0;
-        try
-        {
-            worldConfig = new HandbookFingerprint().Add("ebh-worldconfig").Add(Canonical(capi.World?.Config)).GetHash();
-        }
-        catch (Exception)
-        {
-        }
         bool debugInfo = false;
         try
         {
@@ -215,18 +194,20 @@ internal sealed class HandbookFingerprinter
         catch (Exception)
         {
         }
-        return new HandbookContextKey
+        var key = new HandbookContextKey
         {
             ModBuild = typeof(HandbookFingerprinter).Assembly.ManifestModule.ModuleVersionId.ToString("N"),
             GameVersion = GameVersion.LongGameVersion,
             Language = Lang.CurrentLocale,
-            HoursPerDay = hoursPerDay,
-            DaysPerMonth = daysPerMonth,
-            WorldConfigHash = worldConfig,
             HotkeysHash = HandbookContextKey.HashHotkeys(Hotkeys(capi)),
             ExtendedDebugInfo = debugInfo,
             PatchOwners = SurfacePatchOwners(),
         };
+        logger.VerboseDebug(
+            "[EvenBetterHandbook] handbook cache context {0}: format {1}, mod build {2}, game {3}, language {4}, hotkeys {5}, extendedDebugInfo {6}, patch owners [{7}].",
+            key.DirectoryName, key.FormatVersion, key.ModBuild, key.GameVersion, key.Language, HandbookFingerprint.ToHex(key.HotkeysHash),
+            key.ExtendedDebugInfo, string.Join(", ", key.PatchOwners));
+        return key;
     }
 
     /// <summary>The hotkey bindings (code, key combination text); what cannot be read is left out.</summary>

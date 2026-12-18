@@ -6,7 +6,8 @@ namespace EvenBetterHandbook.Core;
 /// <summary>
 /// The global inputs every cached page depends on (pure, immutable; DES-0002 section 1): when any of them differs, no cached page can be trusted,
 /// so the cache lives in another context directory and the build is a full one. Values only (strings, numbers, a sorted set): the runtime
-/// gathers them. Equality and <see cref="Hash"/> cover every field.
+/// gathers them. Equality and <see cref="Hash"/> cover every field. Nothing world-specific belongs here (no world config, calendar, seed or
+/// world name): every world shares one context, so switching worlds keeps the cache.
 /// </summary>
 public sealed class HandbookContextKey : IEquatable<HandbookContextKey>
 {
@@ -29,15 +30,6 @@ public sealed class HandbookContextKey : IEquatable<HandbookContextKey>
 
     /// <summary>The current language code. Null counts as "".</summary>
     public string Language { get => language; init => language = value ?? ""; }
-
-    /// <summary>The calendar's hours per day (descriptions show times).</summary>
-    public double HoursPerDay { get; init; }
-
-    /// <summary>The calendar's days per month (descriptions show durations).</summary>
-    public int DaysPerMonth { get; init; }
-
-    /// <summary>The hash of the world configuration (computed by the runtime, e.g. a <see cref="HandbookFingerprint"/> of its JSON).</summary>
-    public ulong WorldConfigHash { get; init; }
 
     /// <summary>The hash of the hotkey bindings (descriptions name keys; <see cref="HashHotkeys"/>).</summary>
     public ulong HotkeysHash { get; init; }
@@ -62,9 +54,6 @@ public sealed class HandbookContextKey : IEquatable<HandbookContextKey>
                 .Add(modBuild)
                 .Add(gameVersion)
                 .Add(language)
-                .Add(HoursPerDay)
-                .Add(DaysPerMonth)
-                .Add(WorldConfigHash)
                 .Add(HotkeysHash)
                 .Add(ExtendedDebugInfo)
                 .Add(patchOwners.Count);
@@ -121,9 +110,6 @@ public sealed class HandbookContextKey : IEquatable<HandbookContextKey>
             && string.Equals(modBuild, other.modBuild, StringComparison.Ordinal)
             && string.Equals(gameVersion, other.gameVersion, StringComparison.Ordinal)
             && string.Equals(language, other.language, StringComparison.Ordinal)
-            && HandbookFingerprint.CanonicalBits(HoursPerDay) == HandbookFingerprint.CanonicalBits(other.HoursPerDay)
-            && DaysPerMonth == other.DaysPerMonth
-            && WorldConfigHash == other.WorldConfigHash
             && HotkeysHash == other.HotkeysHash
             && ExtendedDebugInfo == other.ExtendedDebugInfo;
     }

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
 using EvenBetterHandbook.Core;
 using Xunit;
 
@@ -14,17 +16,14 @@ public sealed class HandbookContextKeyTests
     private static readonly string[] BaseOwners = { "b.mod", "a.mod" };
 
     private static HandbookContextKey Key(int formatVersion = HandbookShardFormat.FormatVersion, string modBuild = "mvid-1",
-        string gameVersion = "1.22.7", string language = "en", double hoursPerDay = 24, int daysPerMonth = 9,
-        ulong worldConfigHash = 0x1234, ulong hotkeysHash = 0x5678, bool extendedDebugInfo = false, string[]? patchOwners = null)
+        string gameVersion = "1.22.7", string language = "en", ulong hotkeysHash = 0x5678, bool extendedDebugInfo = false,
+        string[]? patchOwners = null)
         => new()
         {
             FormatVersion = formatVersion,
             ModBuild = modBuild,
             GameVersion = gameVersion,
             Language = language,
-            HoursPerDay = hoursPerDay,
-            DaysPerMonth = daysPerMonth,
-            WorldConfigHash = worldConfigHash,
             HotkeysHash = hotkeysHash,
             ExtendedDebugInfo = extendedDebugInfo,
             PatchOwners = patchOwners ?? BaseOwners,
@@ -38,9 +37,6 @@ public sealed class HandbookContextKeyTests
         yield return new object[] { "ModBuild", Key(modBuild: "mvid-2") };
         yield return new object[] { "GameVersion", Key(gameVersion: "1.22.8") };
         yield return new object[] { "Language", Key(language: "de") };
-        yield return new object[] { "HoursPerDay", Key(hoursPerDay: 24.5) };
-        yield return new object[] { "DaysPerMonth", Key(daysPerMonth: 10) };
-        yield return new object[] { "WorldConfigHash", Key(worldConfigHash: 0x1235) };
         yield return new object[] { "HotkeysHash", Key(hotkeysHash: 0x5679) };
         yield return new object[] { "ExtendedDebugInfo", Key(extendedDebugInfo: true) };
         yield return new object[] { "PatchOwners added", Key(patchOwners: new[] { "a.mod", "b.mod", "c.mod" }) };
@@ -115,12 +111,19 @@ public sealed class HandbookContextKeyTests
         Assert.NotEqual(b.Hash, c.Hash);
     }
 
+    // User decision: the context cache must not depend on the world (no world config, calendar, seed or world name), so every world
+    // shares one context and switching worlds keeps the cache. This fails if a world-specific (or any other) input is added back.
     [Fact]
-    public void HoursPerDayIsCanonical()
+    public void PublicPropertiesAreExactlyTheWorldIndependentInputs()
     {
-        Assert.Equal(new HandbookContextKey { HoursPerDay = 0 }.Hash, new HandbookContextKey { HoursPerDay = -0d }.Hash);
-        Assert.Equal(new HandbookContextKey { HoursPerDay = 0 }, new HandbookContextKey { HoursPerDay = -0d });
-        Assert.Equal(new HandbookContextKey { HoursPerDay = double.NaN }, new HandbookContextKey { HoursPerDay = -double.NaN });
+        string[] expected =
+        {
+            "DirectoryName", "ExtendedDebugInfo", "FormatVersion", "GameVersion", "Hash", "HotkeysHash", "Language", "ModBuild",
+            "PatchOwners",
+        };
+        string[] actual = typeof(HandbookContextKey).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        Assert.Equal(expected, actual);
     }
 
     [Fact]
@@ -143,7 +146,7 @@ public sealed class HandbookContextKeyTests
 
     // Pinned: the context directory of an unchanged setup must be the same in every run and process (else every load is a full build).
     [Fact]
-    public void DirectoryNameIsPinned() => Assert.Equal("ctx-5b9270e9aa45780a", Key(formatVersion: 1).DirectoryName);
+    public void DirectoryNameIsPinned() => Assert.Equal("ctx-780d85d3274aa464", Key(formatVersion: 1).DirectoryName);
 
     [Fact]
     public void HashHotkeysIsPinned()

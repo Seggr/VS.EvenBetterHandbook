@@ -718,8 +718,8 @@ Another skin mod can answer the same event the same way. BetterUIX documents its
 
 EvenBetterHandbook keeps an index cache in its data folder (`Cache/evenbetterhandbook`; `UseIndexCache` in
 `ModConfig/evenbetterhandbook.json`). It is incremental: per context (EvenBetterHandbook build, game version, language,
-calendar, world config, hotkeys, extended debug info, other mods' patches on the item description methods; the three most recently used
-contexts are kept) one file per mod domain holds that mod's pages, each with a fingerprint of its inputs (the collectible's properties,
+hotkeys, extended debug info, other mods' patches on the item description methods; nothing world-specific, so every world shares one
+context; the three most recently used contexts are kept) one file per mod domain holds that mod's pages, each with a fingerprint of its inputs (the collectible's properties,
 attributes, behaviors, code and patches, the language entries it can use). A page whose fingerprint is unchanged is shown from the cache
 while the build runs; pages of a removed mod are kept inactive (never listed or searched) for 30 days, so re-adding the mod finds them.
 The old single-file caches (`*.ebhcache`) are deleted. Every value of a page is stored, the contract 3 values (search keywords,

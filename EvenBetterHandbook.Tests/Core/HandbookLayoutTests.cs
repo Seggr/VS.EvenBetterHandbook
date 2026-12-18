@@ -268,6 +268,126 @@ public sealed class HandbookLayoutTests
         Assert.True(g.TitleStatus.Bottom <= g.Search.Y);
     }
 
+    // ---- TitleBarRightReserve --------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(-1f)]
+    [InlineData(-118f)]
+    [InlineData(float.MinValue)]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(float.NegativeInfinity)]
+    [InlineData(float.Epsilon)]
+    [InlineData(1f)]
+    [InlineData(30f)]
+    [InlineData(51.999f)]
+    [InlineData(52f)]
+    public void TitleBarRightReserveIsNeverLessThanVanillasIcons(float reported)
+        => Assert.Equal(HandbookLayout.TitleBarIconsWidth, HandbookLayout.TitleBarRightReserve(reported));
+
+    [Theory]
+    [InlineData(52.001f)]
+    [InlineData(60f)]
+    [InlineData(118f)]
+    [InlineData(118.75f)]
+    [InlineData(1000f)]
+    [InlineData(float.MaxValue)]
+    public void TitleBarRightReserveKeepsALargerReportedWidth(float reported)
+        => Assert.Equal(reported, HandbookLayout.TitleBarRightReserve(reported));
+
+    // ---- Compute: titleBarReserve ----------------------------------------------------------------------------------------------
+
+    /// <summary>The default geometry with <paramref name="g"/>'s status line: every rect but the status line must stay unchanged.</summary>
+    private static void OnlyTitleStatusDiffers(HandbookGeometry expectedDefault, HandbookGeometry g)
+        => Assert.Equal(expectedDefault with { TitleStatus = g.TitleStatus }, g);
+
+    [Fact]
+    public void TitleBarReserveDefaultIsVanillasIcons()
+    {
+        HandbookGeometry d = HandbookLayout.Compute();
+        Assert.Equal(d, HandbookLayout.Compute(titleBarReserve: HandbookLayout.TitleBarIconsWidth));
+        Assert.Equal(d, HandbookLayout.Compute(30f, 500f, 31f, 180f, 52f));
+    }
+
+    [Fact]
+    public void TitleBarReserveNarrowsOnlyTheTitleStatusFromTheRight()
+    {
+        HandbookGeometry d = HandbookLayout.Compute();
+        HandbookGeometry g = HandbookLayout.Compute(titleBarReserve: 118f);
+
+        OnlyTitleStatusDiffers(d, g);
+        Assert.Equal(g.Width - 118f - HandbookLayout.TitleStatusGap, g.TitleStatus.Right);
+        Assert.Equal(d.TitleStatus.X, g.TitleStatus.X);
+        Assert.Equal(d.TitleStatus.Y, g.TitleStatus.Y);
+        Assert.Equal(d.TitleStatus.Height, g.TitleStatus.Height);
+        Assert.Equal(d.TitleStatus.Width - (118f - HandbookLayout.TitleBarIconsWidth), g.TitleStatus.Width);
+        Rect(g.TitleStatus, 198, 0, 402, 31); // 734 - 118 - 16 = 600
+    }
+
+    [Theory]
+    [MemberData(nameof(Geometries))]
+    public void TitleBarReserveKeepsTheRestOfTheGrid(float ch, float lh, float title, float nav)
+    {
+        HandbookGeometry d = HandbookLayout.Compute(ch, lh, title, nav);
+        HandbookGeometry g = HandbookLayout.Compute(ch, lh, title, nav, 118f);
+
+        OnlyTitleStatusDiffers(d, g);
+        Assert.Equal(0f, g.TitleStatus.Y);
+        Assert.Equal(title, g.TitleStatus.Height);
+        Near(g.Search.X, g.TitleStatus.X, "status x");
+        Near(g.Width - 118f - HandbookLayout.TitleStatusGap, g.TitleStatus.Right, "status right");
+    }
+
+    [Theory]
+    [InlineData(10f)]
+    [InlineData(0f)]
+    [InlineData(51f)]
+    [InlineData(52f)]
+    [InlineData(-118f)]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(float.NegativeInfinity)]
+    public void TitleBarReserveBelowVanillasIconsOrBadIsTheDefault(float reserve)
+        => Assert.Equal(HandbookLayout.Compute(), HandbookLayout.Compute(titleBarReserve: reserve));
+
+    [Theory]
+    [InlineData(520f)] // 734 - 520 - 16 = 198 = the status line's x: exactly zero width
+    [InlineData(521f)]
+    [InlineData(734f)]
+    [InlineData(10000f)]
+    [InlineData(float.MaxValue)]
+    public void AHugeTitleBarReserveLeavesZeroStatusWidth(float reserve)
+    {
+        HandbookGeometry d = HandbookLayout.Compute();
+        HandbookGeometry g = HandbookLayout.Compute(titleBarReserve: reserve);
+
+        OnlyTitleStatusDiffers(d, g);
+        Rect(g.TitleStatus, d.TitleStatus.X, 0f, 0f, d.TitleStatus.Height);
+        Assert.Equal(0f, HandbookLayout.TitleStatusAfter(g.TitleStatus, 0f).Width);
+        Assert.Equal(0f, HandbookLayout.TitleStatusAfter(g.TitleStatus, 1000f).Width);
+    }
+
+    [Theory]
+    [InlineData(1f)]
+    [InlineData(100f)]
+    [InlineData(239f)]
+    public void TitleStatusAfterKeepsTheRightEdgeOfAReservedStatus(float overshoot)
+    {
+        HandbookRect s = HandbookLayout.Compute(titleBarReserve: 118f).TitleStatus;
+        Assert.Equal(DefaultTitleStatus.X, s.X); // the reserve only moves the right edge
+        HandbookRect r = HandbookLayout.TitleStatusAfter(s, LongestShortTitle + overshoot);
+
+        Assert.Equal(s.Right, r.Right);
+        Assert.Equal(s.X + overshoot, r.X);
+        Assert.Equal(s.Width - overshoot, r.Width);
+        Assert.Equal(s.Y, r.Y);
+        Assert.Equal(s.Height, r.Height);
+        // A short title leaves it unchanged; a title reaching past it leaves zero width at its right edge.
+        Assert.Equal(s, HandbookLayout.TitleStatusAfter(s, LongestShortTitle));
+        Rect(HandbookLayout.TitleStatusAfter(s, s.Right), s.Right, s.Y, 0f, s.Height);
+    }
+
     // ---- Compute: navWidth -----------------------------------------------------------------------------------------------------
 
     [Theory]

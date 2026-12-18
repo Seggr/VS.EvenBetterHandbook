@@ -2,7 +2,7 @@
   "type": "code",
   "modid": "evenbetterhandbook",
   "name": "EvenBetterHandbook",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A faster, smarter handbook for Vintage Story: Lucene-backed search with typo tolerance, filters and browse history.",
   "authors": [ "EvenBetterHandbook contributors" ],
   "side": "Client",

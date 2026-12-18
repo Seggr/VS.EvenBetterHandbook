@@ -110,18 +110,27 @@ internal sealed class HandbookBuilder : IDisposable
     private readonly Dictionary<GuiHandbookPage, HandbookPageState> customStates = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
-    /// Item pages indexed with their cached full text (<see cref="ApplyCache"/>) whose live entry has not been indexed yet in this build,
+    /// Item pages indexed with their cached full text (<see cref="ApplyStore"/>) whose live entry has not been indexed yet in this build,
     /// by page code. Whatever is left when the build finishes (the live page could not be built or read) loses its stale cached text.
     /// </summary>
     private readonly Dictionary<string, HandbookEntry> pendingCached = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// The cached stubs <see cref="ApplyCache"/> made whose entries <see cref="StepCachedStubs"/> has not queued yet (from
+    /// The cached stubs <see cref="ApplyStore"/> made whose entries <see cref="StepCachedStubs"/> has not queued yet (from
     /// <see cref="cachedStubsCursor"/> on). While any is left the build's stages wait, so no live entry can be queued before (and then
     /// be overwritten by) a cached one.
     /// </summary>
     private readonly List<(StackStubPage Stub, HandbookCachedStack Cached)> cachedStubs = new();
     private int cachedStubsCursor;
+
+    // The handbook cache (HandbookShardStore) of the current build: the load (fingerprints, shards, reuse plan) once it arrived, whether
+    // one is still expected (the item pages wait for it, at most StoreWaitLimitMs), and the page codes whose real item page was indexed.
+    private HandbookStoreLoad? storeLoad;
+    private bool storePending;
+    private readonly HashSet<string> realItemPages = new(StringComparer.Ordinal);
+
+    /// <summary>How long the item pages wait for the cache load (fingerprints) after the build started (ms).</summary>
+    private const long StoreWaitLimitMs = 30_000;
 
     // Recipe component index.
     private sealed record ComponentResult(HandbookComponentScan Scan, long BuildId, HandbookComponentIndex? Index, string Summary, long ElapsedMs,
@@ -182,29 +191,104 @@ internal sealed class HandbookBuilder : IDisposable
     public long SinceBuildStartMs => capi.ElapsedMilliseconds - buildStartedMs;
 
     /// <summary>
-    /// Puts a loaded index cache into the running build (main thread): every cached item page whose slot is still empty gets a cheap
-    /// stub (<see cref="HandbookPages.AddCachedStub"/>) and, like an item whose stub the titles pass made already, its cached full-text
-    /// entry with this build's generation (the titles pass then leaves it alone; the item page worker replaces it with the live text);
-    /// those entries are queued by <see cref="StepCachedStubs"/> within the frame budget over the next frames (their API values are
-    /// consumer callbacks), and the build's stages wait for it.
-    /// Cached entries of pages that do not exist yet (recipe and mod pages) go in with generation 0: hidden until their live page
-    /// exists (the search only lists pages that exist), replaced by the live entry, and deleted when the build finishes if no live page
-    /// came. Live pages (custom pages, item pages already built) keep their own entries. Returns false (dropped) when another build
-    /// runs by now or this one is past the item pages.
+    /// The reuse plan of the current build (DES-0002): per stack page code reuse (its cached entry's fingerprint matches) or rebuild,
+    /// from the handbook cache load (<see cref="ApplyStore"/>); null until it arrived, or without the cache (config
+    /// <c>UseIndexCache</c> off, the load failed). Only the stack pages are planned here; the other pages are planned when the cache is
+    /// written. In P2 it only decides the preview: every item page is still built for real.
     /// </summary>
-    public bool ApplyCache(HandbookCacheLoad load)
+    public HandbookReusePlan? ReusePlan { get; private set; }
+
+    /// <summary>The decision for the page of stack <paramref name="index"/> (<see cref="ReusePlan"/>), when the plan has one.</summary>
+    public bool TryGetStackDecision(int index, out HandbookPageDecision decision)
     {
-        if (disposed || load.BuildId != Plan.BuildId || !Plan.MarkFromCache())
+        decision = default;
+        return reuseStacks is { } prints && (uint)index < (uint)prints.PageCodes.Length && prints.PageCodes[index] is { } code
+            && prints.IndexByCode.TryGetValue(code, out int last) && last == index && ReusePlan is { } plan
+            && plan.TryGetDecision(code, out decision);
+    }
+
+    /// <summary>The page codes and fingerprints of the current build's stacks (with <see cref="ReusePlan"/>).</summary>
+    private HandbookStackFingerprints? reuseStacks;
+
+    /// <summary>The handbook cache load of the current build (fingerprints, shards), once applied; dropped once the cache is written.</summary>
+    public HandbookStoreLoad? StoreLoad => storeLoad;
+
+    /// <summary>Whether a handbook cache load is expected for the current build and has not arrived (the item pages wait for it).</summary>
+    public bool StorePending => storePending;
+
+    /// <summary>A handbook cache load was started for the current build: its item pages wait for it (main thread).</summary>
+    public void ExpectStore() => storePending = !disposed;
+
+    /// <summary>The handbook cache load of the current build ended without a result: nothing to wait for (main thread).</summary>
+    public void StoreMissed() => storePending = false;
+
+    /// <summary>The cache load was handed to the cache writer: drops it (its shards are large); the plan stays for the build.</summary>
+    public void ReleaseStoreLoad() => storeLoad = null;
+
+    /// <summary>The page codes whose real item page was indexed in the current build (a snapshot for the cache writer).</summary>
+    public HashSet<string> RealItemPagesSnapshot() => new(realItemPages, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Takes the handbook cache load of the current build (main thread; dropped when another build runs by now): records its reuse plan
+    /// (<see cref="ReusePlan"/>) and, for the first build (<see cref="HandbookStoreLoad.Preview"/>) still before the end of its item
+    /// pages, shows the cached entries while the build runs: every stack page the plan reuses (fingerprint unchanged) whose slot is still
+    /// empty gets a cheap stub (<see cref="HandbookPages.AddCachedStub"/>) and, like an item whose stub the titles pass made already, its
+    /// cached full-text entry with this build's generation (the titles pass then leaves it alone; the item page worker replaces it with
+    /// the live text); those entries are queued by <see cref="StepCachedStubs"/> within the frame budget over the next frames (their API
+    /// values are consumer callbacks, and their order is this build's), and the build's stages wait for it.
+    /// Active cached entries of pages that are not stack pages of this build (recipe and mod pages) go in with generation 0: hidden until
+    /// their live page exists (the search only lists pages that exist), replaced by the live entry, and deleted when the build finishes if
+    /// no live page came. Inactive entries and stack pages the plan rebuilds are never shown. Live pages (custom pages, item pages already
+    /// built) keep their own entries. Returns whether cached entries were shown.
+    /// </summary>
+    public bool ApplyStore(HandbookStoreLoad load)
+    {
+        if (disposed || load.BuildId != Plan.BuildId || !ReferenceEquals(load.StackArray, stacks))
+        {
+            return false;
+        }
+        storeLoad = load;
+        storePending = false;
+        ReusePlan = load.Plan;
+        reuseStacks = load.Stacks;
+        Revision++;
+        if (!load.Preview || Plan.Stage is not (HandbookBuildStage.Titles or HandbookBuildStage.Recipes or HandbookBuildStage.ItemPages))
         {
             return false;
         }
         long started = Stopwatch.GetTimestamp();
+        HandbookStackFingerprints prints = load.Stacks;
+        var reused = new List<HandbookCachedStack>(load.Plan.ReuseCount);
+        for (int i = 0; i < stacks.Length; i++)
+        {
+            if (prints.PageCodes[i] is { } code && prints.IndexByCode[code] == i && load.Plan.TryGetDecision(code, out HandbookPageDecision decision)
+                && decision.Action == HandbookReuseAction.Reuse && decision.Cached is { } cachedEntry)
+            {
+                reused.Add(new HandbookCachedStack(i, stacks[i], cachedEntry.Entry));
+            }
+        }
+        var hiddenCodes = new HashSet<string>(StringComparer.Ordinal);
+        var others = new List<HandbookEntry>();
+        foreach (HandbookShard shard in load.Shards)
+        {
+            foreach (HandbookShardEntry cached in shard.Entries)
+            {
+                if (!cached.Inactive && !prints.IndexByCode.ContainsKey(cached.PageCode) && hiddenCodes.Add(cached.PageCode))
+                {
+                    others.Add(cached.Entry);
+                }
+            }
+        }
+        if ((reused.Count == 0 && others.Count == 0) || !Plan.MarkFromCache())
+        {
+            return false;
+        }
         // Entries queued before must not land after (and overwrite) the cached full text.
         batcher.Flush();
         cachedStubs.Clear();
         cachedStubsCursor = 0;
         int skipped = 0;
-        foreach (HandbookCachedStack cached in load.Stacks)
+        foreach (HandbookCachedStack cached in reused)
         {
             HandbookEntry entry = cached.Entry;
             StackStubPage? stub = pages.AddCachedStub(cached.Index, cached.Stack, entry.Key, entry.IsDuplicate, entry.SearchWeight - 1f);
@@ -213,13 +297,13 @@ internal sealed class HandbookBuilder : IDisposable
                 skipped++;
                 continue;
             }
-            // The cache holds no API values (keywords, exclusion, categories, scopes, boost; its domain may be stale): they come from this
-            // session's registrations and attributes, i.e. consumer callbacks, so they are read by StepCachedStubs within the frame
-            // budget, which also queues the entries (the build's stages wait for it).
+            // The cached API values (keywords, exclusion, domain, categories, scopes, boost) may be stale: they come from this session's
+            // registrations and attributes, i.e. consumer callbacks, so they are read by StepCachedStubs within the frame budget, which
+            // also queues the entries (the build's stages wait for it).
             cachedStubs.Add((stub, cached));
         }
-        var hidden = new List<HandbookEntry>(load.Others.Count);
-        foreach (HandbookEntry entry in load.Others)
+        var hidden = new List<HandbookEntry>(others.Count);
+        foreach (HandbookEntry entry in others)
         {
             if (!pages.Knows(entry.Key))
             {
@@ -233,8 +317,9 @@ internal sealed class HandbookBuilder : IDisposable
             indexer.Enqueue(hidden.GetRange(i, Math.Min(size, hidden.Count - i)), 0);
         }
         long applyMs = (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency;
-        logger.Notification("[EvenBetterHandbook] index cache loaded: {0} item pages (searchable over the next frames) and {1} other pages ({2} live already), read in {3} ms, applied in {4} ms, {5} ms after build {6} started.",
-            cachedStubs.Count, hidden.Count, skipped + (load.Others.Count - hidden.Count), load.ElapsedMs, applyMs, SinceBuildStartMs, Plan.Builds);
+        logger.Notification("[EvenBetterHandbook] handbook cache loaded: {0} item pages unchanged (searchable over the next frames, {1} rebuilt from scratch) and {2} other pages ({3} live already), fingerprints in {4} ms, shards read in {5} ms, applied in {6} ms, {7} ms after build {8} started.",
+            cachedStubs.Count, load.Plan.RebuildCount, hidden.Count, skipped + (others.Count - hidden.Count), load.Stacks.ElapsedMs, load.ReadMs, applyMs,
+            SinceBuildStartMs, Plan.Builds);
         HandbookLoadTimings.SetCache(HandbookLoadTimings.CacheWarm);
         HandbookLoadTimings.Metric(Plan.Builds, "cacheApplied", SinceBuildStartMs, cachedStubs.Count + hidden.Count);
         Revision++;
@@ -242,7 +327,7 @@ internal sealed class HandbookBuilder : IDisposable
     }
 
     /// <summary>
-    /// Indexes the item pages <see cref="ApplyCache"/> gave a cached stub, a frame's budget at a time: each one's API values
+    /// Indexes the item pages <see cref="ApplyStore"/> gave a cached stub, a frame's budget at a time: each one's API values
     /// (<see cref="HandbookPageExtras"/>, consumer callbacks) applied to its cached full-text entry, queued with this build's generation.
     /// A stub that is no longer the page of its code (built or replaced meanwhile) is skipped: its live entry must not be overwritten.
     /// Returns whether every stub is done. Main thread.
@@ -319,6 +404,11 @@ internal sealed class HandbookBuilder : IDisposable
         pendingCached.Clear();
         cachedStubs.Clear();
         cachedStubsCursor = 0;
+        storeLoad = null;
+        storePending = false;
+        ReusePlan = null;
+        reuseStacks = null;
+        realItemPages.Clear();
         ClearForeignStates();
         foreignPassStarted = false;
         reindexList = new List<GuiHandbookPage>();
@@ -365,7 +455,7 @@ internal sealed class HandbookBuilder : IDisposable
         try
         {
             long deadline = Stopwatch.GetTimestamp() + budgetTicks;
-            // The index cache's stubs first (ApplyCache): their entries must be queued before any live entry of this build.
+            // The handbook cache's stubs first (ApplyStore): their entries must be queued before any live entry of this build.
             if (cachedStubsCursor < cachedStubs.Count && !StepCachedStubs(deadline))
             {
                 return;
@@ -536,6 +626,22 @@ internal sealed class HandbookBuilder : IDisposable
                 return;
             }
         }
+        if (storePending)
+        {
+            // The item pages wait for the handbook cache load (the stacks' fingerprints, read on another thread while no item page is
+            // built: a page's description may write its stack's attributes), at most StoreWaitLimitMs. P3: the reuse plan decides which
+            // item pages are built at all.
+            if (SinceBuildStartMs < StoreWaitLimitMs)
+            {
+                return;
+            }
+            storePending = false;
+            if (once.First("store-wait-timeout"))
+            {
+                logger.Notification("[EvenBetterHandbook] the handbook cache was not loaded {0} s after build {1} started; the item pages are built without waiting for it.",
+                    StoreWaitLimitMs / 1000, Plan.Builds);
+            }
+        }
         batcher.Flush();
         Plan.RecipesDone();
         StartWorker();
@@ -683,6 +789,11 @@ internal sealed class HandbookBuilder : IDisposable
                     }
                     batcher.Add(entry);
                     pendingCached.Remove(entry.Key);
+                    if (kept is GuiHandbookItemStackPage)
+                    {
+                        // Its live text is indexed: the cache may store it with its stack's fingerprint.
+                        realItemPages.Add(entry.Key);
+                    }
                 }
             }
             else if (built.Error is { } error)
@@ -1174,6 +1285,14 @@ internal sealed class HandbookBuilder : IDisposable
             {
                 batcher.Add(entry);
                 pendingCached.Remove(entry.Key);
+                if (page is GuiHandbookItemStackPage)
+                {
+                    realItemPages.Add(entry.Key);
+                }
+                else if (page is StackStubPage)
+                {
+                    realItemPages.Remove(entry.Key);
+                }
                 if (customStates.ContainsKey(page))
                 {
                     customStates[page] = HandbookPageState.Of(entry);
@@ -1669,6 +1788,8 @@ internal sealed class HandbookBuilder : IDisposable
         batcher.Clear();
         pendingCached.Clear();
         cachedStubs.Clear();
+        storeLoad = null;
+        storePending = false;
     }
 
     /// <summary>Disposes every built page waiting in the queue. Any thread (the pages were never drawn: no textures).</summary>

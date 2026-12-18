@@ -14,7 +14,9 @@
     Every client-main.log (the current one and, by default, every Logs\Archive\<folder>\client-main.log) is scanned. A run starts at
     each metric=levelFinalize line (one per world load; a log with several world loads gives several runs, labelled <session>#2, ...).
     One CSV row per run: the last value of every metric, the frame stats, and the run's cache state (from its last line: the cache
-    state is only final once the cache load ended). A run is flagged contaminated=true when the same log run contains BetterUIX's own
+    state is only final once the cache load ended). The handbook cache's counts are columns of their own: fingerprintsPages (stacks
+    fingerprinted; the fingerprints metric is the time they were done), reusePages and rebuildPages (item pages whose cached entry is
+    unchanged / that are built from scratch; count-only metrics, their ms is not kept). A run is flagged contaminated=true when the same log run contains BetterUIX's own
     Lucene page-name indexing ("[BetterUIX] handbook search: <n> page names indexed in"), i.e. BetterUIX indexed the handbook itself
     and loaded the machine during the measurement. Logs without timing lines are skipped.
 
@@ -49,7 +51,10 @@ $contaminationPattern = '\[BetterUIX\] handbook search: \d+ page names indexed i
 $timestampPattern = '^(?<ts>\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2})'
 
 # Known metrics in milestone order (ms since LevelFinalize); unknown metric names found in the logs are appended.
-$knownMetrics = @('cacheApplied', 'cacheQueued', 'names', 'itemPages', 'components', 'foreignPass', 'build', 'ready', 'incomplete')
+$knownMetrics = @('fingerprints', 'cacheApplied', 'cacheQueued', 'names', 'itemPages', 'components', 'foreignPass', 'build', 'ready', 'incomplete')
+# Metrics whose pages= value is a count worth a column of its own (<metric>Pages); count-only metrics keep no ms column.
+$countMetrics = @('fingerprints', 'reuse', 'rebuild')
+$countOnlyMetrics = @('reuse', 'rebuild')
 $frameFields = @('count', 'p50', 'p95', 'p99', 'max', 'over33', 'over50', 'first')
 
 function ConvertTo-Timestamp([string]$text) {
@@ -104,6 +109,7 @@ function New-Run([string]$session, [int]$number, $start, [string]$logFile) {
         Pages        = $null
         Contaminated = $false
         Metrics      = [ordered]@{}
+        Counts       = [ordered]@{}
         Frames       = [ordered]@{}
         FramesEnd    = $null
         FramesWindow = $null
@@ -152,7 +158,12 @@ function Get-Runs([string]$path, [string]$session) {
                 $run.FramesEnd = $f['end']
             }
             default {
-                $run.Metrics[$metric] = $f['ms']
+                if ($metric -in $countMetrics -and $f['pages'] -and $f['pages'] -ne '-') {
+                    $run.Counts[$metric] = $f['pages']
+                }
+                if ($metric -notin $countOnlyMetrics) {
+                    $run.Metrics[$metric] = $f['ms']
+                }
                 if ($metric -in @('ready', 'build', 'incomplete') -and $f['pages'] -and $f['pages'] -ne '-') {
                     if ($metric -eq 'ready' -or -not $run.Pages) { $run.Pages = $f['pages'] }
                 }
@@ -219,6 +230,7 @@ $rows = foreach ($r in ($runs | Sort-Object { $_.Start ?? [datetime]::MinValue }
         pages        = $r.Pages
     }
     foreach ($name in $metricNames) { $row[$name] = $r.Metrics[$name] }
+    foreach ($name in $countMetrics) { $row["${name}Pages"] = $r.Counts[$name] }
     $row['framesWindowMs'] = $r.FramesWindow
     foreach ($k in $frameFields) { $row["frames_$k"] = $r.Frames[$k] }
     $row['framesEnd'] = $r.FramesEnd
@@ -240,7 +252,7 @@ function Get-Median([double[]]$values) {
     return ($sorted[$n / 2 - 1] + $sorted[$n / 2]) / 2
 }
 
-$summaryColumns = @($metricNames) + @('framesWindowMs') + @($frameFields | ForEach-Object { "frames_$_" })
+$summaryColumns = @($metricNames) + @($countMetrics | ForEach-Object { "${_}Pages" }) + @('framesWindowMs') + @($frameFields | ForEach-Object { "frames_$_" })
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 $clean = @($rows | Where-Object { $_.contaminated -ne 'true' })
 $excluded = @($rows).Count - $clean.Count

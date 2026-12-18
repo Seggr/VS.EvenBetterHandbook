@@ -52,8 +52,10 @@ public sealed class HandbookConfig
     public bool RegisterReloadCommand { get; set; } = true;
 
     /// <summary>
-    /// Keep the indexed pages of the last few mod setups on disk (<c>Cache/evenbetterhandbook/*.ebhcache</c> under the game's data
-    /// folder) and load the matching one at world load, so the full text is searchable at once while the pages are rebuilt. Default true.
+    /// Keep the indexed pages on disk (<c>Cache/evenbetterhandbook/ctx-*/</c> under the game's data folder: per context one shard per
+    /// mod domain, each page with a fingerprint of its inputs) and load them at world load, so the full text of every unchanged page is
+    /// searchable at once while the pages are rebuilt. False: nothing is loaded or written (and no fingerprints are computed). Default
+    /// true.
     /// </summary>
     public bool UseIndexCache { get; set; } = true;
 

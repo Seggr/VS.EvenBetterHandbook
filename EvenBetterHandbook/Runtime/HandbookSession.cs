@@ -42,7 +42,8 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     private long lastFlushMs;
     private (int, int, int, HandbookSearchPhase, bool, HandbookBuildStatusKind) seen;
     private (HandbookBuildStatusKind, HandbookBuildStage, int, int, int, int, int) statusSeen;
-    private readonly HandbookIndexCache? cache;
+    private readonly HandbookShardStore? store;
+    private readonly HandbookOnceLog once;
     private long cacheWrittenForBuild;
     private long readyRaisedForBuild;
     private bool timingCachePending; // load timings: the cache load of this session's first build has not ended yet
@@ -54,12 +55,13 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         this.capi = capi;
         this.logger = logger;
         this.system = system;
+        this.once = once;
         Indexer = new HandbookIndexer();
         Pages = new HandbookPages(capi, logger);
         Builder = new HandbookBuilder(capi, logger, config, Indexer, Pages, system, harmony, once);
         if (config.UseIndexCache)
         {
-            cache = new HandbookIndexCache(logger, once);
+            store = new HandbookShardStore(logger, once);
         }
     }
 
@@ -92,9 +94,10 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     /// <c>SetupBehaviorAndGetItemStacks</c>, which also attaches the handbook behaviour to every collectible), the custom pages, then
     /// the progressive build. The behaviours and the cache normally come from <see cref="HandbookEarlySetup"/>, which ran earlier in
     /// this LevelFinalize at vanilla's position (later subscribers such as vanilla's TradeHandbookInfo need them); when it did not run,
-    /// they are made here. With the index cache on, the cache of this mod setup is loaded in the background meanwhile and put into the
-    /// build when it arrives (<see cref="HandbookBuilder.ApplyCache"/>). Main thread. Throws what the vanilla helpers throw (the runtime
-    /// then falls back to vanilla).
+    /// they are made here. With the index cache on, the handbook cache (<see cref="HandbookShardStore"/>: the stacks' fingerprints and the
+    /// cached pages of this context) is loaded in the background meanwhile and put into the build when it arrives
+    /// (<see cref="HandbookBuilder.ApplyStore"/>). Main thread. Throws what the vanilla helpers throw (the runtime then falls back to
+    /// vanilla).
     /// </summary>
     public void Start()
     {
@@ -102,23 +105,14 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         Builder.StartBuild(LoadCustomPages(), stacks);
         capi.Event.RegisterRenderer(this, EnumRenderStage.Before, RendererName);
         rendererRegistered = true;
-        if (cache is not null)
-        {
-            timingCachePending = true;
-            try
-            {
-                cache.BeginLoad(HandbookIndexCache.Fingerprint(capi, stacks.Length), stacks, Builder.Plan.BuildId);
-            }
-            catch (Exception ex)
-            {
-                timingCachePending = false;
-                HandbookLoadTimings.SetCache(HandbookLoadTimings.CacheCold);
-                logger.Warning("[EvenBetterHandbook] the index cache could not be looked up; the handbook builds without it: {0}", ex.Message);
-            }
-        }
+        timingCachePending = store is not null;
+        BeginStoreLoad(stacks, preview: true);
     }
 
-    /// <summary>A rebuild (<c>.debug reloadhandbook</c>, hotkey changes): custom pages again, then every other page. Main thread.</summary>
+    /// <summary>
+    /// A rebuild (<c>.debug reloadhandbook</c>, hotkey changes): custom pages again, then every other page. The handbook cache is loaded
+    /// again (the context may have changed, e.g. the hotkeys) but, as before, not shown while the rebuild runs. Main thread.
+    /// </summary>
     public void Rebuild()
     {
         if (disposed)
@@ -126,9 +120,41 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             return;
         }
         ItemStack[] stacks = VanillaHandbook.AllStacks(capi)
-            ?? ObjectCacheUtil.GetOrCreate(capi, VanillaHandbook.AllStacksKey, () => VanillaHandbook.SetupBehaviorAndGetItemStacks(system).ToArray());
-        Builder.StartBuild(LoadCustomPages(), stacks ?? Array.Empty<ItemStack>());
+            ?? ObjectCacheUtil.GetOrCreate(capi, VanillaHandbook.AllStacksKey, () => VanillaHandbook.SetupBehaviorAndGetItemStacks(system).ToArray())
+            ?? Array.Empty<ItemStack>();
+        Builder.StartBuild(LoadCustomPages(), stacks);
+        BeginStoreLoad(stacks, preview: false);
         Revision++;
+    }
+
+    /// <summary>
+    /// Starts the handbook cache load of the build just started (<see cref="HandbookShardStore.BeginLoad"/>): what it needs from the game
+    /// is read here, on the main thread (the context key, the language entries, the mods); fingerprints and shards follow in the
+    /// background, and the build's item pages wait for them (<see cref="HandbookBuilder.ExpectStore"/>). Contains its failures (the build
+    /// goes on without the cache).
+    /// </summary>
+    private void BeginStoreLoad(ItemStack[] stacks, bool preview)
+    {
+        if (store is null)
+        {
+            return;
+        }
+        try
+        {
+            var fingerprinter = HandbookFingerprinter.Capture(capi, logger, once);
+            HandbookContextKey context = fingerprinter.ContextKey(capi);
+            store.BeginLoad(Builder.Plan.BuildId, Builder.Plan.Builds, stacks, fingerprinter, context, preview);
+            Builder.ExpectStore();
+        }
+        catch (Exception ex)
+        {
+            if (preview && timingCachePending)
+            {
+                timingCachePending = false;
+                HandbookLoadTimings.SetCache(HandbookLoadTimings.CacheCold);
+            }
+            logger.Warning("[EvenBetterHandbook] the handbook cache could not be looked up; the handbook builds without it: {0}", ex);
+        }
     }
 
     /// <summary>Re-reads the custom pages and re-indexes the changed ones (<see cref="HandbookBuilder.RefreshCustomPages"/>). Main thread.</summary>
@@ -454,16 +480,17 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         {
             return;
         }
-        if (cache?.TakeLoaded() is { } load)
+        if (store?.TakeLoaded() is { } load)
         {
             bool applied = false;
             try
             {
-                applied = Builder.ApplyCache(load);
+                applied = Builder.ApplyStore(load);
             }
             catch (Exception ex)
             {
-                logger.Warning("[EvenBetterHandbook] applying the index cache failed; the build goes on without it: {0}", ex);
+                Builder.StoreMissed();
+                logger.Warning("[EvenBetterHandbook] applying the handbook cache failed; the build goes on without it: {0}", ex);
             }
             if (timingCachePending)
             {
@@ -473,6 +500,11 @@ internal sealed class HandbookSession : IRenderer, IDisposable
                     HandbookLoadTimings.SetCache(HandbookLoadTimings.CacheCold);
                 }
             }
+        }
+        else if (store is not null && Builder.StorePending && store.LoadMissed(Builder.Plan.BuildId))
+        {
+            // The load failed (logged): the item pages need not wait for it.
+            Builder.StoreMissed();
         }
         Builder.Step();
         if (HandbookLoadTimings.Waiting)
@@ -504,8 +536,9 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     {
         try
         {
-            if (timingCachePending && cache is { LoadMissed: true })
+            if (timingCachePending && store is not null && !Builder.StorePending && Builder.StoreLoad is null)
             {
+                // The first build's cache load ended without a result (failed or timed out).
                 timingCachePending = false;
                 HandbookLoadTimings.SetCache(HandbookLoadTimings.CacheCold);
             }
@@ -583,13 +616,15 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     private readonly HandbookSyncThrottle standInSync = new(StandInSyncIntervalMs);
 
     /// <summary>
-    /// Once per build that reached "ready" (finished, not settled after a failure, the index caught up): writes the index cache of this
-    /// mod setup from a snapshot of the index (background). An incomplete or failed build keeps the previous cache.
+    /// Once per build that reached "ready" (finished, not settled after a failure, the index caught up): writes the changed shards of the
+    /// handbook cache from a snapshot of the index (background; <see cref="HandbookShardStore.BeginWrite"/>), once the build's cache load
+    /// is there (it may still be running: then later). A build without a cache load (it failed) writes nothing; an incomplete or failed
+    /// build keeps the previous cache.
     /// </summary>
     private void MaybeWriteCache()
     {
         HandbookBuildPlan plan = Builder.Plan;
-        if (cache is null || plan.Stage != HandbookBuildStage.Done || plan.Incomplete || plan.BuildId == cacheWrittenForBuild)
+        if (store is null || plan.Stage != HandbookBuildStage.Done || plan.Incomplete || plan.BuildId == cacheWrittenForBuild)
         {
             return;
         }
@@ -599,12 +634,23 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             {
                 return;
             }
+            if (Builder.StoreLoad is not { } load)
+            {
+                if (store.IsLoading(plan.BuildId))
+                {
+                    return;
+                }
+                cacheWrittenForBuild = plan.BuildId;
+                logger.VerboseDebug("[EvenBetterHandbook] build {0} has no handbook cache load; the cache is not written.", plan.Builds);
+                return;
+            }
             cacheWrittenForBuild = plan.BuildId;
-            cache.BeginWrite(HandbookIndexCache.Fingerprint(capi, Builder.StackCount), Indexer.Index.GetEntries());
+            store.BeginWrite(load, Indexer.Index.GetEntries(), Builder.RealItemPagesSnapshot());
+            Builder.ReleaseStoreLoad();
         }
         catch (Exception ex)
         {
-            logger.Warning("[EvenBetterHandbook] writing the index cache could not start: {0}", ex.Message);
+            logger.Warning("[EvenBetterHandbook] writing the handbook cache could not start: {0}", ex.Message);
         }
     }
 
@@ -667,6 +713,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         {
             logger.VerboseDebug("[EvenBetterHandbook] dialog cleanup: {0}", ex.Message);
         }
+        store?.CancelLoad();
         Builder.Dispose();
         // The plain window is closed above; the runtime closes an open presenter first and disposes the pages once nothing shows them.
         try

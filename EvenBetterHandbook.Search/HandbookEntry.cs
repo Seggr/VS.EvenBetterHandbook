@@ -134,7 +134,8 @@ public sealed record HandbookEntry
     /// <summary>
     /// The page's ranking boost (EvenBetterHandbook extension, API contract 3: <c>HandbookApi.RegisterRankingBoost</c>, summed and clamped
     /// by <see cref="EvenBetterHandbook.Core.HandbookRankingBoosts.Sum"/>); 0 for none. Added to <see cref="SearchWeight"/> wherever the
-    /// search weight orders results (<see cref="RankWeight"/>); never stored in the index cache.
+    /// search weight orders results (<see cref="RankWeight"/>). Stored in the handbook cache shards with the other entry values
+    /// (<see cref="EvenBetterHandbook.Core.HandbookShardFormat"/>), but a cached entry that is used again gets this session's value.
     /// </summary>
     public float Boost { get; init; }
 

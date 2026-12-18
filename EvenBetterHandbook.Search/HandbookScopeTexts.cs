@@ -65,6 +65,31 @@ public sealed class HandbookScopeTexts : IEquatable<HandbookScopeTexts>
         return new HandbookScopeTexts(list);
     }
 
+    /// <summary>
+    /// The texts of <paramref name="items"/> taken as they are (already search friendly, e.g. read back from a cache shard): null when they
+    /// break the invariants of <see cref="From"/> (a null or blank code, a null or empty text, codes not strictly ascending by ordinal).
+    /// </summary>
+    internal static HandbookScopeTexts? FromNormalized(IReadOnlyList<(string Code, string Text)> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        if (items.Count == 0)
+        {
+            return Empty;
+        }
+        var list = new (string Code, string Text)[items.Count];
+        for (int i = 0; i < list.Length; i++)
+        {
+            (string code, string text) = items[i];
+            if (string.IsNullOrWhiteSpace(code) || string.IsNullOrEmpty(text)
+                || (i > 0 && string.CompareOrdinal(list[i - 1].Code, code) >= 0))
+            {
+                return null;
+            }
+            list[i] = (code, text);
+        }
+        return new HandbookScopeTexts(list);
+    }
+
     /// <summary>The number of scopes with a text.</summary>
     public int Count => items.Length;
 

@@ -56,8 +56,8 @@ Bind once per game session; treat a missing member or a wrong version as "not av
 | `Changed` | `public static event Action? Changed` | Raised on the main thread when `Revision` changed (at most every 250 ms while building; at once for a bookmark change). Handler exceptions are logged and contained. Since contract 3 the subscriptions end with the game session (before, they leaked into the next one): subscribe in `StartClientSide`, every session. |
 | `GetStatus` | `public static (string Phase, int Done, int Total, string Line) GetStatus()` | `Phase`: `loading`, `names`, `recipes`, `pages`, `modpages`, `components`, `ready`, `incomplete`, `failed`, `cached`, or `inactive` (no session). `Done`/`Total`: progress of the phase (0/0 when not counted). `Line`: the localized status line. |
 
-`cached`: the build is running, but it started from EvenBetterHandbook's on-disk index cache of the same mod setup (game version,
-language, enabled mods and versions), so the full text of the last complete build is searchable already; the build refreshes it
+`cached`: the build is running, but it started from EvenBetterHandbook's on-disk index cache (the pages of earlier builds whose
+inputs are unchanged, see [Index cache](#index-cache)), so their full text is searchable already; the build refreshes it
 page by page (`Done`/`Total`: progress of the build's current stage) and the phase becomes `ready` (or `incomplete`/`failed`) when it
 ends. Items listed meanwhile are the handbook's pages: an item page that is not built yet is a stand-in (composing it builds the real
 page), pages without a live page yet (recipe and mod pages) are not listed until they exist. Without a matching cache (first load
@@ -559,7 +559,8 @@ page code (`PageCodeForStack`; a stack whose own page code the handbook lacks ma
   attributes, usually 1) wherever the weight orders results: in `Search` and the `"tutorials"`, `"title"` and `"body"` groups after the
   title and keyword match counts (so it reorders pages that match equally well, like `SearchWeightOffset`), and first in the
   `"components"` and custom scope groups. It never changes which pages match, nor the browse order.
-- It is not part of the page's own `SearchWeightOffset` and not stored in the index cache.
+- It is not part of the page's own `SearchWeightOffset`. The index cache stores it with the page, but a page taken from the cache
+  gets it from the current registrations again.
 
 ### Examples (reflection)
 
@@ -698,12 +699,16 @@ API. EvenBetterHandbook replaces the handbook *window* and *search*, not the pag
 
 ## Index cache
 
-EvenBetterHandbook keeps an index cache per mod setup in its data folder (`UseIndexCache` in `ModConfig/evenbetterhandbook.json`).
-Its schema version is part of the setup fingerprint; schema 2 (EvenBetterHandbook with contract 2) also stores each page's item page
-flag and component names, so caches of schema 1 are never read (they are evicted like any unused cache file). The contract 3 values
-(search keywords, exclusions, custom categories, custom scope texts, ranking boosts) are not stored, and a stored domain is read again:
-they come from the current session's registrations and attributes, also for the pages loaded from the cache. Component names from
-[recipe component sources](#recipe-component-sources) are stored like the game's.
+EvenBetterHandbook keeps an index cache in its data folder (`Cache/evenbetterhandbook`; `UseIndexCache` in
+`ModConfig/evenbetterhandbook.json`). It is incremental: per context (EvenBetterHandbook build, game version, language,
+calendar, world config, hotkeys, extended debug info, other mods' patches on the item description methods; the three most recently used
+contexts are kept) one file per mod domain holds that mod's pages, each with a fingerprint of its inputs (the collectible's properties,
+attributes, behaviors, code and patches, the language entries it can use). A page whose fingerprint is unchanged is shown from the cache
+while the build runs; pages of a removed mod are kept inactive (never listed or searched) for 30 days, so re-adding the mod finds them.
+The old single-file caches (`*.ebhcache`) are deleted. Every value of a page is stored, the contract 3 values (search keywords,
+exclusions, domain, custom categories, custom scope texts, ranking boosts) included, but a page taken from the cache gets them from the
+current session's registrations and attributes again. Component names from [recipe component sources](#recipe-component-sources) are
+stored like the game's.
 
 ## Not part of the contract
 

@@ -7,7 +7,7 @@ namespace EvenBetterHandbook.Tests.Search;
 
 /// <summary>
 /// <see cref="HandbookScopeTexts"/> (a page's texts for the custom search scopes, API contract 3): From (merge, search friendly, blanks
-/// dropped, sorted), Get, value equality and the <see cref="HandbookEntry"/> record equality it keeps.
+/// dropped, sorted), FromNormalized (cache read-back validation), Get, value equality and the <see cref="HandbookEntry"/> record equality it keeps.
 /// </summary>
 public sealed class HandbookScopeTextsTests
 {
@@ -111,4 +111,48 @@ public sealed class HandbookScopeTextsTests
         Assert.False(entry.ExcludedFromSearch);
         Assert.Equal(entry.SearchWeight, entry.RankWeight);
     }
+
+    // ---- FromNormalized (internal: texts read back from a cache shard, taken as they are) ----
+
+    [Fact]
+    public void FromNormalizedKeepsValidItemsAsTheyAre()
+    {
+        var items = new[] { ("A", "x  (raw)"), ("a", " y "), ("b", "z") };
+        HandbookScopeTexts? texts = HandbookScopeTexts.FromNormalized(items);
+        Assert.NotNull(texts);
+        Assert.Equal(items, texts!.Items);
+        Assert.Equal(" y ", texts.Get("a"));
+    }
+
+    [Fact]
+    public void FromNormalizedOfNothingIsEmpty()
+        => Assert.Same(HandbookScopeTexts.Empty, HandbookScopeTexts.FromNormalized(System.Array.Empty<(string, string)>()));
+
+    [Fact]
+    public void FromNormalizedRoundTripsFrom()
+    {
+        HandbookScopeTexts texts = From(("custom:m:b", "two"), ("custom:m:a", "one"));
+        Assert.Equal(texts, HandbookScopeTexts.FromNormalized(texts.Items.ToArray()));
+    }
+
+    public static IEnumerable<object[]> BrokenNormalizedItems()
+    {
+        yield return new object[] { "null code", new[] { ((string)null!, "x") } };
+        yield return new object[] { "empty code", new[] { ("", "x") } };
+        yield return new object[] { "blank code", new[] { ("a", "x"), (" \t", "y") } };
+        yield return new object[] { "null text", new[] { ("a", (string)null!) } };
+        yield return new object[] { "empty text", new[] { ("a", "x"), ("b", "") } };
+        yield return new object[] { "descending codes", new[] { ("b", "x"), ("a", "y") } };
+        yield return new object[] { "equal codes", new[] { ("a", "x"), ("a", "y") } };
+        yield return new object[] { "not ordinal", new[] { ("a", "x"), ("B", "y") } };
+    }
+
+    [Theory]
+    [MemberData(nameof(BrokenNormalizedItems))]
+    public void FromNormalizedRejectsBrokenItems(string broken, (string Code, string Text)[] items)
+        => Assert.True(HandbookScopeTexts.FromNormalized(items) is null, broken);
+
+    [Fact]
+    public void FromNormalizedRejectsNull()
+        => Assert.Throws<System.ArgumentNullException>(() => HandbookScopeTexts.FromNormalized(null!));
 }

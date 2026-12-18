@@ -32,7 +32,8 @@ namespace EvenBetterHandbook.Runtime;
 /// the full text.</item>
 /// <item>ForeignPages (only when another mod patches vanilla's page list builder and the config allows it): the builder runs once on a
 /// worker over our list (<see cref="ForeignPagePass"/>); the difference is applied on the main thread and the whole list is
-/// re-indexed in the final order (Reindex).</item>
+/// re-indexed in the final order (Reindex). When the list itself is unchanged, the pages whose indexed values (text, category,
+/// duplicate flag, weight, visibility; read before and after the pass) the patches changed in place are re-indexed (partial Reindex).</item>
 /// </list>
 /// Alongside the item pages (from the end of the recipe stage, never alongside the recipe stage's main-thread work), a background scan
 /// builds the recipe component index (<see cref="HandbookComponentScan"/>); when it arrives, every entry indexed so far gets its
@@ -40,6 +41,15 @@ namespace EvenBetterHandbook.Runtime;
 /// build (status "components").
 /// Each build's work is tagged with its build id: a rebuild cancels the running worker and drops stale results. At the end the
 /// indexer deletes every entry older than the build's final generation and reaches the full-text milestone.
+/// <para>
+/// Public API contract 3: every entry carries the page's values from the API registrations and data attributes (search keywords, search
+/// exclusion, domain override, custom categories, custom scope texts, ranking boost: <see cref="HandbookPageExtras"/>, computed in
+/// <see cref="Entry"/> on the main thread). After the build (stage Done) the builder applies registrations that changed
+/// (<see cref="ExtrasChanged"/>: the extras pass, patching only the entries whose values changed) and page refreshes
+/// (<see cref="RefreshPages"/>), a frame's budget at a time. The recipe component sources (<c>RegisterComponentSource</c>) are read on the
+/// main thread when the component scan starts and handed to it; a source registered or disposed once the scan has started makes the
+/// builder scan again (<see cref="ComponentSourcesChanged"/>), quietly after the build (the status stays ready).
+/// </para>
 /// </summary>
 internal sealed class HandbookBuilder : IDisposable
 {
@@ -77,18 +87,41 @@ internal sealed class HandbookBuilder : IDisposable
     private int backgroundWork;
 
     // Foreign pass.
+    // The pass runs on a worker thread; what the index holds of the pages (HandbookPageState) is read before and after it on the main
+    // thread, a frame's budget at a time, to find the pages it changed in place (text, category, duplicate flag, weight, visibility).
     private sealed record ForeignResult(long BuildId, List<GuiHandbookPage>? Result, Exception? Error);
     private GuiHandbookPage[] foreignBefore = Array.Empty<GuiHandbookPage>();
+    private List<GuiHandbookPage> foreignOurs = new();
+    private HandbookPageState?[]? foreignStatesBefore;
+    private HandbookPageState?[]? foreignStatesAfter;
+    private int foreignStateCursor;
+    private bool foreignPassStarted;
+    private ForeignResult? foreignAfter; // the pass's result (list unchanged) whose states after it are being read
     private readonly object foreignGate = new();
     private long foreignBuildId; // the build whose foreign pass may publish a result (under foreignGate)
     private ForeignResult? foreignResult; // under foreignGate
     private List<GuiHandbookPage> reindexList = new();
+    private List<int>? reindexOrders; // the order of each reindexList page (partial re-index); null: the list position (full re-index)
+
+    /// <summary>
+    /// What the index holds of each custom page (by reference), as last indexed: <see cref="RefreshCustomPages"/> re-reads the custom
+    /// pages and re-indexes the ones that differ.
+    /// </summary>
+    private readonly Dictionary<GuiHandbookPage, HandbookPageState> customStates = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// Item pages indexed with their cached full text (<see cref="ApplyCache"/>) whose live entry has not been indexed yet in this build,
     /// by page code. Whatever is left when the build finishes (the live page could not be built or read) loses its stale cached text.
     /// </summary>
     private readonly Dictionary<string, HandbookEntry> pendingCached = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The cached stubs <see cref="ApplyCache"/> made whose entries <see cref="StepCachedStubs"/> has not queued yet (from
+    /// <see cref="cachedStubsCursor"/> on). While any is left the build's stages wait, so no live entry can be queued before (and then
+    /// be overwritten by) a cached one.
+    /// </summary>
+    private readonly List<(StackStubPage Stub, HandbookCachedStack Cached)> cachedStubs = new();
+    private int cachedStubsCursor;
 
     // Recipe component index.
     private sealed record ComponentResult(HandbookComponentScan Scan, long BuildId, HandbookComponentIndex? Index, string Summary, long ElapsedMs,
@@ -103,6 +136,24 @@ internal sealed class HandbookBuilder : IDisposable
 
     private volatile bool disposed;
 
+    // Public API registrations (contract 3): the values they give each page (HandbookPageExtras) and the refreshes they ask for.
+    private readonly HandbookPageExtras extras;
+    // Nothing of the current build is indexed yet: a registration changing now needs no refresh (every entry will read it).
+    private bool nothingIndexed;
+    // A registration that may affect any page changed: every page's extras are computed again once the build is done (the extras pass).
+    private bool extrasAll;
+    // Pages whose fixed keywords changed: their extras are computed again once the build is done.
+    private readonly HashSet<string> extrasCodes = new(StringComparer.Ordinal);
+    // Pages RefreshPages asked for while the build ran: re-indexed once it is done.
+    private readonly HashSet<string> refreshCodes = new(StringComparer.Ordinal);
+    private List<GuiHandbookPage>? extrasList;
+    private Dictionary<string, HandbookEntryExtras>? extrasPatch;
+    private int extrasCursor;
+    // The component scan of the current build has started (the recipe component sources are read then): a source changing later needs a
+    // new scan (componentsRescan), started by the next Step.
+    private bool componentsStarted;
+    private bool componentsRescan;
+
     public HandbookBuilder(ICoreClientAPI capi, ILogger logger, HandbookConfig config, HandbookIndexer indexer, HandbookPages pages,
         ModSystemSurvivalHandbook system, Harmony harmony, HandbookOnceLog once)
     {
@@ -114,6 +165,7 @@ internal sealed class HandbookBuilder : IDisposable
         this.system = system;
         this.harmony = harmony;
         this.once = once;
+        extras = new HandbookPageExtras(capi, logger, once, pages.Domains);
         budgetTicks = (long)(config.FrameBudgetMs * Stopwatch.Frequency / 1000.0);
         batcher = new HandbookBatcher<HandbookEntry>(config.IndexBatchSize, batch => indexer.Enqueue(batch, batchGeneration));
     }
@@ -129,7 +181,9 @@ internal sealed class HandbookBuilder : IDisposable
     /// <summary>
     /// Puts a loaded index cache into the running build (main thread): every cached item page whose slot is still empty gets a cheap
     /// stub (<see cref="HandbookPages.AddCachedStub"/>) and, like an item whose stub the titles pass made already, its cached full-text
-    /// entry with this build's generation (the titles pass then leaves it alone; the item page worker replaces it with the live text).
+    /// entry with this build's generation (the titles pass then leaves it alone; the item page worker replaces it with the live text);
+    /// those entries are queued by <see cref="StepCachedStubs"/> within the frame budget over the next frames (their API values are
+    /// consumer callbacks), and the build's stages wait for it.
     /// Cached entries of pages that do not exist yet (recipe and mod pages) go in with generation 0: hidden until their live page
     /// exists (the search only lists pages that exist), replaced by the live entry, and deleted when the build finishes if no live page
     /// came. Live pages (custom pages, item pages already built) keep their own entries. Returns false (dropped) when another build
@@ -144,7 +198,8 @@ internal sealed class HandbookBuilder : IDisposable
         long started = Stopwatch.GetTimestamp();
         // Entries queued before must not land after (and overwrite) the cached full text.
         batcher.Flush();
-        var current = new List<HandbookEntry>(load.Stacks.Count);
+        cachedStubs.Clear();
+        cachedStubsCursor = 0;
         int skipped = 0;
         foreach (HandbookCachedStack cached in load.Stacks)
         {
@@ -155,9 +210,10 @@ internal sealed class HandbookBuilder : IDisposable
                 skipped++;
                 continue;
             }
-            HandbookEntry placed = entry with { Order = HandbookOrder.Stack(cached.Index) };
-            current.Add(placed);
-            pendingCached[placed.Key] = placed;
+            // The cache holds no API values (keywords, exclusion, categories, scopes, boost; its domain may be stale): they come from this
+            // session's registrations and attributes, i.e. consumer callbacks, so they are read by StepCachedStubs within the frame
+            // budget, which also queues the entries (the build's stages wait for it).
+            cachedStubs.Add((stub, cached));
         }
         var hidden = new List<HandbookEntry>(load.Others.Count);
         foreach (HandbookEntry entry in load.Others)
@@ -167,19 +223,66 @@ internal sealed class HandbookBuilder : IDisposable
                 hidden.Add(entry);
             }
         }
+        nothingIndexed = false;
         int size = Math.Max(1, batcher.Size);
-        for (int i = 0; i < current.Count; i += size)
-        {
-            indexer.Enqueue(current.GetRange(i, Math.Min(size, current.Count - i)), Plan.Generation);
-        }
         for (int i = 0; i < hidden.Count; i += size)
         {
             indexer.Enqueue(hidden.GetRange(i, Math.Min(size, hidden.Count - i)), 0);
         }
         long applyMs = (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency;
-        logger.Notification("[EvenBetterHandbook] index cache loaded: {0} item pages and {1} other pages searchable at once ({2} live already), read in {3} ms, applied in {4} ms, {5} ms after build {6} started.",
-            current.Count, hidden.Count, skipped + (load.Others.Count - hidden.Count), load.ElapsedMs, applyMs, capi.ElapsedMilliseconds - buildStartedMs, Plan.Builds);
+        logger.Notification("[EvenBetterHandbook] index cache loaded: {0} item pages (searchable over the next frames) and {1} other pages ({2} live already), read in {3} ms, applied in {4} ms, {5} ms after build {6} started.",
+            cachedStubs.Count, hidden.Count, skipped + (load.Others.Count - hidden.Count), load.ElapsedMs, applyMs, capi.ElapsedMilliseconds - buildStartedMs, Plan.Builds);
         Revision++;
+        return true;
+    }
+
+    /// <summary>
+    /// Indexes the item pages <see cref="ApplyCache"/> gave a cached stub, a frame's budget at a time: each one's API values
+    /// (<see cref="HandbookPageExtras"/>, consumer callbacks) applied to its cached full-text entry, queued with this build's generation.
+    /// A stub that is no longer the page of its code (built or replaced meanwhile) is skipped: its live entry must not be overwritten.
+    /// Returns whether every stub is done. Main thread.
+    /// </summary>
+    private bool StepCachedStubs(long deadline)
+    {
+        var batch = new List<HandbookEntry>();
+        int size = Math.Max(1, batcher.Size);
+        bool queued = false;
+        while (cachedStubsCursor < cachedStubs.Count)
+        {
+            (StackStubPage stub, HandbookCachedStack cached) = cachedStubs[cachedStubsCursor++];
+            HandbookEntry entry = cached.Entry;
+            if (ReferenceEquals(pages.Get(entry.Key), stub))
+            {
+                HandbookEntry placed = extras.For(stub, entry.Key, cached.Stack).ApplyTo(entry with { Order = HandbookOrder.Stack(cached.Index) });
+                batch.Add(placed);
+                pendingCached[placed.Key] = placed;
+                if (batch.Count >= size)
+                {
+                    indexer.Enqueue(batch, Plan.Generation);
+                    batch = new List<HandbookEntry>();
+                    queued = true;
+                }
+            }
+            if (Stopwatch.GetTimestamp() > deadline)
+            {
+                break;
+            }
+        }
+        if (batch.Count > 0)
+        {
+            indexer.Enqueue(batch, Plan.Generation);
+            queued = true;
+        }
+        if (queued)
+        {
+            Revision++;
+        }
+        if (cachedStubsCursor < cachedStubs.Count)
+        {
+            return false;
+        }
+        cachedStubs.Clear();
+        cachedStubsCursor = 0;
         return true;
     }
 
@@ -192,6 +295,8 @@ internal sealed class HandbookBuilder : IDisposable
         CancelWorker();
         CancelComponents();
         components = null;
+        componentsStarted = false;
+        componentsRescan = false;
         batcher.Clear();
         Plan.OnBuild();
         stacks = allStacks ?? Array.Empty<ItemStack>();
@@ -205,8 +310,22 @@ internal sealed class HandbookBuilder : IDisposable
             foreignBuildId = 0;
         }
         pendingCached.Clear();
-        foreignBefore = Array.Empty<GuiHandbookPage>();
+        cachedStubs.Clear();
+        cachedStubsCursor = 0;
+        ClearForeignStates();
+        foreignPassStarted = false;
         reindexList = new List<GuiHandbookPage>();
+        reindexOrders = null;
+        customStates.Clear();
+        // A full build reads every registration and attribute again.
+        extras.Reset();
+        nothingIndexed = true;
+        extrasAll = false;
+        extrasCodes.Clear();
+        refreshCodes.Clear();
+        extrasList = null;
+        extrasPatch = null;
+        extrasCursor = 0;
         buildStartedMs = capi.ElapsedMilliseconds;
         Plan.SetProgress(0, customPages.Count + stacks.Length);
         Revision++;
@@ -220,17 +339,30 @@ internal sealed class HandbookBuilder : IDisposable
         {
             return;
         }
-        if (Plan.ComponentsPending)
+        if (componentsRescan)
+        {
+            RescanComponents();
+        }
+        if (Plan.ComponentsPending || componentScan is not null)
         {
             StepComponents();
         }
         if (!Plan.IsBuilding)
         {
+            if (Plan.Stage == HandbookBuildStage.Done)
+            {
+                StepAfterBuild();
+            }
             return;
         }
         try
         {
             long deadline = Stopwatch.GetTimestamp() + budgetTicks;
+            // The index cache's stubs first (ApplyCache): their entries must be queued before any live entry of this build.
+            if (cachedStubsCursor < cachedStubs.Count && !StepCachedStubs(deadline))
+            {
+                return;
+            }
             switch (Plan.Stage)
             {
                 case HandbookBuildStage.Titles:
@@ -243,7 +375,7 @@ internal sealed class HandbookBuilder : IDisposable
                     StepItemPages(deadline);
                     break;
                 case HandbookBuildStage.ForeignPages:
-                    StepForeign();
+                    StepForeign(deadline);
                     break;
                 case HandbookBuildStage.Reindex:
                     StepReindex(deadline);
@@ -257,6 +389,8 @@ internal sealed class HandbookBuilder : IDisposable
             CancelComponents();
             Plan.ComponentsFinished();
             batcher.Clear();
+            cachedStubs.Clear();
+            cachedStubsCursor = 0;
             Plan.Settle();
             indexer.EnqueueMilestone(HandbookSearchPhase.FullTextReady);
             Revision++;
@@ -276,6 +410,7 @@ internal sealed class HandbookBuilder : IDisposable
             if (Entry(custom[index], HandbookOrder.Custom(index)) is { } entry)
             {
                 batcher.Add(entry);
+                customStates[custom[index]] = HandbookPageState.Of(entry);
             }
             if (Stopwatch.GetTimestamp() > deadline)
             {
@@ -584,20 +719,25 @@ internal sealed class HandbookBuilder : IDisposable
     private void StartComponents()
     {
         CancelComponents();
+        componentsStarted = true;
+        componentsRescan = false;
         var cancel = new CancellationTokenSource();
         componentsCancel = cancel;
         long buildId = Plan.BuildId;
         ItemStack[] list = stacks;
         CookingRecipe[] meals = (mealRecipes ?? new List<CookingRecipe>()).ToArray();
         CookingRecipe[] pies = (CookingRecipe[]?)pieRecipes?.Clone() ?? Array.Empty<CookingRecipe>();
+        // Other mods' recipe component sources: asked here, on the main thread; the scan maps the stacks (its own copies) to pages.
+        List<HandbookComponentScan.SourceRecipe> sourced = ReadComponentSources();
         var scan = new HandbookComponentScan(capi, logger, once, cancel.Token);
         lock (componentGate)
         {
             componentScan = scan;
             componentResult = null;
         }
+        // A rescan after the page build is quiet: the status stays ready (Plan.ComponentsStarted refuses outside a build).
         Plan.ComponentsStarted();
-        var thread = new Thread(() => ScanComponents(buildId, scan, list, meals, pies))
+        var thread = new Thread(() => ScanComponents(buildId, scan, list, meals, pies, sourced))
         {
             IsBackground = true,
             Name = "EvenBetterHandbook components",
@@ -624,13 +764,14 @@ internal sealed class HandbookBuilder : IDisposable
     /// Background thread: the component scan; publishes its result for the build <paramref name="buildId"/>, but only while
     /// <paramref name="scan"/> is still the current scan (a cancelled or replaced scan drops its result).
     /// </summary>
-    private void ScanComponents(long buildId, HandbookComponentScan scan, ItemStack[] list, CookingRecipe[] meals, CookingRecipe[] pies)
+    private void ScanComponents(long buildId, HandbookComponentScan scan, ItemStack[] list, CookingRecipe[] meals, CookingRecipe[] pies,
+        List<HandbookComponentScan.SourceRecipe> sourced)
     {
         long started = Stopwatch.GetTimestamp();
         ComponentResult result;
         try
         {
-            HandbookComponentIndex? built = scan.Run(list, meals, pies);
+            HandbookComponentIndex? built = scan.Run(list, meals, pies, sourced);
             result = new ComponentResult(scan, buildId, built, scan.Summary, (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency,
                 null);
         }
@@ -704,6 +845,88 @@ internal sealed class HandbookBuilder : IDisposable
         }
     }
 
+    /// <summary>
+    /// Every recipe of the registered component sources (<c>RegisterComponentSource</c>), asked once each, in registration order, on the
+    /// main thread; the stacks are copied (the scan reads them on its thread). A source that throws is logged once per mod and skipped;
+    /// null outputs, null inputs and recipes without an input are dropped.
+    /// </summary>
+    private List<HandbookComponentScan.SourceRecipe> ReadComponentSources()
+    {
+        var list = new List<HandbookComponentScan.SourceRecipe>();
+        foreach (HandbookRegistration<System.Func<IEnumerable<(ItemStack Output, ItemStack[] Inputs)>?>> source in HandbookExtensions.ComponentSources.Snapshot)
+        {
+            int before = list.Count;
+            bool ok = HandbookExtensions.Guard(source.Owner, "recipe component source", () =>
+            {
+                if (source.Value() is not { } recipes)
+                {
+                    return true;
+                }
+                foreach ((ItemStack output, ItemStack[] inputs) in recipes)
+                {
+                    if (output?.Collectible is null || inputs is null)
+                    {
+                        continue;
+                    }
+                    var copies = new List<ItemStack>(inputs.Length);
+                    foreach (ItemStack input in inputs)
+                    {
+                        if (input?.Collectible is not null)
+                        {
+                            copies.Add(input.Clone());
+                        }
+                    }
+                    if (copies.Count > 0)
+                    {
+                        list.Add(new HandbookComponentScan.SourceRecipe(source.Owner, output.Clone(), copies.ToArray()));
+                    }
+                }
+                return true;
+            }, false);
+            if (!ok)
+            {
+                // Half a source is worse than none: what it gave before it threw is dropped too.
+                list.RemoveRange(before, list.Count - before);
+            }
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// A recipe component source was registered or disposed (<see cref="HandbookExtensions"/>): once the current build's component scan
+    /// has started (its sources were read), the next frame scans again (a running scan is replaced) and the new names patch every entry.
+    /// Before that nothing is needed (the scan reads every source when it starts). Main thread.
+    /// </summary>
+    public void ComponentSourcesChanged()
+    {
+        if (!disposed && componentsStarted)
+        {
+            componentsRescan = true;
+        }
+    }
+
+    /// <summary>Starts the scan again for a changed component source (<see cref="ComponentSourcesChanged"/>). Main thread.</summary>
+    private void RescanComponents()
+    {
+        componentsRescan = false;
+        if (disposed || !componentsStarted || Plan.Stage is HandbookBuildStage.Idle or HandbookBuildStage.Titles or HandbookBuildStage.Recipes)
+        {
+            return;
+        }
+        try
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] the recipe component sources changed; the component index is made again (build {0}).", Plan.Builds);
+            StartComponents();
+        }
+        catch (Exception ex)
+        {
+            if (once.First("components-rescan-failed"))
+            {
+                logger.Warning("[EvenBetterHandbook] scanning the recipe components again failed; the component search keeps its last index: {0}", ex);
+            }
+        }
+    }
+
     private void CancelComponents()
     {
         lock (componentGate)
@@ -746,21 +969,37 @@ internal sealed class HandbookBuilder : IDisposable
     private void StartForeign()
     {
         ForeignPagePass.EnsurePatched(harmony);
-        List<GuiHandbookPage> ours = pages.AsyncPages();
-        foreignBefore = ours.ToArray();
-        long buildId = Plan.BuildId;
+        foreignOurs = pages.AsyncPages();
+        foreignBefore = foreignOurs.ToArray();
+        // The patches may also change pages in place (text, flags) without touching the list: what the index holds of every page is read
+        // before the pass and after it, here on the main thread (GetPageText may change a page, e.g. a stub's title, and the main thread
+        // uses the pages meanwhile), a frame's budget at a time (StepForeign); the pass thread only runs the pass.
+        foreignStatesBefore = new HandbookPageState?[foreignBefore.Length];
+        foreignStatesAfter = null;
+        foreignStateCursor = 0;
+        foreignPassStarted = false;
+        foreignAfter = null;
         lock (foreignGate)
         {
-            foreignBuildId = buildId;
+            foreignBuildId = Plan.BuildId;
             foreignResult = null;
         }
+    }
+
+    /// <summary>Starts the foreign pass on a worker thread over <see cref="foreignOurs"/> (its states before are read already).</summary>
+    private void StartForeignPass()
+    {
+        List<GuiHandbookPage> ours = foreignOurs;
+        long buildId = Plan.BuildId;
+        foreignPassStarted = true;
         Interlocked.Increment(ref backgroundWork);
         Task.Run(() =>
         {
             ForeignResult result;
             try
             {
-                result = new ForeignResult(buildId, ForeignPagePass.Run(system, ours), null);
+                List<GuiHandbookPage> list = ForeignPagePass.Run(system, ours);
+                result = new ForeignResult(buildId, list, null);
             }
             catch (Exception ex)
             {
@@ -781,8 +1020,45 @@ internal sealed class HandbookBuilder : IDisposable
         });
     }
 
-    private void StepForeign()
+    /// <summary>
+    /// Reads the states of <see cref="foreignBefore"/> into <paramref name="states"/> from <see cref="foreignStateCursor"/> on until
+    /// <paramref name="deadline"/>; true when every page is read. Main thread.
+    /// </summary>
+    private bool ReadForeignStates(HandbookPageState?[] states, long deadline)
     {
+        while (foreignStateCursor < states.Length)
+        {
+            states[foreignStateCursor] = ReadState(foreignBefore[foreignStateCursor]);
+            foreignStateCursor++;
+            if (Stopwatch.GetTimestamp() > deadline)
+            {
+                break;
+            }
+        }
+        return foreignStateCursor >= states.Length;
+    }
+
+    private void StepForeign(long deadline)
+    {
+        if (!foreignPassStarted)
+        {
+            if (ReadForeignStates(foreignStatesBefore!, deadline))
+            {
+                StartForeignPass();
+            }
+            return;
+        }
+        if (foreignAfter is not null)
+        {
+            // The list came back unchanged: the pages the pass changed in place are found once their states after it are read.
+            if (ReadForeignStates(foreignStatesAfter!, deadline))
+            {
+                List<GuiHandbookPage> changed = HandbookPageChanges.Changed(foreignBefore, foreignStatesBefore, foreignStatesAfter);
+                ClearForeignStates();
+                ReindexMutated(changed, ForeignPagePass.Owners());
+            }
+            return;
+        }
         ForeignResult? result;
         lock (foreignGate)
         {
@@ -802,38 +1078,95 @@ internal sealed class HandbookBuilder : IDisposable
         {
             logger.Warning("[EvenBetterHandbook] other mods' handbook page patches ({0}) failed on EvenBetterHandbook's page list; their changes are left out: {1}",
                 string.Join(", ", owners), result.Error);
+            ClearForeignStates();
             Plan.ForeignPagesDone(changedList: false);
             Finish();
             return;
         }
         HandbookListDiff<GuiHandbookPage> diff = HandbookListDiff<GuiHandbookPage>.Compute(foreignBefore, result.Result);
-        foreignBefore = Array.Empty<GuiHandbookPage>();
         if (diff.IsEmpty)
         {
-            logger.VerboseDebug("[EvenBetterHandbook] other mods' handbook page patches ({0}) left the page list unchanged.", string.Join(", ", owners));
-            Plan.ForeignPagesDone(changedList: false);
-            Finish();
+            // Same list: read the states after the pass (from the next frame, within the budget), then re-index the changed pages.
+            foreignAfter = result;
+            foreignStatesAfter = new HandbookPageState?[foreignBefore.Length];
+            foreignStateCursor = 0;
             return;
         }
+        ClearForeignStates();
         pages.ApplyForeign(result.Result, diff.Removed);
         logger.Notification("[EvenBetterHandbook] other mods' handbook page patches ({0}) changed the page list: {1} added, {2} removed{3}; re-indexing.",
             string.Join(", ", owners), diff.Added.Count, diff.Removed.Count, diff.Reordered ? ", reordered" : "");
         Plan.ForeignPagesDone(changedList: true);
         reindexList = pages.AllPages();
+        reindexOrders = null;
         cursor = 0;
         Plan.SetProgress(0, reindexList.Count);
     }
 
+    /// <summary>Drops the foreign pass's page snapshot and states.</summary>
+    private void ClearForeignStates()
+    {
+        foreignBefore = Array.Empty<GuiHandbookPage>();
+        foreignOurs = new List<GuiHandbookPage>();
+        foreignStatesBefore = null;
+        foreignStatesAfter = null;
+        foreignStateCursor = 0;
+        foreignAfter = null;
+    }
+
+    /// <summary>
+    /// The foreign pass left the list unchanged: re-index only the pages it changed in place (each under the order it is registered with;
+    /// a page that does not own its page code has no entry of its own), or finish when there are none.
+    /// </summary>
+    private void ReindexMutated(List<GuiHandbookPage> changed, IReadOnlyList<string> owners)
+    {
+        var mutated = new List<GuiHandbookPage>();
+        var orders = new List<int>();
+        foreach (GuiHandbookPage page in changed)
+        {
+            if (pages.OrderOf(page) is { } order)
+            {
+                mutated.Add(page);
+                orders.Add(order);
+            }
+        }
+        if (mutated.Count == 0)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] other mods' handbook page patches ({0}) left the page list and its pages unchanged.", string.Join(", ", owners));
+            Plan.ForeignPagesDone(changedList: false);
+            Finish();
+            return;
+        }
+        logger.Notification("[EvenBetterHandbook] other mods' handbook page patches ({0}) changed {1} pages in place; re-indexing them.",
+            string.Join(", ", owners), mutated.Count);
+        Plan.ForeignPagesDone(changedList: false, changedPages: true);
+        reindexList = mutated;
+        reindexOrders = orders;
+        cursor = 0;
+        Plan.SetProgress(0, reindexList.Count);
+    }
+
+    /// <summary>
+    /// The re-index after the foreign pass: the whole list in its final order (list position = order) with the re-index generation, or
+    /// (<see cref="HandbookBuildPlan.PartialReindex"/>) only the pages the pass changed in place, under their own orders, with the
+    /// build's generation (<see cref="HandbookBuildPlan.FinalGeneration"/> is the right one in both cases).
+    /// </summary>
     private void StepReindex(long deadline)
     {
-        batchGeneration = Plan.ReindexGeneration;
+        batchGeneration = Plan.FinalGeneration;
         while (cursor < reindexList.Count)
         {
             int index = cursor++;
-            if (Entry(reindexList[index], index) is { } entry)
+            GuiHandbookPage page = reindexList[index];
+            int order = reindexOrders is { } orders && index < orders.Count ? orders[index] : index;
+            if (Entry(page, order) is { } entry)
             {
                 batcher.Add(entry);
                 pendingCached.Remove(entry.Key);
+                if (customStates.ContainsKey(page))
+                {
+                    customStates[page] = HandbookPageState.Of(entry);
+                }
             }
             if (Stopwatch.GetTimestamp() > deadline)
             {
@@ -843,6 +1176,7 @@ internal sealed class HandbookBuilder : IDisposable
         }
         batcher.Flush();
         reindexList = new List<GuiHandbookPage>();
+        reindexOrders = null;
         Plan.ReindexDone();
         Finish();
         Revision++;
@@ -900,6 +1234,332 @@ internal sealed class HandbookBuilder : IDisposable
             replaced.Count, Plan.Builds, dropped.Count);
     }
 
+    // ---------- dynamic custom pages ----------
+
+    /// <summary>
+    /// Re-reads every custom page (text pages and <c>OnInitCustomPages</c> pages: a few hundred, not the item pages) and re-indexes
+    /// those whose indexed values changed since they were indexed (pure change detection: <see cref="HandbookPageChanges"/>); a changed
+    /// category also refreshes the tabs. Vanilla re-read every page on each search, EvenBetterHandbook indexes once per build, so a
+    /// page whose text or flags depend on game state (a mod's dynamic page) is refreshed here, before the handbook opens. Skipped while
+    /// the custom pages are not indexed yet (Titles) or the post-pass re-index runs (it re-reads them itself). Main thread. Returns the
+    /// number of pages re-indexed.
+    /// </summary>
+    public int RefreshCustomPages()
+    {
+        if (disposed || Plan.Stage is HandbookBuildStage.Idle or HandbookBuildStage.Titles or HandbookBuildStage.Reindex)
+        {
+            return 0;
+        }
+        IReadOnlyList<GuiHandbookPage> custom = pages.CustomPages;
+        var before = new HandbookPageState?[custom.Count];
+        for (int i = 0; i < custom.Count; i++)
+        {
+            before[i] = customStates.TryGetValue(custom[i], out HandbookPageState state) ? state : null;
+        }
+        HandbookPageState?[] after = ReadStates(custom);
+        List<GuiHandbookPage> changed = HandbookPageChanges.Changed(custom, before, after);
+        if (changed.Count == 0)
+        {
+            return 0;
+        }
+        var changedSet = new HashSet<GuiHandbookPage>(changed, ReferenceEqualityComparer.Instance);
+        var entries = new List<HandbookEntry>(changed.Count);
+        bool categoryChanged = false;
+        for (int i = 0; i < custom.Count; i++)
+        {
+            GuiHandbookPage page = custom[i];
+            if (!changedSet.Remove(page))
+            {
+                continue;
+            }
+            categoryChanged |= before[i]?.CategoryCode != after[i]?.CategoryCode;
+            if (Entry(page, HandbookOrder.Custom(i)) is { } entry)
+            {
+                entries.Add(entry);
+                customStates[page] = HandbookPageState.Of(entry);
+            }
+            else if (after[i] is { } read)
+            {
+                // Readable but not indexable (logged by Entry): not tried again until it changes once more.
+                customStates[page] = read;
+            }
+        }
+        if (entries.Count > 0)
+        {
+            indexer.Enqueue(entries, Plan.FinalGeneration);
+        }
+        if (categoryChanged)
+        {
+            pages.RefreshCustomCategories();
+        }
+        logger.VerboseDebug("[EvenBetterHandbook] {0} custom handbook pages changed since they were indexed; {1} re-indexed.", changed.Count, entries.Count);
+        Revision++;
+        return entries.Count;
+    }
+
+    // ---------- public API registrations and page refreshes (contract 3) ----------
+
+    /// <summary>The stack <paramref name="page"/> shows: an item page's or its stand-in's, else null.</summary>
+    public static ItemStack? StackOf(GuiHandbookPage? page) => (page as GuiHandbookItemStackPage)?.Stack ?? (page as StackStubPage)?.Stack;
+
+    /// <summary>
+    /// A public API registration changed (<see cref="HandbookExtensions"/>): the extras (keywords, exclusion) of <paramref name="pageCode"/>,
+    /// or of every page for null, are computed again once the build is done (at the next frame, if it is) and only the entries whose values
+    /// changed are patched (<see cref="HandbookIndexer.EnqueuePatch"/>; no page text is read again). Nothing to do while nothing of the
+    /// current build is indexed yet. Main thread.
+    /// </summary>
+    public void ExtrasChanged(string? pageCode)
+    {
+        if (disposed || Plan.Stage == HandbookBuildStage.Idle || (Plan.IsBuilding && nothingIndexed))
+        {
+            return;
+        }
+        if (pageCode is null)
+        {
+            // (Re)start the pass: a registration changing while it runs must be seen by every page.
+            extrasAll = true;
+            extrasList = null;
+            extrasPatch = null;
+            extrasCursor = 0;
+        }
+        else if (pageCode.Length > 0)
+        {
+            extrasCodes.Add(pageCode);
+        }
+    }
+
+    /// <summary>
+    /// Re-reads the pages <paramref name="pageCodes"/> (text, category, duplicate flag, weight, visibility, keywords, exclusion) and
+    /// re-indexes them: now when the build is done, else once it is (pages the build has not indexed yet need nothing). Unknown codes are
+    /// skipped. An item page that is still a stand-in from the index cache keeps its cached text (only its keywords and exclusion are read
+    /// again). Returns the number of known pages. Main thread.
+    /// </summary>
+    public int RefreshPages(IEnumerable<string?> pageCodes)
+    {
+        if (disposed || pageCodes is null)
+        {
+            return 0;
+        }
+        int known = 0;
+        var entries = new List<HandbookEntry>();
+        var patch = new Dictionary<string, HandbookEntryExtras>(StringComparer.Ordinal);
+        bool customChanged = false;
+        foreach (string? code in pageCodes)
+        {
+            if (string.IsNullOrEmpty(code) || pages.Get(code) is not { } page)
+            {
+                continue;
+            }
+            known++;
+            if (Plan.Stage != HandbookBuildStage.Done)
+            {
+                if (!nothingIndexed)
+                {
+                    refreshCodes.Add(code);
+                }
+                continue;
+            }
+            if (pages.OrderOf(page) is not { } order)
+            {
+                continue;
+            }
+            if (page is StackStubPage { FromCache: true } stub)
+            {
+                AddExtras(patch, stub, code);
+                continue;
+            }
+            if (Entry(page, order) is { } entry)
+            {
+                entries.Add(entry);
+                if (customStates.ContainsKey(page))
+                {
+                    customStates[page] = HandbookPageState.Of(entry);
+                    customChanged = true;
+                }
+            }
+        }
+        if (entries.Count > 0)
+        {
+            indexer.Enqueue(entries, Plan.FinalGeneration);
+        }
+        EnqueueExtrasPatch(patch);
+        if (customChanged)
+        {
+            pages.RefreshCustomCategories();
+        }
+        if (entries.Count > 0 || patch.Count > 0)
+        {
+            Revision++;
+        }
+        return known;
+    }
+
+    /// <summary>
+    /// After the build (stage Done), every frame within the budget: the page refreshes asked for while it ran, the pages whose fixed
+    /// keywords changed, and the extras pass over every page (<see cref="ExtrasChanged"/>). Contains its failures (logged once).
+    /// </summary>
+    private void StepAfterBuild()
+    {
+        if (refreshCodes.Count == 0 && extrasCodes.Count == 0 && !extrasAll)
+        {
+            return;
+        }
+        try
+        {
+            if (refreshCodes.Count > 0)
+            {
+                string[] codes = refreshCodes.ToArray();
+                refreshCodes.Clear();
+                RefreshPages(codes);
+            }
+            if (extrasAll)
+            {
+                StepExtras(Stopwatch.GetTimestamp() + budgetTicks);
+            }
+            else if (extrasCodes.Count > 0)
+            {
+                var patch = new Dictionary<string, HandbookEntryExtras>(StringComparer.Ordinal);
+                foreach (string code in extrasCodes)
+                {
+                    if (pages.Get(code) is { } page && pages.OrderOf(page) is not null)
+                    {
+                        AddExtras(patch, page, code);
+                    }
+                }
+                extrasCodes.Clear();
+                if (EnqueueExtrasPatch(patch))
+                {
+                    Revision++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            extrasAll = false;
+            extrasCodes.Clear();
+            refreshCodes.Clear();
+            extrasList = null;
+            extrasPatch = null;
+            if (once.First("extras-failed"))
+            {
+                logger.Warning("[EvenBetterHandbook] applying changed handbook API registrations to the pages failed: {0}", ex);
+            }
+        }
+    }
+
+    /// <summary>The extras pass: every page of the list, a frame's budget at a time; the changed ones are patched at the end.</summary>
+    private void StepExtras(long deadline)
+    {
+        if (extrasList is null)
+        {
+            extrasList = pages.AllPages();
+            extrasPatch = new Dictionary<string, HandbookEntryExtras>(StringComparer.Ordinal);
+            extrasCursor = 0;
+            // The pass covers the single pages too.
+            extrasCodes.Clear();
+        }
+        Dictionary<string, HandbookEntryExtras> patch = extrasPatch!;
+        while (extrasCursor < extrasList.Count)
+        {
+            GuiHandbookPage page = extrasList[extrasCursor++];
+            if (pages.OrderOf(page) is not null && SafeCode(page) is { } code)
+            {
+                AddExtras(patch, page, code);
+            }
+            if (Stopwatch.GetTimestamp() > deadline)
+            {
+                return;
+            }
+        }
+        logger.VerboseDebug("[EvenBetterHandbook] handbook API registrations changed: {0} of {1} pages got new values (keywords, exclusion, domain, categories, scopes, boost).", patch.Count,
+            extrasList.Count);
+        extrasAll = false;
+        extrasList = null;
+        extrasPatch = null;
+        extrasCursor = 0;
+        if (EnqueueExtrasPatch(patch))
+        {
+            Revision++;
+        }
+    }
+
+    /// <summary>Puts the current extras of <paramref name="page"/> into <paramref name="patch"/> when they differ from its index entry.</summary>
+    private void AddExtras(Dictionary<string, HandbookEntryExtras> patch, GuiHandbookPage page, string code)
+    {
+        if (!indexer.Index.TryGet(code, out HandbookEntry? entry) || entry is null)
+        {
+            return;
+        }
+        HandbookEntryExtras values;
+        try
+        {
+            values = extras.For(page, code, StackOf(page));
+        }
+        catch (Exception ex)
+        {
+            // The page's domain could not be resolved (a broken page): it keeps what the index holds.
+            LogFailure("a page (" + page.GetType().FullName + ")", ex);
+            return;
+        }
+        if (!values.SameAs(entry))
+        {
+            patch[code] = values;
+        }
+    }
+
+    /// <summary>
+    /// Queues the patch of the entries' API values (<see cref="HandbookEntryExtras"/>; on the writer thread, over the entry it holds then).
+    /// </summary>
+    private bool EnqueueExtrasPatch(Dictionary<string, HandbookEntryExtras> patch)
+    {
+        if (patch.Count == 0)
+        {
+            return false;
+        }
+        return indexer.EnqueuePatch(entry => patch.TryGetValue(entry.Key, out HandbookEntryExtras values) ? values.ApplyTo(entry) : entry, patch.Keys);
+    }
+
+    private static string? SafeCode(GuiHandbookPage page)
+    {
+        try
+        {
+            return page.PageCode is { Length: > 0 } code ? code : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>What the index holds of each page (<see cref="HandbookPageState"/>; null for a page that throws). Any thread.</summary>
+    private static HandbookPageState?[] ReadStates(IReadOnlyList<GuiHandbookPage> list)
+    {
+        var states = new HandbookPageState?[list.Count];
+        for (int i = 0; i < list.Count; i++)
+        {
+            states[i] = ReadState(list[i]);
+        }
+        return states;
+    }
+
+    /// <summary>The values <see cref="Entry"/> indexes from <paramref name="page"/>, or null when it throws.</summary>
+    private static HandbookPageState? ReadState(GuiHandbookPage? page)
+    {
+        if (page is null)
+        {
+            return null;
+        }
+        try
+        {
+            PageText text = page.GetPageText();
+            return HandbookPageState.Read(text.Title, text.Text, page.CategoryCode, page.IsDuplicate, page.SearchWeightOffset, page.Visible);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private void Progress(int done, int total = -1)
     {
         Plan.SetProgress(done, total < 0 ? Plan.Total : total);
@@ -922,16 +1582,18 @@ internal sealed class HandbookBuilder : IDisposable
             }
             PageText text = page.GetPageText();
             string? category = page.CategoryCode;
-            ItemStack? stack = (page as GuiHandbookItemStackPage)?.Stack ?? (page as StackStubPage)?.Stack;
+            ItemStack? stack = StackOf(page);
             HandbookComponentIndex? names = components;
-            return new HandbookEntry
+            // Public API registrations and data attributes, the domain included (main thread, every consumer callback contained).
+            HandbookEntryExtras values = extras.For(page, code, stack);
+            nothingIndexed = false;
+            return values.ApplyTo(new HandbookEntry
             {
                 Key = code,
                 Title = text.Title ?? "",
                 Body = text.Text ?? "",
                 Kind = HandbookKinds.FromCategoryCode(category),
                 CategoryCode = category,
-                Domain = pages.Domains.Of(page, stack),
                 CreativeTabs = stack is null ? Array.Empty<string>() : VanillaHandbook.CreativeTabs(stack.Collectible),
                 IsDuplicate = page.IsDuplicate,
                 Order = order,
@@ -939,7 +1601,7 @@ internal sealed class HandbookBuilder : IDisposable
                 Visible = page.Visible,
                 IsItemPage = stack?.Collectible is not null,
                 Components = names?.Text(code) ?? "",
-            };
+            });
         }
         catch (Exception ex)
         {
@@ -994,6 +1656,7 @@ internal sealed class HandbookBuilder : IDisposable
         DrainBuilt();
         batcher.Clear();
         pendingCached.Clear();
+        cachedStubs.Clear();
     }
 
     /// <summary>Disposes every built page waiting in the queue. Any thread (the pages were never drawn: no textures).</summary>

@@ -19,9 +19,9 @@ namespace EvenBetterHandbook.Search;
 /// <summary>
 /// In-memory Lucene.NET index of the handbook pages with vanilla-equivalent search results.
 /// <para>
-/// <b>How a search works.</b> Lucene only finds CANDIDATES: title and body are indexed with WhitespaceTokenizer → LowerCase →
-/// ASCIIFolding (hyphens stay inside a word, like vanilla), and every search word becomes <c>title:*word*</c> OR
-/// <c>body:*word*</c> (substring, like vanilla's regex; words are OR-ed like vanilla's alternation), filtered by the query
+/// <b>How a search works.</b> Lucene only finds CANDIDATES: title, search keywords (<see cref="HandbookEntry.Keywords"/>) and body are
+/// indexed with WhitespaceTokenizer → LowerCase → ASCIIFolding (hyphens stay inside a word, like vanilla), and every search word becomes
+/// <c>title:*word*</c> OR <c>keywords:*word*</c> OR <c>body:*word*</c> (substring, like vanilla's regex; words are OR-ed like vanilla's alternation), filtered by the query
 /// filters. The candidates are then matched and ordered in plain C# by <see cref="HandbookRanking"/> on the stored entry
 /// strings, so the final set and order are vanilla's. Lower-casing + ASCII folding only ever widen the candidate set; texts
 /// Lucene cannot express (empty or whitespace-only words, words with spaces, very many words) use the linear path
@@ -56,11 +56,14 @@ public sealed class HandbookIndex : IDisposable
     private const string FieldTitle = "title";
     private const string FieldBody = "body";
     private const string FieldComponents = "components";
+    private const string FieldKeywords = "keywords";
     private const string FieldKind = "kind";
     private const string FieldCategory = "cat";
     private const string FieldTab = "tab";
     private const string FieldDuplicate = "dup";
     private const string FieldGeneration = "gen";
+    // A custom search scope's text (API contract 3): one field per scope, "scope:" + the scope's code.
+    private const string FieldScopePrefix = "scope:";
 
     private readonly RAMDirectory directory;
     private readonly Analyzer indexAnalyzer;
@@ -146,7 +149,7 @@ public sealed class HandbookIndex : IDisposable
                     throw new ArgumentException("A handbook entry needs a non-empty Key.", nameof(batch));
                 }
                 entries[entry.Key] = new Slot(entry, generation);
-                if (HasLongRun(entry.Title) || HasLongRun(entry.Body) || HasLongRun(entry.Components))
+                if (NeedsAlwaysCandidate(entry))
                 {
                     alwaysCandidates[entry.Key] = 0;
                 }
@@ -232,7 +235,8 @@ public sealed class HandbookIndex : IDisposable
     }
 
     /// <summary>
-    /// Vanilla-equivalent search (see the class summary). Empty text browses. <paramref name="forceLinear"/> skips Lucene and
+    /// Vanilla-equivalent search (see the class summary). Empty text browses (<see cref="Browse"/>). Pages
+    /// <see cref="HandbookEntry.ExcludedFromSearch"/> are never listed. <paramref name="forceLinear"/> skips Lucene and
     /// scans every page (the reference behaviour). Safe from any thread; empty after dispose.
     /// </summary>
     public HandbookResults Search(HandbookQuery query, int max = int.MaxValue, bool forceLinear = false)
@@ -259,6 +263,7 @@ public sealed class HandbookIndex : IDisposable
             foreach (string word in words)
             {
                 candidateQuery.Add(Substring(FieldTitle, word), Occur.SHOULD);
+                candidateQuery.Add(Substring(FieldKeywords, word), Occur.SHOULD);
                 candidateQuery.Add(Substring(FieldBody, word), Occur.SHOULD);
             }
             var keys = new HashSet<string>(StringComparer.Ordinal);
@@ -293,8 +298,21 @@ public sealed class HandbookIndex : IDisposable
     /// after dispose. Does not change <see cref="Search"/> (vanilla's matching and order).
     /// </summary>
     public List<HandbookTierGroup> SearchTiers(HandbookQuery query, HandbookSearchScope scope, bool forceLinear = false)
+        => Tiers(query, scope, customScope: null, forceLinear);
+
+    /// <summary>
+    /// The tiered search over the custom search scope <paramref name="customScope"/> (API contract 3): only each page's text for that scope
+    /// is searched (its own Lucene field, "scope:" + code), grouped by <see cref="HandbookTiers.RankScope"/> (Tutorials, then
+    /// <see cref="HandbookTier.Scope"/>). Empty text browses like <see cref="SearchTiers"/>; a null / empty code is
+    /// <see cref="SearchTiers"/> with <see cref="HandbookSearchScope.All"/>. Safe from any thread; empty after dispose.
+    /// </summary>
+    public List<HandbookTierGroup> SearchScope(HandbookQuery query, string? customScope, bool forceLinear = false)
+        => Tiers(query, HandbookSearchScope.All, customScope, forceLinear);
+
+    private List<HandbookTierGroup> Tiers(HandbookQuery query, HandbookSearchScope scope, string? customScope, bool forceLinear)
     {
         ArgumentNullException.ThrowIfNull(query);
+        bool custom = !string.IsNullOrEmpty(customScope);
         string text = query.Text ?? "";
         if (!TryEnter())
         {
@@ -313,15 +331,22 @@ public sealed class HandbookIndex : IDisposable
                         filtered.Add(slot.Entry);
                     }
                 }
-                return HandbookTiers.Rank(filtered, text, scope);
+                return custom ? HandbookTiers.RankScope(filtered, text, customScope) : HandbookTiers.Rank(filtered, text, scope);
             }
 
             var candidateQuery = new BooleanQuery(true);
             foreach (string word in words)
             {
+                if (custom)
+                {
+                    candidateQuery.Add(Substring(FieldScopePrefix + customScope, word), Occur.SHOULD);
+                    continue;
+                }
                 if (HandbookSearchScopes.SearchesTitle(scope))
                 {
+                    // The search keywords count as the title.
                     candidateQuery.Add(Substring(FieldTitle, word), Occur.SHOULD);
+                    candidateQuery.Add(Substring(FieldKeywords, word), Occur.SHOULD);
                 }
                 if (HandbookSearchScopes.SearchesComponents(scope))
                 {
@@ -346,7 +371,7 @@ public sealed class HandbookIndex : IDisposable
                     candidates.Add(slot.Entry);
                 }
             }
-            return HandbookTiers.Rank(candidates, text, scope);
+            return custom ? HandbookTiers.RankScope(candidates, text, customScope) : HandbookTiers.Rank(candidates, text, scope);
         }
         finally
         {
@@ -380,7 +405,7 @@ public sealed class HandbookIndex : IDisposable
                 {
                     continue;
                 }
-                if (HasLongRun(patched.Title) || HasLongRun(patched.Body) || HasLongRun(patched.Components))
+                if (NeedsAlwaysCandidate(patched))
                 {
                     alwaysCandidates[patched.Key] = 0;
                 }
@@ -400,7 +425,73 @@ public sealed class HandbookIndex : IDisposable
         }
     }
 
-    /// <summary>Every page passing the query filters (the text is ignored), in <see cref="HandbookEntry.Order"/>.</summary>
+    /// <summary>
+    /// Replaces each stored entry listed in <paramref name="keys"/> (null: every entry) by <paramref name="patch"/>(entry), keeping its
+    /// generation, and re-indexes the entries whose value changed (record equality; <paramref name="patch"/> returning the entry itself, an
+    /// equal entry or null leaves it alone); then refreshes. For values computed elsewhere that the index must take over without re-reading
+    /// the page (e.g. <see cref="HandbookEntry.Keywords"/> and <see cref="HandbookEntry.ExcludedFromSearch"/> after a registration
+    /// changed). A patched entry whose key differs, an unknown key and an entry <paramref name="patch"/> throws for are skipped. Applies to
+    /// what the index holds when it runs: call
+    /// it through the writer thread's queue (<see cref="HandbookIndexer.EnqueuePatch"/>). Returns the number of entries changed.
+    /// </summary>
+    public int Patch(Func<HandbookEntry, HandbookEntry?> patch, IEnumerable<string>? keys = null)
+    {
+        ArgumentNullException.ThrowIfNull(patch);
+        EnterOrThrow();
+        try
+        {
+            int changed = 0;
+            IEnumerable<string> targets = keys ?? entries.Keys.ToArray();
+            foreach (string key in targets)
+            {
+                if (key is null || !entries.TryGetValue(key, out Slot? old))
+                {
+                    continue;
+                }
+                HandbookEntry? patched;
+                try
+                {
+                    patched = patch(old.Entry);
+                }
+                catch (Exception)
+                {
+                    // Never fail the writer over one entry: it stays as it is.
+                    continue;
+                }
+                if (patched is null || ReferenceEquals(patched, old.Entry) || patched.Equals(old.Entry)
+                    || !string.Equals(patched.Key, key, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                var slot = new Slot(patched, old.Generation);
+                if (!entries.TryUpdate(key, slot, old))
+                {
+                    continue;
+                }
+                if (NeedsAlwaysCandidate(patched))
+                {
+                    alwaysCandidates[key] = 0;
+                }
+                else
+                {
+                    alwaysCandidates.TryRemove(key, out _);
+                }
+                writer.UpdateDocument(new Term(FieldKey, key), ToDocument(patched, slot.Generation));
+                changed++;
+            }
+            searchers.MaybeRefresh();
+            return changed;
+        }
+        finally
+        {
+            life.ExitReadLock();
+        }
+    }
+
+    /// <summary>
+    /// Every page passing the query filters (the text is ignored), in <see cref="HandbookEntry.Order"/>, except the pages
+    /// <see cref="HandbookEntry.ExcludedFromSearch"/>.
+    /// </summary>
     public HandbookResults Browse(HandbookQuery query, int max = int.MaxValue)
     {
         ArgumentNullException.ThrowIfNull(query);
@@ -449,7 +540,7 @@ public sealed class HandbookIndex : IDisposable
             var hits = new List<(HandbookHit Hit, float Score)>(scores.Count);
             foreach ((string key, float score) in scores)
             {
-                if (entries.TryGetValue(key, out Slot? slot) && query.Matches(slot.Entry))
+                if (entries.TryGetValue(key, out Slot? slot) && query.Matches(slot.Entry) && !slot.Entry.ExcludedFromSearch)
                 {
                     hits.Add((new HandbookHit(slot.Entry, default), score));
                 }
@@ -512,6 +603,26 @@ public sealed class HandbookIndex : IDisposable
         }
         stream.End();
         return sb.ToString();
+    }
+
+    /// <summary>Whether a field of <paramref name="entry"/> has a run longer than <see cref="MaxSafeRunLength"/> (always a candidate then).</summary>
+    private static bool NeedsAlwaysCandidate(HandbookEntry entry)
+    {
+        if (HasLongRun(entry.Title) || HasLongRun(entry.Body) || HasLongRun(entry.Components) || HasLongRun(entry.Keywords))
+        {
+            return true;
+        }
+        if (entry.ScopeTexts is { Count: > 0 } scopes)
+        {
+            foreach ((string _, string text) in scopes.Items)
+            {
+                if (HasLongRun(text))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /// <summary>Whether <paramref name="text"/> has a run without ASCII whitespace longer than <see cref="MaxSafeRunLength"/>.</summary>
@@ -623,12 +734,20 @@ public sealed class HandbookIndex : IDisposable
             new Field(FieldTitle, entry.Title ?? "", CandidateTextType),
             new Field(FieldBody, entry.Body ?? "", CandidateTextType),
             new Field(FieldComponents, entry.Components ?? "", CandidateTextType),
+            new Field(FieldKeywords, entry.Keywords ?? "", CandidateTextType),
             new StringField(FieldKind, KindTerm(entry.Kind), Field.Store.NO),
             new Int64Field(FieldGeneration, generation, Field.Store.NO),
         };
         if (entry.CategoryCode is not null)
         {
             doc.Add(new StringField(FieldCategory, entry.CategoryCode, Field.Store.NO));
+        }
+        if (entry.ScopeTexts is { Count: > 0 } scopes)
+        {
+            foreach ((string code, string text) in scopes.Items)
+            {
+                doc.Add(new Field(FieldScopePrefix + code, text, CandidateTextType));
+            }
         }
         if (entry.IsDuplicate)
         {

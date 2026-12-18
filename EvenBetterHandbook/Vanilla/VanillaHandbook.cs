@@ -39,6 +39,12 @@ internal static class VanillaHandbook
     public static readonly MethodInfo? CreatePagesMethod = AccessTools.Method(typeof(ModSystemSurvivalHandbook), "onCreatePagesAsync");
     public static readonly MethodInfo? HotkeyMethod = AccessTools.Method(typeof(ModSystemSurvivalHandbook), "OnSurvivalHandbookHotkey");
 
+    /// <summary>
+    /// The dialog's page list (<c>GuiDialogHandbook.allHandbookPages</c>, internal to the game assembly, so by reflection). Optional:
+    /// without it the stand-in's lists stay empty.
+    /// </summary>
+    public static readonly FieldInfo? AllPagesField = AccessTools.Field(typeof(GuiDialogHandbook), "allHandbookPages");
+
     /// <summary>The first required member that was not found (EvenBetterHandbook then leaves vanilla alone), or null.</summary>
     public static string? MissingMember()
         => DialogField is null ? "ModSystemSurvivalHandbook.dialog"
@@ -74,6 +80,9 @@ internal static class VanillaHandbook
 
     /// <summary>The game's handbook dialog field value (EvenBetterHandbook's stand-in once installed).</summary>
     public static GuiDialogHandbook? Dialog(ModSystemSurvivalHandbook system) => DialogField?.GetValue(system) as GuiDialogHandbook;
+
+    /// <summary>The page list object of <paramref name="dialog"/> (<see cref="AllPagesField"/>), or null.</summary>
+    public static List<GuiHandbookPage>? AllPages(GuiDialogHandbook dialog) => AllPagesField?.GetValue(dialog) as List<GuiHandbookPage>;
 
     /// <summary>Sets the private <c>dialog</c> field.</summary>
     public static void SetDialog(ModSystemSurvivalHandbook system, GuiDialogHandbook? dialog) => DialogField!.SetValue(system, dialog);

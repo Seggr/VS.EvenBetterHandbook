@@ -116,6 +116,18 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
             Mod.Logger.Warning("[EvenBetterHandbook] disposing failed: {0}", ex.Message);
         }
         runtime = null;
+        // The public API is per game session: registrations, presenters and event subscriptions (Changed included) end with it, also
+        // when EvenBetterHandbook was disabled or fell back to vanilla. Other mods register and subscribe again in their StartClientSide.
+        try
+        {
+            HandbookExtensions.Clear();
+            HandbookRuntime.ClearChanged();
+            HandbookRuntime.Presenters.Clear();
+        }
+        catch (Exception ex)
+        {
+            Mod.Logger.Warning("[EvenBetterHandbook] clearing the handbook API registrations failed: {0}", ex.Message);
+        }
         if (harmony is not null)
         {
             try

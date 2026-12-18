@@ -35,7 +35,8 @@ public enum HandbookBuildStage
 /// <see cref="ReindexGeneration"/>. When the build finishes, everything older than <see cref="FinalGeneration"/> is deleted, so pages
 /// that left the handbook on a rebuild (or under a patch) leave the index.
 /// <para>Stages run in order: Titles, Recipes, ItemPages, then ForeignPages (only when requested), Reindex (only when the foreign
-/// pass changed the list), Done. A transition called from the wrong stage does nothing and returns false.</para>
+/// pass changed the list, or changed pages in place: then only those pages are indexed again, with <see cref="Generation"/>, and
+/// <see cref="Reindexed"/> stays false), Done. A transition called from the wrong stage does nothing and returns false.</para>
 /// </summary>
 public sealed class HandbookBuildPlan
 {
@@ -54,8 +55,14 @@ public sealed class HandbookBuildPlan
     /// <summary>The generation of a re-index after other mods' patches changed the page list (<see cref="Generation"/> + 1).</summary>
     public long ReindexGeneration => Generation + 1;
 
-    /// <summary>Whether the current build re-indexed its pages after the foreign pass.</summary>
+    /// <summary>Whether the current build re-indexed its whole page list after the foreign pass changed it.</summary>
     public bool Reindexed { get; private set; }
+
+    /// <summary>
+    /// Whether the current build's Reindex stage re-indexes only the pages the foreign pass changed in place (the list itself is
+    /// unchanged): their entries get <see cref="Generation"/>, like every other entry of the build.
+    /// </summary>
+    public bool PartialReindex { get; private set; }
 
     /// <summary>The generation the finished build's entries carry (older ones are deleted when it finishes).</summary>
     public long FinalGeneration => Reindexed ? ReindexGeneration : Generation;
@@ -132,6 +139,7 @@ public sealed class HandbookBuildPlan
         BuildId++;
         Generation = Generation == 0 ? 1 : Generation + 2;
         Reindexed = false;
+        PartialReindex = false;
         Incomplete = false;
         FromCache = false;
         ComponentsFinished();
@@ -171,13 +179,21 @@ public sealed class HandbookBuildPlan
         => Move(HandbookBuildStage.ItemPages, runForeignPass ? HandbookBuildStage.ForeignPages : HandbookBuildStage.Done);
 
     /// <summary>The foreign pass finished: a re-index when it <paramref name="changedList"/>, else finished.</summary>
-    public bool ForeignPagesDone(bool changedList)
+    public bool ForeignPagesDone(bool changedList) => ForeignPagesDone(changedList, changedPages: false);
+
+    /// <summary>
+    /// The foreign pass finished: a full re-index (<see cref="Reindexed"/>) when it <paramref name="changedList"/>; else a partial one
+    /// (<see cref="PartialReindex"/>) of the pages it changed in place when <paramref name="changedPages"/>; else finished.
+    /// </summary>
+    public bool ForeignPagesDone(bool changedList, bool changedPages)
     {
-        if (!Move(HandbookBuildStage.ForeignPages, changedList ? HandbookBuildStage.Reindex : HandbookBuildStage.Done))
+        bool reindex = changedList || changedPages;
+        if (!Move(HandbookBuildStage.ForeignPages, reindex ? HandbookBuildStage.Reindex : HandbookBuildStage.Done))
         {
             return false;
         }
         Reindexed = changedList;
+        PartialReindex = !changedList && changedPages;
         return true;
     }
 

@@ -28,6 +28,9 @@ internal sealed class HandbookGroupHeaderRow : IFlatListItem
     /// <summary>The group this row heads.</summary>
     public HandbookTier Tier { get; }
 
+    /// <summary>The label it shows.</summary>
+    public string Label => label;
+
     /// <summary>The anchor key of the row (never a page code: page codes have no control characters).</summary>
     public string Key => "\u0001group:" + HandbookTierCodes.Code(Tier);
 

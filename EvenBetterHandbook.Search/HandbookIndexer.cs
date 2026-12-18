@@ -30,10 +30,11 @@ public sealed class HandbookIndexer : IDisposable
         Clear,
         Milestone,
         PatchComponents,
+        Patch,
     }
 
     private sealed record Work(WorkKind Kind, HandbookEntry[]? Entries, long Generation, HandbookSearchPhase Phase,
-        Func<string, string?>? Components = null);
+        Func<string, string?>? Components = null, Func<HandbookEntry, HandbookEntry?>? Patcher = null, string[]? Keys = null);
 
     private readonly BlockingCollection<Work> queue = new(new ConcurrentQueue<Work>());
     private readonly CancellationTokenSource stop = new();
@@ -104,6 +105,17 @@ public sealed class HandbookIndexer : IDisposable
     {
         ArgumentNullException.ThrowIfNull(componentsFor);
         return Add(new Work(WorkKind.PatchComponents, null, 0, default, componentsFor));
+    }
+
+    /// <summary>
+    /// Queues <see cref="HandbookIndex.Patch"/>(<paramref name="patch"/>, <paramref name="keys"/>, copied now; null: every entry): when the
+    /// worker reaches it, each listed entry is replaced by the patched one (generation kept) where it changed. The patch runs on the
+    /// worker thread, over the entry the index holds then (so an upsert queued before it is not undone).
+    /// </summary>
+    public bool EnqueuePatch(Func<HandbookEntry, HandbookEntry?> patch, IEnumerable<string>? keys)
+    {
+        ArgumentNullException.ThrowIfNull(patch);
+        return Add(new Work(WorkKind.Patch, null, 0, default, Patcher: patch, Keys: keys?.ToArray()));
     }
 
     /// <summary>Queues <see cref="HandbookIndex.Clear"/>.</summary>
@@ -206,6 +218,9 @@ public sealed class HandbookIndexer : IDisposable
                     break;
                 case WorkKind.PatchComponents:
                     Index.PatchComponents(work.Components!);
+                    break;
+                case WorkKind.Patch:
+                    Index.Patch(work.Patcher!, work.Keys);
                     break;
                 case WorkKind.Milestone:
                     Index.Refresh();

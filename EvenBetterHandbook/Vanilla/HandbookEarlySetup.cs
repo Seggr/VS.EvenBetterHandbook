@@ -59,11 +59,23 @@ internal static class HandbookEarlySetup
 
     /// <summary>
     /// Runs the early step in vanilla's slot unless it already ran this round. A failure is logged and leaves the round open (the
-    /// session start runs the step again and falls back to vanilla if it fails there too). Never throws.
+    /// session start runs the step again and falls back to vanilla if it fails there too). Then (also after a failure) installs the
+    /// compat stand-in into vanilla's <c>dialog</c> field, where vanilla constructs its dialog, so LevelFinalize subscribers between
+    /// vanilla's slot and EvenBetterHandbook's own handler never see a null dialog. Never throws.
     /// </summary>
     public static void RunInVanillaSlot(string how)
     {
-        if (capi is not { } api || system is not { } handbook || !round.TryClaim())
+        if (capi is not { } api || system is not { } handbook)
+        {
+            return;
+        }
+        RunEarlyStep(api, handbook, how);
+        Runtime.HandbookRuntime.Current?.InstallStandIn();
+    }
+
+    private static void RunEarlyStep(ICoreClientAPI api, ModSystemSurvivalHandbook handbook, string how)
+    {
+        if (!round.TryClaim())
         {
             return;
         }

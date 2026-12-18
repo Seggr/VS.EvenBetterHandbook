@@ -44,6 +44,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     private (HandbookBuildStatusKind, HandbookBuildStage, int, int, int, int, int) statusSeen;
     private readonly HandbookIndexCache? cache;
     private long cacheWrittenForBuild;
+    private long readyRaisedForBuild;
 
     public HandbookSession(HandbookRuntime runtime, ICoreClientAPI capi, ILogger logger, HandbookConfig config, ModSystemSurvivalHandbook system,
         Harmony harmony, HandbookOnceLog once)
@@ -125,6 +126,12 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         Builder.StartBuild(LoadCustomPages(), stacks ?? Array.Empty<ItemStack>());
         Revision++;
     }
+
+    /// <summary>Re-reads the custom pages and re-indexes the changed ones (<see cref="HandbookBuilder.RefreshCustomPages"/>). Main thread.</summary>
+    public int RefreshCustomPages() => disposed ? 0 : Builder.RefreshCustomPages();
+
+    /// <summary>Re-reads and re-indexes the pages of <paramref name="pageCodes"/> (<see cref="HandbookBuilder.RefreshPages"/>). Main thread.</summary>
+    public int RefreshPages(IEnumerable<string?> pageCodes) => disposed ? 0 : Builder.RefreshPages(pageCodes);
 
     /// <summary>
     /// Vanilla <c>GuiDialogSurvivalHandbook.initCustomPages</c>: the <c>config/handbook</c> text pages ordered by asset location,
@@ -233,6 +240,22 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     /// </summary>
     public (List<(HandbookTier Tier, List<GuiHandbookPage> Pages)> Groups, int Total) SearchGroups(string? text, string? tab, string? itemCategory,
         HandbookSearchScope scope, int max)
+        => SearchGroups(text, tab, itemCategory, scope, null, max);
+
+    /// <summary>
+    /// <see cref="SearchGroups(string?, string?, string?, HandbookSearchScope, int)"/> for a scope code: a built-in scope
+    /// (<see cref="HandbookSearchScopes"/>; null, empty and unknown codes: Everything) or a registered custom scope (API contract 3,
+    /// <c>RegisterSearchScope</c>: only each page's text for it is searched, groups Tutorials and <see cref="HandbookTier.Scope"/>). Main
+    /// thread.
+    /// </summary>
+    public (List<(HandbookTier Tier, List<GuiHandbookPage> Pages)> Groups, int Total) SearchGroups(string? text, string? tab, string? itemCategory,
+        string? scopeCode, int max)
+        => HandbookExtensions.HasScope(scopeCode)
+            ? SearchGroups(text, tab, itemCategory, HandbookSearchScope.All, scopeCode, max)
+            : SearchGroups(text, tab, itemCategory, HandbookSearchScopes.Parse(scopeCode), null, max);
+
+    private (List<(HandbookTier Tier, List<GuiHandbookPage> Pages)> Groups, int Total) SearchGroups(string? text, string? tab, string? itemCategory,
+        HandbookSearchScope scope, string? customScope, int max)
     {
         text ??= "";
         string? filter = string.IsNullOrEmpty(itemCategory) || !HandbookItemCategories.AppliesTo(tab) ? null : itemCategory;
@@ -267,7 +290,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         {
             query = new HandbookQuery { Text = text, CategoryCode = tab, ItemCategory = filter };
         }
-        List<HandbookTierGroup> tiers = Indexer.Index.SearchTiers(query, scope);
+        List<HandbookTierGroup> tiers = customScope is null ? Indexer.Index.SearchTiers(query, scope) : Indexer.Index.SearchScope(query, customScope);
         return HandbookTiers.Take(tiers.Select(g => (g.Tier, g.Hits.Select(h => h.Key))), Pages.Get, max);
     }
 
@@ -278,11 +301,15 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     /// The categories of the category filter: first the item categories (creative tab codes) that have item pages in this world now,
     /// with their localized names (<c>tabname-{code}</c>, else the code), sorted by name; then one mod category (<c>"mod:" + modid</c>,
     /// <see cref="HandbookModCategories"/>) per non-vanilla page domain among the pages that exist now, labelled <c>"Mod: {name}"</c>
-    /// (<see cref="ModCategoryLabel"/>), sorted by mod name. Recomputed when the session changed. Main thread.
+    /// (<see cref="ModCategoryLabel"/>), sorted by mod name; then the custom categories other mods registered (API contract 3,
+    /// <c>RegisterCategory</c>, <c>"custom:" + owner + ":" + code</c>) that contain a page that exists now, sorted by label. Pages hidden from
+    /// the lists (<see cref="HandbookEntry.ExcludedFromSearch"/>) count for none. Recomputed when the session changed or a category was
+    /// registered or disposed. Main thread.
     /// </summary>
     public IReadOnlyList<(string Code, string Label)> Categories()
     {
-        if (categoriesRevision == Revision && categoriesRevision >= 0)
+        long registered = HandbookExtensions.Categories.Revision;
+        if (categoriesRevision == Revision && categoriesRevision >= 0 && customCategoriesRevision == registered)
         {
             return categories;
         }
@@ -290,14 +317,65 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         List<string> codes = HandbookItemCategories.Codes(entries, Pages.Knows);
         List<(string Code, string Label)> list = HandbookItemCategories.Sorted(codes, TabName);
         list.AddRange(HandbookModCategories.Sorted(HandbookModCategories.Domains(entries, Pages.Knows), ModName, ModLabel));
+        List<(string Code, string Label)> custom = HandbookExtensions.CategoryList();
+        if (custom.Count > 0)
+        {
+            var used = new HashSet<string>(HandbookCustomCategories.WithPages(custom.Select(c => c.Code), entries, Pages.Knows), StringComparer.Ordinal);
+            list.AddRange(HandbookCustomCategories.Sorted(custom.Where(c => used.Contains(c.Code)).Select(c => (c.Code, CustomLabel(c.Label, c.Code)))));
+        }
         categories = list;
         categoriesRevision = Revision;
+        customCategoriesRevision = registered;
         return categories;
     }
 
-    /// <summary>The label of a category code: a mod category's <c>"Mod: {name}"</c>, else the creative tab name (<see cref="TabName"/>).</summary>
+    private long customCategoriesRevision = -1;
+
+    /// <summary>
+    /// The label of a category code: a mod category's <c>"Mod: {name}"</c>, a custom category's registered label, else the creative tab name
+    /// (<see cref="TabName"/>).
+    /// </summary>
     public string CategoryLabel(string code)
-        => HandbookModCategories.TryParse(code, out string modId) ? ModCategoryLabel(modId) : TabName(code);
+    {
+        if (HandbookModCategories.TryParse(code, out string modId))
+        {
+            return ModCategoryLabel(modId);
+        }
+        if (HandbookCustomCodes.IsCustom(code))
+        {
+            foreach ((string custom, string label) in HandbookExtensions.CategoryList())
+            {
+                if (string.Equals(custom, code, StringComparison.Ordinal))
+                {
+                    return CustomLabel(label, code);
+                }
+            }
+            return code;
+        }
+        return TabName(code);
+    }
+
+    /// <summary>
+    /// The search scopes: the built-in ones (<see cref="HandbookSearchScopes.Ordered"/>, localized) then the custom ones other mods
+    /// registered (API contract 3, <c>RegisterSearchScope</c>), in registration order. Works without pages. Main thread.
+    /// </summary>
+    public static List<(string Code, string Label)> SearchScopes()
+    {
+        var list = new List<(string Code, string Label)>();
+        foreach (HandbookSearchScope scope in HandbookSearchScopes.Ordered)
+        {
+            list.Add((HandbookSearchScopes.Code(scope), Lang.Get(HandbookSearchScopes.LangKey(scope))));
+        }
+        foreach ((string code, string label) in HandbookExtensions.ScopeList())
+        {
+            list.Add((code, CustomLabel(label, code)));
+        }
+        return list;
+    }
+
+    /// <summary>A registered label: <c>"@langkey"</c> translated (<see cref="HandbookCustomCodes.Label"/>), blank: the code.</summary>
+    public static string CustomLabel(string? raw, string code)
+        => HandbookCustomCodes.Label(raw, key => Lang.HasTranslation(key) ? Lang.Get(key) : null, code);
 
     /// <summary>The label of the mod category of <paramref name="modId"/>: <c>"Mod: {name}"</c> (name: <see cref="ModName"/>, else the id).</summary>
     public string ModCategoryLabel(string modId) => ModLabel(ModName(modId) is { Length: > 0 } name ? name : modId);
@@ -385,11 +463,13 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         }
         Builder.Step();
         long now = capi.ElapsedMilliseconds;
+        HandbookEvents.PollSearch(now);
         if (now - lastChangeCheckMs >= ChangeIntervalMs)
         {
             lastChangeCheckMs = now;
             CheckChanged();
             MaybeWriteCache();
+            MaybeSyncStandIn(now);
         }
         if (Pages.RetiredCount > 0 && now - lastFlushMs >= FlushIntervalMs)
         {
@@ -412,6 +492,12 @@ internal sealed class HandbookSession : IRenderer, IDisposable
                 Revision++;
                 runtime.NotifyChanged(); // also moves the status revision
             }
+            // The public API's Ready event: once per build, when its status first reads complete (ready or incomplete).
+            if (HandbookBuildStatus.IsComplete(kind) && plan.Stage == HandbookBuildStage.Done && plan.BuildId != readyRaisedForBuild)
+            {
+                readyRaisedForBuild = plan.BuildId;
+                HandbookEvents.RaiseReady();
+            }
             // What the status line shows (HandbookText.Status) without a content change, e.g. the component scan's progress: only the
             // status revision moves, so windows refresh their status line without re-filtering.
             var statusNow = (kind, plan.Stage, plan.Done, plan.Total, plan.ComponentsDone, plan.ComponentsTotal, status.IndexedCount);
@@ -426,6 +512,22 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             logger.VerboseDebug("[EvenBetterHandbook] change check failed: {0}", ex.Message);
         }
     }
+
+    /// <summary>
+    /// Mirrors the page list into the compat stand-in's vanilla fields (<see cref="HandbookRuntime.SyncStandIn"/>) when the pages changed:
+    /// at once when the build stopped or started running, else at most every <see cref="StandInSyncIntervalMs"/> ms while it runs
+    /// (stubs are swapped for item pages thousands of times per build).
+    /// </summary>
+    private void MaybeSyncStandIn(long now)
+    {
+        if (standInSync.ShouldSync(Pages.Revision, Builder.Plan.IsBuilding, now))
+        {
+            runtime.SyncStandIn();
+        }
+    }
+
+    private const long StandInSyncIntervalMs = 2000;
+    private readonly HandbookSyncThrottle standInSync = new(StandInSyncIntervalMs);
 
     /// <summary>
     /// Once per build that reached "ready" (finished, not settled after a failure, the index caught up): writes the index cache of this

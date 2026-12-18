@@ -8,7 +8,9 @@ namespace EvenBetterHandbook.Search;
 /// The item category filter (pure), with BetterUIX's handbook category filter semantics (<c>UixHandbookCategoryFilter</c>): a category
 /// is a creative inventory tab code; it narrows the item pages to those listing it and keeps every page whose tabs are not known (guides,
 /// tutorials, recipe pages, mod pages), so the filter never hides a page it cannot classify. The same filter also takes the mod
-/// categories (<c>"mod:" + modid</c>, <see cref="HandbookModCategories"/>), which keep only that mod's pages, of every kind.
+/// categories (<c>"mod:" + modid</c>, <see cref="HandbookModCategories"/>), which keep only that mod's pages, of every kind, and the
+/// custom categories other mods register (<c>"custom:" + owner + ":" + code</c>, <see cref="HandbookCustomCategories"/>), which keep only
+/// the pages they contain.
 /// </summary>
 public static class HandbookItemCategories
 {
@@ -18,7 +20,9 @@ public static class HandbookItemCategories
     /// <summary>
     /// Whether <paramref name="entry"/> stays under the category <paramref name="category"/>: always without a category (null or empty);
     /// under a mod category (<c>"mod:" + modid</c>) only when the page's <see cref="HandbookEntry.Domain"/> is that mod id
-    /// (<see cref="HandbookModCategories.Keeps"/>, every page kind); under an item category always for pages that are not item pages
+    /// (<see cref="HandbookModCategories.Keeps"/>, every page kind); under a custom category (<c>"custom:" + owner + ":" + code</c>) only
+    /// when the page lists it (<see cref="HandbookCustomCategories.Keeps"/>, every page kind); under an item category always for pages
+    /// that are not item pages
     /// (<see cref="HandbookEntry.IsItemPage"/> false), an item page when one of its <see cref="HandbookEntry.CreativeTabs"/> is the
     /// category (ordinal).
     /// </summary>
@@ -28,6 +32,10 @@ public static class HandbookItemCategories
         if (HandbookModCategories.TryParse(category, out string modId))
         {
             return HandbookModCategories.Keeps(entry, modId);
+        }
+        if (EvenBetterHandbook.Core.HandbookCustomCodes.IsCustom(category))
+        {
+            return HandbookCustomCategories.Keeps(entry, category!);
         }
         if (string.IsNullOrEmpty(category) || !entry.IsItemPage)
         {
@@ -45,7 +53,7 @@ public static class HandbookItemCategories
 
     /// <summary>
     /// The item categories that have pages: the distinct non-empty creative tab codes (ordinal) of the non-duplicate item pages among
-    /// <paramref name="entries"/>, in first-seen order. <paramref name="exists"/> (optional) limits it to pages that exist now.
+    /// <paramref name="entries"/> that are not hidden (<see cref="HandbookEntry.ExcludedFromSearch"/>), in first-seen order. <paramref name="exists"/> (optional) limits it to pages that exist now.
     /// </summary>
     public static List<string> Codes(IEnumerable<HandbookEntry> entries, Func<string, bool>? exists = null)
     {
@@ -54,7 +62,7 @@ public static class HandbookItemCategories
         var codes = new List<string>();
         foreach (HandbookEntry entry in entries)
         {
-            if (entry is null || !entry.IsItemPage || entry.IsDuplicate || (exists is not null && !exists(entry.Key)))
+            if (entry is null || !entry.IsItemPage || entry.IsDuplicate || entry.ExcludedFromSearch || (exists is not null && !exists(entry.Key)))
             {
                 continue;
             }
@@ -99,13 +107,13 @@ public static class HandbookItemCategories
         => tabCode is null || tabCode == HandbookTabs.Stack || tabCode == HandbookTabs.Guide || tabCode == HandbookTabs.Bookmarks;
 
     /// <summary>
-    /// Whether a category filter UI shows the entry <paramref name="code"/> on the tab <paramref name="tabCode"/>: "all" (null or empty)
-    /// and the mod categories always; an item category everywhere but on Guides (<see cref="HandbookTabs.Guide"/>, ordinal), where it
+    /// Whether a category filter UI shows the entry <paramref name="code"/> on the tab <paramref name="tabCode"/>: "all" (null or empty),
+    /// the mod categories and the custom categories always; an item category everywhere but on Guides (<see cref="HandbookTabs.Guide"/>, ordinal), where it
     /// would keep every page. A UI rule only: <see cref="Keeps"/> and the category list (<c>GetCategories</c>) do not change per tab, and
     /// on the tabs the filter does not apply to (<see cref="AppliesTo"/> false) everything stays listed (the control is disabled there).
     /// </summary>
     public static bool ShowsOn(string? tabCode, string? code)
-        => string.IsNullOrEmpty(code) || HandbookModCategories.IsModCategory(code)
+        => string.IsNullOrEmpty(code) || HandbookModCategories.IsModCategory(code) || EvenBetterHandbook.Core.HandbookCustomCodes.IsCustom(code)
             || !string.Equals(tabCode, HandbookTabs.Guide, StringComparison.Ordinal);
 
     /// <summary>

@@ -28,8 +28,10 @@
   "group-components": "Components",
   "group-body": "Body",
   "group-pages": "Pages",
+  "group-scope": "Matches",
   "category-all": "All categories",
   "category-mod": "Mod: {0}",
   "search-options": "Search options",
-  "search-placeholder-scoped": "Search: {0}"
+  "search-placeholder-scoped": "Search: {0}",
+  "inactive-patches": "EvenBetterHandbook replaces the vanilla handbook window, so these mods' changes to that window are inactive: {0}. Their other features are not affected (details in client-main.log; turn this notice off with NotifyInactivePatches in ModConfig/evenbetterhandbook.json)."
 }

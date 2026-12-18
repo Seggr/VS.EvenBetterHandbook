@@ -541,8 +541,13 @@ public sealed class HandbookTiersTests
     [Fact]
     public void TierOrderIsTheDisplayOrder()
     {
-        Assert.Equal(new[] { HandbookTier.Tutorials, HandbookTier.Title, HandbookTier.Components, HandbookTier.Body, HandbookTier.Pages },
-            Enum.GetValues<HandbookTier>());
+        // Scope (contract 3) is appended, keeping the earlier values: it only ever follows Tutorials (a custom scope search), and Pages
+        // only a browse, so the two never meet in one result.
+        Assert.Equal(new[]
+        {
+            HandbookTier.Tutorials, HandbookTier.Title, HandbookTier.Components, HandbookTier.Body, HandbookTier.Pages, HandbookTier.Scope,
+        }, Enum.GetValues<HandbookTier>());
+        Assert.Equal(4, (int)HandbookTier.Pages);
         string[] codes = Enum.GetValues<HandbookTier>().Select(HandbookTierCodes.Code).ToArray();
         Assert.Equal(codes.Length, codes.Distinct(StringComparer.Ordinal).Count());
     }

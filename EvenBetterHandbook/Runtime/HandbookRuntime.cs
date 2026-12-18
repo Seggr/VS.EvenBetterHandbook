@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using EvenBetterHandbook.Core;
 using EvenBetterHandbook.Deps;
 using EvenBetterHandbook.Ui;
@@ -22,7 +23,7 @@ namespace EvenBetterHandbook.Runtime;
 internal sealed class HandbookPresenter
 {
     public HandbookPresenter(string owner, System.Func<bool> isOpened, Action<string?> open, System.Func<string, bool> openPage,
-        Action<string> selectTab, Action close)
+        Action<string> selectTab, Action close, Action<string?, string?, string?, string?>? openSearch = null)
     {
         Owner = owner;
         IsOpened = isOpened;
@@ -30,7 +31,11 @@ internal sealed class HandbookPresenter
         OpenPage = openPage;
         SelectTab = selectTab;
         Close = close;
+        OpenSearch = openSearch;
     }
+
+    /// <summary>Contract 3: open with the full search state (query, tab, category, scope; null = keep), or null when not given.</summary>
+    public Action<string?, string?, string?, string?>? OpenSearch { get; }
 
     public string Owner { get; }
 
@@ -48,7 +53,8 @@ internal sealed class HandbookPresenter
 /// <summary>
 /// EvenBetterHandbook for one game session (created in the mod system's StartClientSide when the config enables it): switches the
 /// vanilla handbook build off (<see cref="HandbookSuppression"/>), takes over vanilla's hotkeys (<c>handbook</c> H,
-/// <c>selectionhandbook</c> Shift+H) and link protocols (<c>handbook://</c>, <c>handbooksearch://</c>), creates the world's
+/// <c>selectionhandbook</c> Shift+H) and link protocols (<c>handbook://</c>, <c>handbooksearch://</c>; another mod's handler registered
+/// there before is chained, see <see cref="Hook"/>), creates the world's
 /// <see cref="HandbookSession"/> at LevelFinalize (ended at LeftWorld / Dispose, replaced if LevelFinalize fires again), installs the
 /// compat stand-in (<see cref="HandbookStandInDialog"/>) and <c>.debug reloadhandbook</c>, and routes every open / page / tab / close
 /// request to the registered skin presenter or, without one, to the plain window, but only while a world session exists. If the
@@ -84,6 +90,13 @@ internal sealed class HandbookRuntime : IDisposable
     private readonly HandbookOnceLog once = new();
     private Action<LinkTextComponent>? previousHandbookLink;
     private Action<LinkTextComponent>? previousSearchLink;
+    private Action<LinkTextComponent>[] foreignHandbookLinks = Array.Empty<Action<LinkTextComponent>>();
+    private Action<LinkTextComponent>[] foreignSearchLinks = Array.Empty<Action<LinkTextComponent>>();
+    private ActionConsumable<KeyCombination>? previousHandbookHotkey;
+    private ActionConsumable<KeyCombination>? previousSelectionHotkey;
+    private ActionConsumable<KeyCombination>[] foreignHandbookHotkeys = Array.Empty<ActionConsumable<KeyCombination>>();
+    private ActionConsumable<KeyCombination>[] foreignSelectionHotkeys = Array.Empty<ActionConsumable<KeyCombination>>();
+    private HandbookModOwners? modOwners;
     private HandbookStandInDialog? standIn;
     private bool commandRegistered;
     private bool rebuildQueued;
@@ -107,14 +120,39 @@ internal sealed class HandbookRuntime : IDisposable
     /// <summary>The game session's client API.</summary>
     public ICoreClientAPI Api => capi;
 
+    /// <summary>EvenBetterHandbook's logger.</summary>
+    public ILogger Logger => logger;
+
+    /// <summary>The game's elapsed milliseconds (the clock of the debounced API events).</summary>
+    public long NowMs => capi.ElapsedMilliseconds;
+
+    /// <summary>"Name (modid)" of the mod whose assembly declares <paramref name="method"/>, else its assembly's name.</summary>
+    public string DescribeOwner(System.Reflection.MethodBase? method)
+    {
+        modOwners ??= new HandbookModOwners(capi);
+        return modOwners.Describe(method);
+    }
+
+    /// <summary>Drops every <see cref="Changed"/> subscription (end of the game session; subscribers subscribe again per session).</summary>
+    public static void ClearChanged()
+    {
+        lock (ChangedGate)
+        {
+            changed = null;
+        }
+    }
+
     /// <summary>The world's session (null before LevelFinalize, after leaving, or after a failed start).</summary>
     public HandbookSession? Session { get; private set; }
 
     /// <summary>The user's bookmarks (global, loaded on first use; they outlive the world's session).</summary>
     public HandbookBookmarkStore Bookmarks { get; }
 
-    /// <summary>Increments whenever the session, its content, the bookmarks or the presenter changed (the public API's Revision).</summary>
-    public long Revision { get; private set; }
+    /// <summary>
+    /// Increments whenever the session, its content, the bookmarks or the presenter changed (part of the public API's Revision).
+    /// Process-wide: it never restarts with a new game session, so it never decreases. Any thread.
+    /// </summary>
+    public static long Revision => Interlocked.Read(ref revisionCounter);
 
     /// <summary>Raised on the main thread whenever <see cref="Revision"/> changed. Handler exceptions are contained.</summary>
     public static event Action? Changed
@@ -179,13 +217,24 @@ internal sealed class HandbookRuntime : IDisposable
         return runtime;
     }
 
+    /// <summary>
+    /// Takes over the hotkeys and link protocols. What was registered before is kept: restored when EvenBetterHandbook steps aside, and,
+    /// where it is not vanilla's own handler (another mod registered its own, or wrapped vanilla's), named once in the log and chained
+    /// (<see cref="OnHotkey"/>, <see cref="OnLink"/>).
+    /// </summary>
     private void Hook()
     {
-        capi.Input.SetHotKeyHandler(HandbookHotkey, OnHotkey);
-        capi.Input.SetHotKeyHandler(SelectionHotkey, OnHotkey);
+        previousHandbookHotkey = capi.Input.GetHotKeyByCode(HandbookHotkey)?.Handler;
+        previousSelectionHotkey = capi.Input.GetHotKeyByCode(SelectionHotkey)?.Handler;
+        foreignHandbookHotkeys = ForeignHandlers(previousHandbookHotkey, "the '" + HandbookHotkey + "' hotkey");
+        foreignSelectionHotkeys = ForeignHandlers(previousSelectionHotkey, "the '" + SelectionHotkey + "' hotkey");
+        capi.Input.SetHotKeyHandler(HandbookHotkey, OnHandbookHotkey);
+        capi.Input.SetHotKeyHandler(SelectionHotkey, OnSelectionHotkey);
         Dictionary<string, Action<LinkTextComponent>> protocols = capi.LinkProtocols;
         protocols.TryGetValue(HandbookLink.PageProtocol, out previousHandbookLink);
         protocols.TryGetValue(HandbookLink.SearchProtocol, out previousSearchLink);
+        foreignHandbookLinks = ForeignHandlers(previousHandbookLink, "the " + HandbookLink.PageProtocol + ":// link protocol");
+        foreignSearchLinks = ForeignHandlers(previousSearchLink, "the " + HandbookLink.SearchProtocol + ":// link protocol");
         capi.RegisterLinkProtocol(HandbookLink.PageProtocol, OnLink);
         capi.RegisterLinkProtocol(HandbookLink.SearchProtocol, OnLink);
         capi.Event.LevelFinalize += OnLevelFinalize;
@@ -202,15 +251,115 @@ internal sealed class HandbookRuntime : IDisposable
             capi.Event.LevelFinalize -= OnLevelFinalize;
             capi.Event.LeftWorld -= OnLeftWorld;
             capi.Event.HotkeysChanged -= OnHotkeysChanged;
-            ActionConsumable<KeyCombination> vanilla = VanillaHandbook.HotkeyHandler(system);
-            capi.Input.SetHotKeyHandler(HandbookHotkey, vanilla);
-            capi.Input.SetHotKeyHandler(SelectionHotkey, vanilla);
+            RestoreHotkeys();
             RestoreLinkProtocols();
         }
         catch (Exception ex)
         {
             logger.Warning("[EvenBetterHandbook] restoring the vanilla handbook hotkeys / links failed: {0}", ex.Message);
         }
+    }
+
+    /// <summary>
+    /// The hotkey handlers EvenBetterHandbook replaced come back: what was registered before (vanilla's, or another mod's wrapper), or
+    /// vanilla's when there was none.
+    /// </summary>
+    private void RestoreHotkeys()
+    {
+        ActionConsumable<KeyCombination> vanilla = VanillaHandbook.HotkeyHandler(system);
+        capi.Input.SetHotKeyHandler(HandbookHotkey, previousHandbookHotkey ?? vanilla);
+        capi.Input.SetHotKeyHandler(SelectionHotkey, previousSelectionHotkey ?? vanilla);
+    }
+
+    // ---------- other mods' hotkey / link handlers ----------
+
+    /// <summary>
+    /// The handlers in <paramref name="previous"/>'s invocation list that are neither vanilla's (a method of
+    /// <see cref="ModSystemSurvivalHandbook"/>, or bound to vanilla's handbook mod system or a handbook dialog, e.g. a dialog's hotkey
+    /// toggle) nor EvenBetterHandbook's own. Each one is named once per session in the log (Notification: the other mod did nothing
+    /// wrong). Never throws.
+    /// </summary>
+    private T[] ForeignHandlers<T>(T? previous, string what) where T : Delegate
+    {
+        if (previous is null)
+        {
+            return Array.Empty<T>();
+        }
+        try
+        {
+            T[] foreign = HandbookInvocationList.Unknown(Array.ConvertAll(previous.GetInvocationList(), d => (T?)d), IsKnownHandler);
+            foreach (T handler in foreign)
+            {
+                modOwners ??= new HandbookModOwners(capi);
+                string owner = modOwners.Describe(handler.Method);
+                if (once.First("foreign-handler|" + what + "|" + owner))
+                {
+                    logger.Notification("[EvenBetterHandbook] {0} has its own handler for {1} ({2}), registered before EvenBetterHandbook took {1} over; EvenBetterHandbook {3} (not an error).",
+                        owner, what, HandbookModOwners.MethodName(handler.Method), typeof(T) == typeof(ActionConsumable<KeyCombination>)
+                            ? "calls it first and opens its own handbook only when it does not handle the key"
+                            : "follows the links it can (tabs, searches, pages it has) and passes every other link to it");
+                }
+            }
+            return foreign;
+        }
+        catch (Exception ex)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] inspecting the previous handler of {0} failed: {1}", what, ex.Message);
+            return Array.Empty<T>();
+        }
+    }
+
+    private static bool IsKnownHandler(Delegate d)
+    {
+        Type? type = d.Method.DeclaringType;
+        return type == typeof(ModSystemSurvivalHandbook)
+            || d.Target is ModSystemSurvivalHandbook or GuiDialogHandbook
+            || type?.Assembly == typeof(HandbookRuntime).Assembly;
+    }
+
+    /// <summary>Calls other mods' link handlers (see <see cref="ForeignHandlers{T}"/>), containing their exceptions (logged once each).</summary>
+    private void CallForeign(Action<LinkTextComponent>[] handlers, LinkTextComponent comp)
+    {
+        foreach (Action<LinkTextComponent> handler in handlers)
+        {
+            try
+            {
+                handler(comp);
+            }
+            catch (Exception ex)
+            {
+                if (once.First("foreign-link-failed|" + HandbookModOwners.MethodName(handler.Method)))
+                {
+                    logger.Error("[EvenBetterHandbook] another mod's handbook link handler ({0}) failed: {1}", HandbookModOwners.MethodName(handler.Method), ex);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Calls other mods' hotkey handlers in order until one handles the key (returns true), containing their exceptions (logged once
+    /// each). Returns whether one handled it.
+    /// </summary>
+    private bool CallForeign(ActionConsumable<KeyCombination>[] handlers, KeyCombination key)
+    {
+        foreach (ActionConsumable<KeyCombination> handler in handlers)
+        {
+            try
+            {
+                if (handler(key))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (once.First("foreign-hotkey-failed|" + HandbookModOwners.MethodName(handler.Method)))
+                {
+                    logger.Error("[EvenBetterHandbook] another mod's handbook hotkey handler ({0}) failed: {1}", HandbookModOwners.MethodName(handler.Method), ex);
+                }
+            }
+        }
+        return false;
     }
 
     // ---------- session ----------
@@ -223,6 +372,7 @@ internal sealed class HandbookRuntime : IDisposable
         }
         // A second LevelFinalize must not leave the first session's thread, renderer and pages behind.
         EndSession();
+        HandbookEvents.ResetSearch();
         try
         {
             Session = CreateSession();
@@ -242,12 +392,51 @@ internal sealed class HandbookRuntime : IDisposable
             FallBackToVanilla();
             return;
         }
+        // Normally installed already in vanilla's LevelFinalize slot (HandbookEarlySetup); not when vanilla's handler was not subscribed.
         InstallStandIn();
+        SyncStandIn();
         RegisterReloadCommand();
         BetterHandbookCompat.OnHandbookBuilt(capi, logger, once);
         HandbookPatchReport.Log(logger, once, config.RunForeignPagePatches);
+        NotifyInactivePatches();
         NotifyChanged();
     }
+
+    /// <summary>
+    /// Once per game session (config <c>NotifyInactivePatches</c>, default on): a chat line naming the mods whose patches on the vanilla
+    /// handbook window do nothing under EvenBetterHandbook (<see cref="HandbookPatchReport.InactiveWindowPatchOwners"/>), a few seconds
+    /// after LevelFinalize so it lands in the chat the player sees. Never throws.
+    /// </summary>
+    private void NotifyInactivePatches()
+    {
+        if (!config.NotifyInactivePatches || !once.First("inactive-patches-chat"))
+        {
+            return;
+        }
+        try
+        {
+            modOwners ??= new HandbookModOwners(capi);
+            IReadOnlyList<string> mods = HandbookPatchReport.InactiveWindowPatchOwners(modOwners);
+            if (mods.Count == 0)
+            {
+                return;
+            }
+            string message = HandbookText.L("inactive-patches", string.Join(", ", mods));
+            capi.World.RegisterCallback(_ =>
+            {
+                if (!disposed && !fellBack)
+                {
+                    capi.ShowChatMessage(message);
+                }
+            }, InactivePatchNoticeDelayMs);
+        }
+        catch (Exception ex)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] the inactive patch notice failed: {0}", ex.Message);
+        }
+    }
+
+    private const int InactivePatchNoticeDelayMs = 3000;
 
     /// <summary>Separate and never inlined: the place that JIT-compiles against the Lucene-backed types.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -271,6 +460,7 @@ internal sealed class HandbookRuntime : IDisposable
         {
             // While the session still exists (the presenter's close may ask the API), before its pages are disposed.
             ClosePresenterForSessionEnd();
+            ClearStandInPages();
             Session = null;
             try
             {
@@ -319,15 +509,19 @@ internal sealed class HandbookRuntime : IDisposable
         NotifyChanged();
     }
 
-    private void InstallStandIn()
+    /// <summary>
+    /// Puts the compat stand-in into vanilla's <c>dialog</c> field (once per game session; from vanilla's LevelFinalize slot through
+    /// <see cref="HandbookEarlySetup"/>, else from EvenBetterHandbook's own LevelFinalize handler). Main thread. Never throws.
+    /// </summary>
+    public void InstallStandIn()
     {
-        if (standIn is not null)
+        if (standIn is not null || disposed || fellBack)
         {
             return;
         }
         try
         {
-            standIn = new HandbookStandInDialog(capi, this);
+            standIn = new HandbookStandInDialog(capi, this, logger);
             VanillaHandbook.SetDialog(system, standIn);
             // Only so the tutorial pages, which close "the first loaded GuiDialogSurvivalHandbook", find it. Once per game session is
             // enough: LeftWorld does not touch the loaded dialogs (the game's GuiManager disposes them all when the client is destroyed
@@ -337,6 +531,41 @@ internal sealed class HandbookRuntime : IDisposable
         catch (Exception ex)
         {
             logger.Warning("[EvenBetterHandbook] the compat stand-in for vanilla's handbook dialog could not be installed; mods that open the vanilla dialog directly will not reach the handbook: {0}", ex);
+        }
+    }
+
+    /// <summary>
+    /// Mirrors the session's page list into the stand-in's vanilla fields (<see cref="HandbookStandInDialog.SetPages"/>) for code that
+    /// reads them by reflection. Called after the session started and by the session when its pages changed. Main thread. Never throws.
+    /// </summary>
+    public void SyncStandIn()
+    {
+        if (standIn is not { } dialog || Session is not { } session)
+        {
+            return;
+        }
+        try
+        {
+            dialog.SetPages(session.Pages.AllPages(), session.Pages.CustomCategories, session.Builder.Plan.IsBuilding);
+        }
+        catch (Exception ex)
+        {
+            if (once.First("standin-sync-failed"))
+            {
+                logger.Warning("[EvenBetterHandbook] filling the compat stand-in's page lists failed; mods reading the vanilla dialog's pages see an incomplete list: {0}", ex);
+            }
+        }
+    }
+
+    private void ClearStandInPages()
+    {
+        try
+        {
+            standIn?.ClearPages();
+        }
+        catch (Exception ex)
+        {
+            logger.VerboseDebug("[EvenBetterHandbook] emptying the compat stand-in's page lists failed: {0}", ex.Message);
         }
     }
 
@@ -405,9 +634,7 @@ internal sealed class HandbookRuntime : IDisposable
         RemoveStandIn();
         try
         {
-            ActionConsumable<KeyCombination> vanilla = VanillaHandbook.HotkeyHandler(system);
-            capi.Input.SetHotKeyHandler(HandbookHotkey, vanilla);
-            capi.Input.SetHotKeyHandler(SelectionHotkey, vanilla);
+            RestoreHotkeys();
             RestoreLinkProtocols();
             HandbookSuppression.Restore(capi, system, logger);
         }
@@ -610,9 +837,21 @@ internal sealed class HandbookRuntime : IDisposable
     /// <summary>Opens the handbook; with <paramref name="searchText"/> it also searches (vanilla <c>Search</c>).</summary>
     public void Open(string? searchText)
     {
-        if (Presenter is { } p && Call(p, () => { p.Open(searchText); return true; }, false))
+        RefreshDynamicPages();
+        if (Presenter is { } p)
         {
-            return;
+            HandbookEvents.BeginRouting();
+            bool ok = Call(p, () => { p.Open(searchText); return true; }, false);
+            (_, bool reported) = HandbookEvents.EndRouting();
+            if (ok)
+            {
+                if (searchText is not null && !reported)
+                {
+                    // Vanilla's Search: every category (the Everything tab); the rest is the skin's.
+                    HandbookEvents.ObserveSearch(new HandbookSearchState(searchText, null, null, null), NowMs, immediate: true);
+                }
+                return;
+            }
         }
         if (Plain() is not { } dialog)
         {
@@ -631,11 +870,19 @@ internal sealed class HandbookRuntime : IDisposable
     /// <summary>Opens the handbook at <paramref name="pageCode"/>. False when the page is unknown (the window still opens).</summary>
     public bool OpenPage(string pageCode)
     {
+        RefreshDynamicPages();
         if (Presenter is { } p)
         {
             bool ok = false;
-            if (Call(p, () => { ok = p.OpenPage(pageCode); return true; }, false))
+            HandbookEvents.BeginRouting();
+            bool called = Call(p, () => { ok = p.OpenPage(pageCode); return true; }, false);
+            (bool reported, _) = HandbookEvents.EndRouting();
+            if (called)
             {
+                if (ok && !reported)
+                {
+                    HandbookEvents.RaisePageOpened(pageCode);
+                }
                 return ok;
             }
         }
@@ -650,9 +897,70 @@ internal sealed class HandbookRuntime : IDisposable
         return dialog.OpenDetailPageFor(pageCode);
     }
 
+    /// <summary>
+    /// Opens the handbook and searches with the full state (public API contract 3): <paramref name="query"/> (null: keep the text),
+    /// <paramref name="tab"/> (null: keep; "": Everything), <paramref name="category"/> (null: keep; "": no filter), <paramref name="scope"/>
+    /// (null: keep; "": the default scope). A presenter registered with <c>openSearch</c> gets all four; one without gets
+    /// <c>open(query)</c> then <c>selectTab(tab)</c> (category and scope are left out, debug log). The plain window applies them all
+    /// (invalid codes ignored, debug log). Raises SearchChanged once (the plain window or the presenter reports it, else from the
+    /// arguments). Main thread.
+    /// </summary>
+    public void OpenSearch(string? query, string? tab, string? category, string? scope)
+    {
+        RefreshDynamicPages();
+        if (Presenter is { } p)
+        {
+            HandbookEvents.BeginRouting();
+            bool ok;
+            if (p.OpenSearch is { } openSearch)
+            {
+                ok = Call(p, () => { openSearch(query, tab, category, scope); return true; }, false);
+            }
+            else
+            {
+                ok = Call(p, () =>
+                {
+                    p.Open(query);
+                    if (!string.IsNullOrEmpty(tab))
+                    {
+                        p.SelectTab(tab);
+                    }
+                    return true;
+                }, false);
+                if (ok && (category is not null || scope is not null || tab is ""))
+                {
+                    logger.VerboseDebug("[EvenBetterHandbook] the handbook presenter of {0} takes no full search state (registered without openSearch); the category / scope / Everything tab of this search are left out.",
+                        p.Owner);
+                }
+            }
+            (_, bool reported) = HandbookEvents.EndRouting();
+            if (ok)
+            {
+                if (!reported)
+                {
+                    HandbookEvents.ObserveSearch(new HandbookSearchState(query ?? "", NullIfEmpty(tab), NullIfEmpty(category), NullIfEmpty(scope)),
+                        NowMs, immediate: true);
+                }
+                return;
+            }
+        }
+        if (Plain() is not { } dialog)
+        {
+            return;
+        }
+        if (!dialog.IsOpened())
+        {
+            dialog.TryOpen();
+        }
+        dialog.OpenSearch(query, tab, category, scope);
+    }
+
+    private static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
+
     /// <summary>Opens the handbook on the category tab <paramref name="categoryCode"/>.</summary>
     public void SelectTab(string categoryCode)
     {
+        RefreshDynamicPages();
         if (Presenter is { } p && Call(p, () => { p.SelectTab(categoryCode); return true; }, false))
         {
             return;
@@ -681,11 +989,47 @@ internal sealed class HandbookRuntime : IDisposable
         }
     }
 
+    /// <summary>
+    /// Before the handbook opens (not while it is open): the session re-reads its custom pages and re-indexes those whose text,
+    /// category, duplicate flag, search weight or visibility changed since they were indexed (<see cref="HandbookSession.RefreshCustomPages"/>;
+    /// vanilla re-read every page on each search, EvenBetterHandbook indexes them once per build). Main thread. Never throws.
+    /// </summary>
+    private void RefreshDynamicPages()
+    {
+        if (Session is not { } session)
+        {
+            return;
+        }
+        try
+        {
+            if (!IsOpened())
+            {
+                session.RefreshCustomPages();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (once.First("refresh-custom-failed"))
+            {
+                logger.Warning("[EvenBetterHandbook] re-reading the custom handbook pages failed: {0}", ex);
+            }
+        }
+    }
+
     private PlainHandbookDialog? Plain()
     {
         if (Session is not { } session)
         {
-            capi.ShowChatMessage(HandbookText.L("unavailable"));
+            // Without a world session (before LevelFinalize, after leaving the world) opening does nothing, as the API says; only a
+            // runtime that failed (fell back to vanilla, or disposed) tells the player.
+            if (fellBack || disposed)
+            {
+                capi.ShowChatMessage(HandbookText.L("unavailable"));
+            }
+            else
+            {
+                logger.VerboseDebug("[EvenBetterHandbook] the handbook window was asked for without a world session; ignored.");
+            }
             return null;
         }
         return session.EnsureDialog();
@@ -710,13 +1054,38 @@ internal sealed class HandbookRuntime : IDisposable
         }
     }
 
+    private bool OnHandbookHotkey(KeyCombination key) => OnHotkey(foreignHandbookHotkeys, key);
+
+    private bool OnSelectionHotkey(KeyCombination key) => OnHotkey(foreignSelectionHotkeys, key);
+
     /// <summary>
     /// The <c>handbook</c> / <c>selectionhandbook</c> hotkeys (vanilla <c>OnSurvivalHandbookHotkey</c>): closes the open handbook, else
     /// opens it and, when an inventory slot with a stack is hovered (or, with Shift held, a block is targeted), opens that stack's page
     /// (falling back to the plain collectible's).
+    /// <para>
+    /// Precedence: another mod's handler that was registered for the hotkey before EvenBetterHandbook took it over (<paramref name="foreign"/>)
+    /// runs first; when it handles the key (returns true, or opens / closes the handbook), EvenBetterHandbook does nothing more. That keeps a mod that took the key
+    /// over working, and a wrapper that ends in vanilla's handler reaches EvenBetterHandbook through the stand-in dialog.
+    /// </para>
     /// </summary>
-    private bool OnHotkey(KeyCombination key)
+    private bool OnHotkey(ActionConsumable<KeyCombination>[] foreign, KeyCombination key)
     {
+        if (foreign.Length > 0)
+        {
+            bool wasOpen = Session?.Dialog?.IsOpened() ?? false;
+            bool wasAnyOpen = IsOpened();
+            bool handled = CallForeign(foreign, key);
+            // A handler that opened or closed the handbook but returned false handled the key too: toggling now would undo it.
+            if (handled || IsOpened() != wasAnyOpen)
+            {
+                // A wrapper that opened the handbook through vanilla's handler set the stand-in's ignoreNextKeyPress, not the window's.
+                if (!wasOpen && Session?.Dialog is { } opened && opened.IsOpened())
+                {
+                    opened.ignoreNextKeyPress = true;
+                }
+                return true;
+            }
+        }
         try
         {
             if (IsOpened())
@@ -752,11 +1121,26 @@ internal sealed class HandbookRuntime : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// The <c>handbook://</c> / <c>handbooksearch://</c> links. Precedence with another mod's handler registered for the protocol before
+    /// EvenBetterHandbook took it over: <see cref="HandbookLinkRouting.Route"/> (EvenBetterHandbook follows tab and search links and page
+    /// links to pages it has; the other mod's handler gets everything else).
+    /// </summary>
     private void OnLink(LinkTextComponent comp)
     {
         try
         {
             HandbookLink link = HandbookLink.Parse(comp?.Href);
+            Action<LinkTextComponent>[] foreign = link.Kind == HandbookLinkKind.Search
+                || (link.Kind == HandbookLinkKind.None && (comp?.Href?.StartsWith(HandbookLink.SearchProtocol + "://", StringComparison.OrdinalIgnoreCase) ?? false))
+                ? foreignSearchLinks
+                : foreignHandbookLinks;
+            bool known = link.Kind == HandbookLinkKind.Page && (Session?.Pages.Knows(link.Value) ?? false);
+            if (HandbookLinkRouting.Route(link, known, foreign.Length > 0) == HandbookLinkRoute.Foreign)
+            {
+                CallForeign(foreign, comp!);
+                return;
+            }
             switch (link.Kind)
             {
                 case HandbookLinkKind.Page:
@@ -764,6 +1148,9 @@ internal sealed class HandbookRuntime : IDisposable
                     break;
                 case HandbookLinkKind.Tab:
                     SelectTab(link.Value);
+                    break;
+                case HandbookLinkKind.Search when link.HasSearchState:
+                    OpenSearch(link.Value, link.Tab, link.Category, link.Scope);
                     break;
                 case HandbookLinkKind.Search:
                     Open(link.Value);
@@ -787,6 +1174,7 @@ internal sealed class HandbookRuntime : IDisposable
         if (Bookmarks.Set(pageCode, bookmarked))
         {
             NotifyChanged();
+            HandbookEvents.RaiseBookmarksChanged(pageCode!, bookmarked);
         }
     }
 
@@ -794,18 +1182,22 @@ internal sealed class HandbookRuntime : IDisposable
 
     /// <summary>
     /// Increments whenever the build status (the public API's <c>GetStatus</c>) may have changed, also on every <see cref="Revision"/>
-    /// change; progress alone (e.g. the component scan's) moves only this one. No event: polled.
+    /// change; progress alone (e.g. the component scan's) moves only this one. No event: polled. Process-wide like
+    /// <see cref="Revision"/>: it never restarts with a new game session, so it never decreases. Any thread.
     /// </summary>
-    public long StatusRevision { get; private set; }
+    public static long StatusRevision => Interlocked.Read(ref statusRevisionCounter);
+
+    private static long revisionCounter;
+    private static long statusRevisionCounter;
 
     /// <summary>Bumps <see cref="StatusRevision"/> only (a status change without a content change). Main thread.</summary>
-    public void NotifyStatusChanged() => StatusRevision++;
+    public void NotifyStatusChanged() => Interlocked.Increment(ref statusRevisionCounter);
 
     /// <summary>Bumps <see cref="Revision"/> (and <see cref="StatusRevision"/>) and raises <see cref="Changed"/>. Main thread.</summary>
     public void NotifyChanged()
     {
-        Revision++;
-        StatusRevision++;
+        Interlocked.Increment(ref revisionCounter);
+        Interlocked.Increment(ref statusRevisionCounter);
         Action? handlers;
         lock (ChangedGate)
         {

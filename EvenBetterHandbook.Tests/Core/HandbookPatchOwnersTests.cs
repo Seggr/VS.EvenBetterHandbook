@@ -89,4 +89,71 @@ public sealed class HandbookPatchOwnersTests
         Assert.Equal(100, firsts);
         Assert.All(Enumerable.Range(0, 100), i => Assert.False(log.First("key" + i)));
     }
+
+    // ---- CompilerGeneratedSource ---------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("<>c", "<FilterItems>b__51_0", "FilterItems")] // a lambda
+    [InlineData("<>c", "<.ctor>b__20_0", ".ctor")] // a lambda in a constructor
+    [InlineData(null, "<Foo>g__Bar|3_0", "Foo")] // a local function
+    [InlineData("<LoadAsync>d__12", "MoveNext", "LoadAsync")] // an async / iterator state machine
+    [InlineData("<>c__DisplayClass51_0", "<FilterItems>b__0", "FilterItems")] // a closure's lambda
+    public void CompilerGeneratedSourceNamesTheSourceMethod(string? type, string? method, string expected)
+        => Assert.Equal(expected, HandbookPatchOwners.CompilerGeneratedSource(type, method));
+
+    [Theory]
+    [InlineData("<>c__DisplayClass51_0", ".ctor")] // a display class's own constructor
+    [InlineData("<>c", ".cctor")]
+    [InlineData(null, null)]
+    [InlineData("", "")]
+    [InlineData(null, "")]
+    [InlineData("", null)]
+    [InlineData("GuiDialogHandbook", "FilterItems")] // not compiler generated
+    [InlineData(null, "<")]
+    [InlineData(null, "<>")]
+    [InlineData(null, "<unterminated")]
+    public void CompilerGeneratedSourceIsNullWhenNothingNamesOne(string? type, string? method)
+        => Assert.Null(HandbookPatchOwners.CompilerGeneratedSource(type, method));
+
+    // ---- PrefixSkippedWhenOriginalSkipped ------------------------------------------------------------------------------------------
+
+    private static (string? Name, bool IsByRef, bool IsValueType) Param(string? name, bool byRef = false, bool valueType = false)
+        => (name, byRef, valueType);
+
+    [Fact]
+    public void BoolPrefixIsSkipped()
+    {
+        Assert.True(HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(true, null));
+        Assert.True(HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(true, new[] { Param("__instance") }));
+    }
+
+    [Fact]
+    public void VoidPrefixWithOnlySpecialParametersRuns()
+        => Assert.False(HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(false,
+            new[] { Param("__instance"), Param("__state", byRef: true), Param("__originalMethod") }));
+
+    [Fact]
+    public void VoidPrefixWithAValueTypeParameterRuns()
+    {
+        Assert.False(HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(false, new[] { Param("__runOriginal", valueType: true) }));
+        Assert.False(HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(false,
+            new[] { Param("__instance"), Param("index", valueType: true), Param("___count", valueType: true) }));
+    }
+
+    [Theory]
+    [InlineData("__result", true, false)] // ref __result (reference type)
+    [InlineData("__result", true, true)] // ref __result (value type)
+    [InlineData("__args", false, false)] // object[]
+    [InlineData("___pages", false, false)] // a reference-type field
+    [InlineData("___count", true, true)] // ref ___count
+    [InlineData("api", false, false)] // a reference-type argument of the original
+    public void VoidPrefixAffectingTheOriginalIsSkipped(string name, bool byRef, bool valueType)
+        => Assert.True(HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(false, new[] { Param("__instance"), Param(name, byRef, valueType) }));
+
+    [Fact]
+    public void NoParametersAreNotSkipped()
+    {
+        Assert.False(HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(false, null));
+        Assert.False(HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(false, System.Array.Empty<(string?, bool, bool)>()));
+    }
 }

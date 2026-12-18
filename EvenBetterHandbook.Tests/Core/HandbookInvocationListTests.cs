@@ -571,4 +571,43 @@ public sealed class HandbookOncePerRoundTests
             Assert.True(round.Claimed);
         }
     }
+
+    // ---- Unknown -------------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void UnknownNullListGivesNone()
+        => Assert.Empty(HandbookInvocationList.Unknown<string>(null, _ => false));
+
+    [Fact]
+    public void UnknownKeepsTheOrderAndSkipsNullsAndKnownItems()
+    {
+        var list = new string?[] { "vanilla", null, "modB", "ours", "modA", null, "modB" };
+        var known = new HashSet<string> { "vanilla", "ours" };
+        Assert.Equal(new[] { "modB", "modA", "modB" }, HandbookInvocationList.Unknown<string>(list, known.Contains));
+    }
+
+    [Fact]
+    public void UnknownAsksThePredicateOncePerNonNullItem()
+    {
+        var asked = new List<string>();
+        string[] result = HandbookInvocationList.Unknown<string>(new string?[] { "a", null, "b" }, s => { asked.Add(s); return s == "a"; });
+        Assert.Equal(new[] { "a", "b" }, asked);
+        Assert.Equal(new[] { "b" }, result);
+    }
+
+    [Fact]
+    public void UnknownOverARealInvocationList()
+    {
+        int x = 0;
+        Action ours = () => x++;
+        Action foreign = () => x--;
+        var combined = (Action)Delegate.Combine(ours, foreign, ours)!;
+        Delegate[] unknown = HandbookInvocationList.Unknown<Delegate>(combined.GetInvocationList(), d => d.Equals(ours));
+        Assert.Single(unknown);
+        Assert.True(unknown[0].Equals(foreign));
+    }
+
+    [Fact]
+    public void UnknownNullPredicateThrows()
+        => Assert.Throws<ArgumentNullException>(() => HandbookInvocationList.Unknown<string>(new[] { "a" }, null!));
 }

@@ -14,8 +14,15 @@ namespace EvenBetterHandbook.Vanilla;
 /// recipe pages or replacing item pages with grouped ones) act on EvenBetterHandbook's pages: after the build, the builder is invoked
 /// once on a background thread (like vanilla runs it) with a replacing prefix (<see cref="EvenBetterHandbookModSystem.HarmonyId"/>,
 /// priority First) that returns EvenBetterHandbook's list as the result while <see cref="Run"/> is on the stack (thread-static), so
-/// vanilla's own body is skipped and the foreign postfixes / finalizers change our list. Outside <see cref="Run"/> the prefix lets
-/// the original run. The prefix is installed only when another mod patches the builder.
+/// vanilla's own body is skipped and the foreign postfixes / finalizers change our list (their list changes are applied, and pages
+/// they change in place are re-indexed: <see cref="Runtime.HandbookBuilder"/>). Outside <see cref="Run"/> the prefix lets the original
+/// run. The prefix is installed only when another mod patches the builder.
+/// <para>
+/// Other mods' prefixes and transpilers on the builder do not work under this replacement: a transpiler only changes vanilla's
+/// skipped body, and Harmony skips every later prefix that could change the original once ours skipped it (a void, read-only prefix
+/// still runs). Mods with only prefixes / transpilers there never even get the pass (<see cref="Needed"/>). Each one is named in the
+/// log once per session (<see cref="HandbookPatchReport"/>).
+/// </para>
 /// </summary>
 internal static class ForeignPagePass
 {
@@ -24,7 +31,10 @@ internal static class ForeignPagePass
 
     private static bool prefixInstalled;
 
-    /// <summary>Whether the builder exists and another mod has a postfix or finalizer on it.</summary>
+    /// <summary>
+    /// Whether the builder exists and another mod has a postfix or finalizer on it (prefixes and transpilers alone do not count: they
+    /// cannot act on EvenBetterHandbook's list, see the class summary).
+    /// </summary>
     public static bool Needed()
     {
         if (VanillaHandbook.CreatePagesMethod is not { } method)

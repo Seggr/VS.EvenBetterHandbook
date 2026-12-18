@@ -311,6 +311,39 @@ internal sealed class HandbookPages : IDisposable
     public GuiHandbookPage? Get(string code)
         => !string.IsNullOrEmpty(code) && byCode.TryGetValue(code, out var entry) ? entry.Page : null;
 
+    /// <summary>
+    /// The order <paramref name="page"/> is registered (and indexed) with, or null when it is not the page registered for its code (a
+    /// page that lost its code to a later one, or one not in the list).
+    /// </summary>
+    public int? OrderOf(GuiHandbookPage page)
+    {
+        string? code = Safe(() => page.PageCode);
+        return !string.IsNullOrEmpty(code) && byCode.TryGetValue(code, out var entry) && ReferenceEquals(entry.Page, page) ? entry.Order : null;
+    }
+
+    /// <summary>
+    /// Reads the custom pages' categories again (a dynamic page changed its <c>CategoryCode</c>; the tabs follow). Revision moves when
+    /// they changed.
+    /// </summary>
+    public void RefreshCustomCategories()
+    {
+        var categories = new List<string?>(custom.Count);
+        foreach (GuiHandbookPage page in custom)
+        {
+            categories.Add(Safe(() => page.CategoryCode));
+        }
+        bool same = categories.Count == CustomCategories.Count;
+        for (int i = 0; same && i < categories.Count; i++)
+        {
+            same = string.Equals(categories[i], CustomCategories[i], StringComparison.Ordinal);
+        }
+        if (!same)
+        {
+            CustomCategories = categories;
+            Revision++;
+        }
+    }
+
     // ---------- ownership ----------
 
     private void Own(GuiHandbookPage page)

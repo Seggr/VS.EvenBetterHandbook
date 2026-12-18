@@ -45,7 +45,9 @@ internal sealed class PlainHandbookDialog : GuiDialog
     /// <summary>The remembered item category filter (client setting; empty = all categories).</summary>
     public const string ItemCategorySettingKey = "evenbetterhandbookItemCategory";
 
-    /// <summary>The remembered search scope (client setting; a <see cref="HandbookSearchScopes"/> code).</summary>
+    /// <summary>
+    /// The remembered search scope (client setting; a <see cref="HandbookSearchScopes"/> code or a custom scope's code, API contract 3).
+    /// </summary>
     public const string SearchScopeSettingKey = "evenbetterhandbookSearchScope";
 
     /// <summary>Width of the search options popup list.</summary>
@@ -98,7 +100,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private bool failureLogged;
     private int resultTotal;
     private string? itemCategory;
-    private HandbookSearchScope scope;
+    /// <summary>The remembered scope code (<see cref="ActiveScope"/> is what the search uses).</summary>
+    private string scopeCode = HandbookSearchScopes.All;
     private string[] categoryValues = { "" };
     private GuiElementListMenu? searchOptionsMenu;
     /// <summary>The search options button asked to open the list; opened once the press is fully handled (<see cref="OpenPendingSearchOptions"/>).</summary>
@@ -130,7 +133,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
         category = string.IsNullOrEmpty(saved) ? null : saved;
         string? savedItemCategory = capi.Settings.String[ItemCategorySettingKey];
         itemCategory = string.IsNullOrWhiteSpace(savedItemCategory) ? null : savedItemCategory;
-        scope = HandbookSearchScopes.Parse(capi.Settings.String[SearchScopeSettingKey]);
+        string? savedScope = capi.Settings.String[SearchScopeSettingKey];
+        scopeCode = string.IsNullOrWhiteSpace(savedScope) ? HandbookSearchScopes.All : savedScope;
     }
 
     public override string ToggleKeyCombinationCode => "handbook";
@@ -308,10 +312,10 @@ internal sealed class PlainHandbookDialog : GuiDialog
         (string[] categoryCodes, string[] categoryNames) = VisibleCategoryOptions();
         categoryValues = categoryCodes;
         int categoryIndex = Math.Max(0, Array.IndexOf(categoryCodes, itemCategory ?? ""));
-        IReadOnlyList<HandbookSearchScope> scopes = HandbookSearchScopes.Ordered;
-        string[] scopeCodes = scopes.Select(HandbookSearchScopes.Code).ToArray();
-        string[] scopeNames = scopes.Select(sc => Lang.Get(HandbookSearchScopes.LangKey(sc))).ToArray();
-        var optionsMenu = new GuiElementListMenu(capi, scopeCodes, scopeNames, Math.Max(0, Array.IndexOf(scopeCodes, HandbookSearchScopes.Code(scope))),
+        List<(string Code, string Label)> scopes = HandbookSession.SearchScopes();
+        string[] scopeCodes = scopes.Select(sc => sc.Code).ToArray();
+        string[] scopeNames = scopes.Select(sc => sc.Label).ToArray();
+        var optionsMenu = new GuiElementListMenu(capi, scopeCodes, scopeNames, Math.Max(0, Array.IndexOf(scopeCodes, ActiveScope)),
             OnSearchScopeSelected, B(HandbookLayout.SearchOptionsMenu(g, SearchOptionsMenuWidth)), CairoFont.WhiteSmallText(), false);
         composer
             // The composer hands a mouse press to its elements in the order they were added and stops at the first that handles it.
@@ -492,9 +496,30 @@ internal sealed class PlainHandbookDialog : GuiDialog
         }
     }
 
-    private string SearchPlaceholder() => scope == HandbookSearchScope.All
+    private string SearchPlaceholder() => ActiveScope == HandbookSearchScopes.All
         ? Lang.Get("Search...")
-        : HandbookText.L("search-placeholder-scoped", Lang.Get(HandbookSearchScopes.LangKey(scope)));
+        : HandbookText.L("search-placeholder-scoped", ScopeLabel(ActiveScope));
+
+    /// <summary>
+    /// The scope the search uses: the remembered one when it exists (a built-in scope, or a custom scope registered now), else Everything
+    /// (the remembered code is kept: a mod may register its scope later).
+    /// </summary>
+    private string ActiveScope => HandbookSession.SearchScopes().Any(sc => string.Equals(sc.Code, scopeCode, StringComparison.Ordinal))
+        ? scopeCode
+        : HandbookSearchScopes.All;
+
+    /// <summary>The label of the scope <paramref name="code"/> (<see cref="HandbookSession.SearchScopes"/>), else the code.</summary>
+    private static string ScopeLabel(string code)
+    {
+        foreach ((string known, string label) in HandbookSession.SearchScopes())
+        {
+            if (string.Equals(known, code, StringComparison.Ordinal))
+            {
+                return label;
+            }
+        }
+        return code;
+    }
 
     /// <summary>
     /// Sets the search placeholder (<see cref="SearchPlaceholder"/>) ellipsized to the input's inner width less the scaled
@@ -567,7 +592,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
             {
                 return;
             }
-            menu.SetSelectedIndex(Math.Max(0, HandbookSearchScopes.Ordered.ToList().IndexOf(scope)));
+            menu.SetSelectedIndex(Math.Max(0, HandbookSession.SearchScopes().FindIndex(sc => string.Equals(sc.Code, ActiveScope, StringComparison.Ordinal))));
             menu.Open();
             overview.FocusElement(menu.TabIndex);
         }
@@ -627,13 +652,13 @@ internal sealed class PlainHandbookDialog : GuiDialog
     {
         try
         {
-            HandbookSearchScope value = HandbookSearchScopes.Parse(code);
-            if (value == scope)
+            string value = string.IsNullOrEmpty(code) ? HandbookSearchScopes.All : code;
+            if (string.Equals(value, ActiveScope, StringComparison.Ordinal))
             {
                 return;
             }
-            scope = value;
-            capi.Settings.String[SearchScopeSettingKey] = HandbookSearchScopes.Code(value);
+            scopeCode = value;
+            capi.Settings.String[SearchScopeSettingKey] = value;
             if (overview?.GetTextInput(SearchKey) is { } search)
             {
                 SetSearchPlaceholder(search);
@@ -690,6 +715,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
         detailPage = page;
         detailCode = code;
         FinishFrame(composer, selected);
+        // Public API event (contract 3): every page this window shows (list clicks, links, Back, API opens).
+        HandbookEvents.RaisePageOpened(code);
         composer.GetToggleButton(BookmarkKey)?.SetValue(session.Runtime.Bookmarks.Contains(code));
         capi.World?.FrameProfiler?.Mark("evenbetterhandbook-opendetailpage-compose");
 
@@ -710,7 +737,11 @@ internal sealed class PlainHandbookDialog : GuiDialog
     /// duplicates left out; a header row above each group (none for a plain browse). Without <paramref name="resetScroll"/> the first row
     /// in view stays in place (<see cref="HandbookListAnchor"/>).
     /// </summary>
-    private void Filter(bool resetScroll)
+    /// <param name="resetScroll">Scroll to the top (else the first row in view stays).</param>
+    /// <param name="report">Report the executed search to the public API's SearchChanged event (not for a re-filter of the same search
+    /// because the index changed).</param>
+    /// <param name="typed">The search text was typed (the event waits until the typing pauses).</param>
+    private void Filter(bool resetScroll, bool report = true, bool typed = false)
     {
         string[] oldKeys = resetScroll ? Array.Empty<string>() : shownKeys.ToArray();
         float oldScroll = !resetScroll && overview?.GetScrollbar(ScrollbarKey) is { } bar ? bar.CurrentYPosition : 0f;
@@ -721,7 +752,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
         try
         {
             (List<(HandbookTier Tier, List<GuiHandbookPage> Pages)> groups, int total) =
-                session.SearchGroups(searchText, category, ActiveItemCategory, scope, 0);
+                session.SearchGroups(searchText, category, ActiveItemCategory, ActiveScope, 0);
             bool withHeaders = HandbookTiers.ShowHeaders(groups.Select(gr => gr.Tier).ToList());
             foreach ((HandbookTier tier, List<GuiHandbookPage> pages) in groups)
             {
@@ -743,6 +774,11 @@ internal sealed class PlainHandbookDialog : GuiDialog
         catch (Exception ex)
         {
             LogFailure("the search", ex);
+        }
+        if (report)
+        {
+            HandbookEvents.ObserveSearch(new HandbookSearchState(searchText, category, ActiveItemCategory, ActiveScope),
+                capi.ElapsedMilliseconds, immediate: !typed);
         }
         lastFilterMs = capi.ElapsedMilliseconds;
         seenRevision = session.Revision;
@@ -766,12 +802,17 @@ internal sealed class PlainHandbookDialog : GuiDialog
         OnOverviewScroll(scrollbar.CurrentYPosition);
     }
 
-    /// <summary>The header row of <paramref name="tier"/> (one per group, kept across re-filters).</summary>
+    /// <summary>
+    /// The header row of <paramref name="tier"/> (one per group, kept across re-filters; a custom scope's group is labelled with the scope's
+    /// name and made again when the scope changed).
+    /// </summary>
     private HandbookGroupHeaderRow Header(HandbookTier tier)
     {
-        if (!headers.TryGetValue(tier, out HandbookGroupHeaderRow? header))
+        string label = tier == HandbookTier.Scope ? ScopeLabel(ActiveScope) : Lang.Get(HandbookTierCodes.LangKey(tier));
+        if (!headers.TryGetValue(tier, out HandbookGroupHeaderRow? header) || !string.Equals(header.Label, label, StringComparison.Ordinal))
         {
-            header = new HandbookGroupHeaderRow(tier, Lang.Get(HandbookTierCodes.LangKey(tier)));
+            header?.Dispose();
+            header = new HandbookGroupHeaderRow(tier, label);
             headers[tier] = header;
         }
         return header;
@@ -784,7 +825,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
             return;
         }
         searchText = text ?? "";
-        Filter(resetScroll: true);
+        Filter(resetScroll: true, typed: true);
     }
 
     private void OnListClick(int index)
@@ -877,6 +918,78 @@ internal sealed class PlainHandbookDialog : GuiDialog
         {
             capi.Gui.PlaySound("menubutton_press");
         }
+        SyncOverviewTab();
+        SetSearchBox(text);
+    }
+
+    /// <summary>
+    /// Public API contract 3 <c>OpenSearch</c> (and <c>handbooksearch://?...</c> links): the overview with the search text
+    /// <paramref name="query"/> (null: keep the current text), on the tab <paramref name="tab"/> (null: keep; "": Everything), with the
+    /// category filter <paramref name="itemCategoryCode"/> (null: keep; "": none) and the search scope <paramref name="scopeCode"/> (null:
+    /// keep; "": Everything). Unknown codes are ignored (debug log): a tab must be one of the window's tabs, a category one
+    /// <see cref="HandbookSession.Categories"/> offers (any code while the build still runs), a scope one of
+    /// <see cref="HandbookSession.SearchScopes"/> (built-in or registered). Pushes a history step like <see cref="Search"/>; the choices are remembered like the
+    /// user's own.
+    /// </summary>
+    public void OpenSearch(string? query, string? tab, string? itemCategoryCode, string? scopeCode)
+    {
+        if (overview is null && !TryComposeOverview())
+        {
+            return;
+        }
+        if (tab is not null)
+        {
+            string? code = tab.Length == 0 ? null : tab;
+            if (code is null || session.Tabs.Any(t => string.Equals(t.CategoryCode, code, StringComparison.Ordinal)))
+            {
+                category = code;
+                capi.Settings.String[CategorySettingKey] = code ?? "";
+            }
+            else
+            {
+                session.Logger.VerboseDebug("[EvenBetterHandbook] OpenSearch: unknown tab code {0} ignored.", code);
+            }
+        }
+        if (itemCategoryCode is not null)
+        {
+            string? code = itemCategoryCode.Length == 0 ? null : itemCategoryCode;
+            if (code is null || session.Builder.Plan.IsBuilding || session.Categories().Any(c => string.Equals(c.Code, code, StringComparison.Ordinal)))
+            {
+                itemCategory = code;
+                capi.Settings.String[ItemCategorySettingKey] = code ?? "";
+            }
+            else
+            {
+                session.Logger.VerboseDebug("[EvenBetterHandbook] OpenSearch: unknown category code {0} ignored.", code);
+            }
+        }
+        if (scopeCode is not null)
+        {
+            if (scopeCode.Length == 0 || HandbookSession.SearchScopes().Any(sc => string.Equals(sc.Code, scopeCode, StringComparison.Ordinal)))
+            {
+                this.scopeCode = scopeCode.Length == 0 ? HandbookSearchScopes.All : scopeCode;
+                capi.Settings.String[SearchScopeSettingKey] = this.scopeCode;
+                if (overview?.GetTextInput(SearchKey) is { } search)
+                {
+                    SetSearchPlaceholder(search);
+                }
+            }
+            else
+            {
+                session.Logger.VerboseDebug("[EvenBetterHandbook] OpenSearch: unknown search scope {0} ignored.", scopeCode);
+            }
+        }
+        string text = query ?? searchText;
+        if (history.PushSearch(text))
+        {
+            capi.Gui.PlaySound("menubutton_press");
+        }
+        // The dropdown follows the tab (its entries) and the selection.
+        if (!SyncCategoryOptions())
+        {
+            categoriesSeenRevision = -1;
+        }
+        overview?.GetDropDown(CategoryKey)?.SetSelectedIndex(Math.Max(0, Array.IndexOf(categoryValues, itemCategory ?? "")));
         SyncOverviewTab();
         SetSearchBox(text);
     }
@@ -1082,7 +1195,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
                     bookmarksChanged: session.Runtime.Bookmarks.Revision != seenBookmarks, building: session.Builder.Plan.IsBuilding,
                     sinceLastMs: now - lastFilterMs))
             {
-                Filter(resetScroll: false);
+                Filter(resetScroll: false, report: false);
             }
         }
         catch (Exception ex)

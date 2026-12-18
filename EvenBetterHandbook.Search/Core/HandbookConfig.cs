@@ -58,6 +58,13 @@ public sealed class HandbookConfig
     public bool UseIndexCache { get; set; } = true;
 
     /// <summary>
+    /// Tell the player once per game session, in the chat, which mods patch the vanilla handbook window (<c>GuiDialogHandbook</c> /
+    /// <c>GuiDialogSurvivalHandbook</c>) in ways that do nothing while EvenBetterHandbook replaces that window. The client log names
+    /// them either way. Default true.
+    /// </summary>
+    public bool NotifyInactivePatches { get; set; } = true;
+
+    /// <summary>
     /// A copy with every value in range: a non-finite or out-of-range <see cref="FrameBudgetMs"/> / <see cref="IndexBatchSize"/>
     /// becomes the default (non-finite) or the nearest bound (out of range). Never throws; null gives the defaults.
     /// </summary>
@@ -72,6 +79,7 @@ public sealed class HandbookConfig
         result.RunForeignPagePatches = config.RunForeignPagePatches;
         result.RegisterReloadCommand = config.RegisterReloadCommand;
         result.UseIndexCache = config.UseIndexCache;
+        result.NotifyInactivePatches = config.NotifyInactivePatches;
         double budget = config.FrameBudgetMs;
         result.FrameBudgetMs = double.IsFinite(budget) ? Math.Clamp(budget, MinFrameBudgetMs, MaxFrameBudgetMs) : DefaultFrameBudgetMs;
         result.IndexBatchSize = Math.Clamp(config.IndexBatchSize, MinIndexBatchSize, MaxIndexBatchSize);

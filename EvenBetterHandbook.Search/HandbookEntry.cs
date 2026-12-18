@@ -97,4 +97,47 @@ public sealed record HandbookEntry
     /// it ("used in"), one per line. Empty until the component index of the build exists. Never part of vanilla's matching.
     /// </summary>
     public string Components { get; init; } = "";
+
+    /// <summary>
+    /// Search-friendly search keywords / aliases (EvenBetterHandbook extension, API contract 3: <c>HandbookApi.RegisterSearchKeywords</c>,
+    /// <c>AddSearchKeywords</c> and the collectible attribute <c>handbook.searchKeywords</c>), one per line, made with
+    /// <see cref="EvenBetterHandbook.Core.HandbookKeywords.Join"/>. They count like the title: a keyword match puts the page into the title
+    /// group of the tiered search (scopes "all" and "title") and makes it a match of vanilla's search, ranked right after the pages whose
+    /// title matches more often (<see cref="HandbookRanking.Compare"/>). Empty: none (vanilla's matching and order are unchanged).
+    /// </summary>
+    public string Keywords { get; init; } = "";
+
+    /// <summary>
+    /// Whether the page is hidden from the handbook's lists (EvenBetterHandbook extension, API contract 3:
+    /// <c>HandbookApi.RegisterSearchExclusion</c>, the collectible attribute <c>handbook.excludeFromSearch</c>, Attribute Rendering
+    /// Library's <c>IHandbookARL.ExcludeFromHandbookSearch</c>). The page still exists, opens and links. Searches with text skip it
+    /// (<see cref="HandbookRanking.Rank"/>, <see cref="HandbookTiers.Rank"/>, <see cref="HandbookIndex.Suggest"/>), a browse (no search
+    /// text) does not list it either (<see cref="HandbookLinearSearch.Browse"/>, the browse of <see cref="HandbookTiers.Rank"/>; like
+    /// Attribute Rendering Library's own filter), and the category lists leave it out (<see cref="HandbookItemCategories.Codes"/>,
+    /// <see cref="HandbookModCategories.Domains"/>, <see cref="HandbookCustomCategories.WithPages"/>). Lists made of explicit keys outside
+    /// the index (the Bookmarks tab's browse) still hold it.
+    /// </summary>
+    public bool ExcludedFromSearch { get; init; }
+
+    /// <summary>
+    /// The custom categories the page belongs to (EvenBetterHandbook extension, API contract 3: <c>HandbookApi.RegisterCategory</c>), their
+    /// codes one per line (<see cref="HandbookCustomCategories.Join"/>); "" for none.
+    /// </summary>
+    public string CustomCategories { get; init; } = "";
+
+    /// <summary>
+    /// The page's texts for the custom search scopes (EvenBetterHandbook extension, API contract 3: <c>HandbookApi.RegisterSearchScope</c>),
+    /// by scope code; each is indexed as a field of its own and searched only by its scope.
+    /// </summary>
+    public HandbookScopeTexts ScopeTexts { get; init; } = HandbookScopeTexts.Empty;
+
+    /// <summary>
+    /// The page's ranking boost (EvenBetterHandbook extension, API contract 3: <c>HandbookApi.RegisterRankingBoost</c>, summed and clamped
+    /// by <see cref="EvenBetterHandbook.Core.HandbookRankingBoosts.Sum"/>); 0 for none. Added to <see cref="SearchWeight"/> wherever the
+    /// search weight orders results (<see cref="RankWeight"/>); never stored in the index cache.
+    /// </summary>
+    public float Boost { get; init; }
+
+    /// <summary>The weight the ranking compares: <see cref="SearchWeight"/> + <see cref="Boost"/>.</summary>
+    public float RankWeight => SearchWeight + Boost;
 }

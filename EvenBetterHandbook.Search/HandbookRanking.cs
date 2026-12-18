@@ -8,10 +8,12 @@ namespace EvenBetterHandbook.Search;
 /// <param name="TitleMatches">Matches of the alternation in the title.</param>
 /// <param name="StrictTitleMatches">Matches of the <c>\b</c>-wrapped alternation in the title.</param>
 /// <param name="TextMatches">Matches of the alternation in the body.</param>
-public readonly record struct HandbookMatch(int TitleMatches, int StrictTitleMatches, int TextMatches)
+/// <param name="KeywordMatches">Matches of the alternation in the search keywords (<see cref="HandbookEntry.Keywords"/>, EvenBetterHandbook
+/// extension; 0 for a page without keywords, so vanilla's rule and order are unchanged then).</param>
+public readonly record struct HandbookMatch(int TitleMatches, int StrictTitleMatches, int TextMatches, int KeywordMatches = 0)
 {
-    /// <summary>Vanilla's inclusion rule: a title or a body match.</summary>
-    public bool IsMatch => TitleMatches > 0 || TextMatches > 0;
+    /// <summary>Vanilla's inclusion rule (a title or a body match), plus a keyword match.</summary>
+    public bool IsMatch => TitleMatches > 0 || TextMatches > 0 || KeywordMatches > 0;
 }
 
 /// <summary>One page of a search or browse result.</summary>
@@ -57,7 +59,9 @@ public sealed class HandbookRanking
     /// <summary>Vanilla sorts only when the text is non-empty (whitespace-only text IS sorted, with the match-everything regex).</summary>
     public bool Sorts => Text.Length > 0;
 
-    /// <summary>Vanilla's counts for <paramref name="entry"/>.</summary>
+    /// <summary>
+    /// Vanilla's counts for <paramref name="entry"/>, plus its keyword matches (<see cref="KeywordMatches"/>; 0 without keywords).
+    /// </summary>
     public HandbookMatch Match(HandbookEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
@@ -65,7 +69,19 @@ public sealed class HandbookRanking
         return new HandbookMatch(
             Count(regex, matchesEverywhere, title),
             Count(strictRegex, strictMatchesEverywhere, title),
-            Count(regex, matchesEverywhere, entry.Body ?? ""));
+            Count(regex, matchesEverywhere, entry.Body ?? ""),
+            KeywordMatches(entry));
+    }
+
+    /// <summary>
+    /// Matches of the search alternation in <paramref name="entry"/>'s <see cref="HandbookEntry.Keywords"/> (EvenBetterHandbook extension,
+    /// same counting as the title); always 0 for a page without keywords, also for a text that matches everywhere.
+    /// </summary>
+    public int KeywordMatches(HandbookEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        string keywords = entry.Keywords ?? "";
+        return keywords.Length == 0 ? 0 : Count(regex, matchesEverywhere, keywords);
     }
 
     /// <summary>
@@ -79,8 +95,22 @@ public sealed class HandbookRanking
     }
 
     /// <summary>
-    /// Vanilla's comparator: StrictTitleMatches desc, TitleMatches desc, SearchWeight desc, title length asc, TextMatches desc;
-    /// then <see cref="HandbookEntry.Order"/> asc and key (ordinal) so the order is total and stable (vanilla's List.Sort is not).
+    /// Matches of the search alternation in <paramref name="entry"/>'s text for the custom search scope <paramref name="scopeCode"/>
+    /// (<see cref="HandbookEntry.ScopeTexts"/>, EvenBetterHandbook extension, API contract 3); always 0 for a page without a text for that
+    /// scope, also for a text that matches everywhere.
+    /// </summary>
+    public int ScopeMatches(HandbookEntry entry, string? scopeCode)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        string text = (entry.ScopeTexts ?? HandbookScopeTexts.Empty).Get(scopeCode);
+        return text.Length == 0 ? 0 : Count(regex, matchesEverywhere, text);
+    }
+
+    /// <summary>
+    /// Vanilla's comparator: StrictTitleMatches desc, TitleMatches desc, (EvenBetterHandbook: KeywordMatches desc, 0 for every page
+    /// without keywords, so it changes nothing then), SearchWeight desc (EvenBetterHandbook: plus the page's ranking boost,
+    /// <see cref="HandbookEntry.RankWeight"/>; 0 without boosts), title length asc, TextMatches desc; then
+    /// <see cref="HandbookEntry.Order"/> asc and key (ordinal) so the order is total and stable (vanilla's List.Sort is not).
     /// </summary>
     public static int Compare(HandbookHit a, HandbookHit b)
     {
@@ -90,7 +120,9 @@ public sealed class HandbookRanking
         if (c != 0) return c;
         c = b.Match.TitleMatches - a.Match.TitleMatches;
         if (c != 0) return c;
-        c = b.Entry.SearchWeight.CompareTo(a.Entry.SearchWeight);
+        c = b.Match.KeywordMatches - a.Match.KeywordMatches;
+        if (c != 0) return c;
+        c = b.Entry.RankWeight.CompareTo(a.Entry.RankWeight);
         if (c != 0) return c;
         c = (a.Entry.Title?.Length ?? 0) - (b.Entry.Title?.Length ?? 0);
         if (c != 0) return c;
@@ -109,8 +141,9 @@ public sealed class HandbookRanking
     }
 
     /// <summary>
-    /// Matches every candidate, keeps vanilla's inclusion rule, sorts with <see cref="Compare"/> (or by order when the text is
-    /// empty). Candidates must already pass the query filters.
+    /// Matches every candidate, keeps vanilla's inclusion rule (plus keyword matches), sorts with <see cref="Compare"/> (or by order when
+    /// the text is empty). Candidates must already pass the query filters. Pages <see cref="HandbookEntry.ExcludedFromSearch"/> are left
+    /// out, with or without text (like a browse: API contract 3 hides them from browsing too).
     /// </summary>
     public List<HandbookHit> Rank(IEnumerable<HandbookEntry> candidates)
     {
@@ -118,6 +151,10 @@ public sealed class HandbookRanking
         var hits = new List<HandbookHit>();
         foreach (HandbookEntry entry in candidates)
         {
+            if (entry.ExcludedFromSearch)
+            {
+                continue;
+            }
             HandbookMatch match = Match(entry);
             if (match.IsMatch)
             {
@@ -172,7 +209,10 @@ public sealed record HandbookResults(IReadOnlyList<HandbookHit> Hits, int TotalH
 /// </summary>
 public static class HandbookLinearSearch
 {
-    /// <summary>Searches <paramref name="entries"/> (any order) exactly like vanilla; empty text lists every filtered page in order.</summary>
+    /// <summary>
+    /// Searches <paramref name="entries"/> (any order) exactly like vanilla; empty text lists every filtered page in order
+    /// (<see cref="Browse"/>). Pages <see cref="HandbookEntry.ExcludedFromSearch"/> are left out either way.
+    /// </summary>
     public static HandbookResults Search(IEnumerable<HandbookEntry> entries, HandbookQuery query, int max = int.MaxValue)
     {
         ArgumentNullException.ThrowIfNull(entries);
@@ -194,7 +234,10 @@ public static class HandbookLinearSearch
         return HandbookResults.From(ranking.Rank(filtered), max, HandbookSearchPath.Linear);
     }
 
-    /// <summary>Every page passing the query filters (the text is ignored), in <see cref="HandbookEntry.Order"/>.</summary>
+    /// <summary>
+    /// Every page passing the query filters (the text is ignored), in <see cref="HandbookEntry.Order"/>; pages
+    /// <see cref="HandbookEntry.ExcludedFromSearch"/> are left out (API contract 3: hidden from browsing too).
+    /// </summary>
     public static HandbookResults Browse(IEnumerable<HandbookEntry> entries, HandbookQuery query, int max = int.MaxValue)
     {
         ArgumentNullException.ThrowIfNull(entries);
@@ -202,7 +245,7 @@ public static class HandbookLinearSearch
         var hits = new List<HandbookHit>();
         foreach (HandbookEntry entry in entries)
         {
-            if (query.Matches(entry))
+            if (!entry.ExcludedFromSearch && query.Matches(entry))
             {
                 hits.Add(new HandbookHit(entry, default));
             }

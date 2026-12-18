@@ -35,6 +35,8 @@ namespace EvenBetterHandbook.Runtime;
 /// the installed mod ids, e.g. <c>item-mymod:thing</c>).</item>
 /// <item>Else <c>game</c>.</item>
 /// </list>
+/// The public API's overrides (contract 3: <c>SetPageDomain</c>, <c>RegisterPageDomain</c>) win over all of these; they are applied by
+/// <see cref="HandbookPageExtras"/>, which asks <see cref="Of"/> only when no override answers.
 /// Thread-safe after construction (the mod assembly map and the known domains are made once, on the main thread, in the constructor).
 /// </summary>
 internal sealed class HandbookPageDomains

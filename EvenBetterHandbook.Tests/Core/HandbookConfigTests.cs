@@ -109,4 +109,27 @@ public sealed class HandbookConfigTests
     [Fact]
     public void NeedsNormalizingNullThrows()
         => Assert.Throws<System.ArgumentNullException>(() => HandbookConfig.NeedsNormalizing(null!));
+
+    // ---- NotifyInactivePatches -----------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void NotifyInactivePatchesDefaultsToTrue()
+    {
+        Assert.True(new HandbookConfig().NotifyInactivePatches);
+        Assert.True(HandbookConfig.Normalized(null).NotifyInactivePatches);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NotifyInactivePatchesSurvivesNormalizedAndNeverNeedsNormalizing(bool value)
+    {
+        var config = new HandbookConfig { NotifyInactivePatches = value };
+        Assert.Equal(value, HandbookConfig.Normalized(config).NotifyInactivePatches);
+        Assert.False(HandbookConfig.NeedsNormalizing(config));
+        // Alongside a value that does need normalizing, it is still copied.
+        var bad = new HandbookConfig { NotifyInactivePatches = value, FrameBudgetMs = double.NaN };
+        Assert.True(HandbookConfig.NeedsNormalizing(bad));
+        Assert.Equal(value, HandbookConfig.Normalized(bad).NotifyInactivePatches);
+    }
 }

@@ -32,7 +32,8 @@ public sealed record HandbookQuery
     /// <summary>
     /// The category filter (EvenBetterHandbook extension, BetterUIX's category filter semantics, <see cref="HandbookItemCategories.Keeps"/>):
     /// an item category keeps item pages (<see cref="HandbookEntry.IsItemPage"/>) only when they list this creative tab code (ordinal) and
-    /// every other page; a mod category (<c>"mod:" + modid</c>) keeps only the pages whose <see cref="HandbookEntry.Domain"/> is that mod.
+    /// every other page; a mod category (<c>"mod:" + modid</c>) keeps only the pages whose <see cref="HandbookEntry.Domain"/> is that mod;
+    /// a custom category (<c>"custom:" + owner + ":" + code</c>) only the pages listing it (<see cref="HandbookEntry.CustomCategories"/>).
     /// Null or empty: no filter. Checked on the stored entries after the Lucene candidates.
     /// </summary>
     public string? ItemCategory { get; init; }

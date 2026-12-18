@@ -23,12 +23,23 @@ namespace EvenBetterHandbook.Runtime;
 /// resolving the stacks in its attributes) are only read from stacks the scan made itself. Cancellation is checked between recipes and
 /// every <see cref="CancelCheckInterval"/> items in the longer loops. Recipe types: grid (<c>World.GridRecipes</c>),
 /// smithing, clay forming, knapping, barrel and cooking recipes (with <c>CooksInto</c>), the meal and pie recipe pages, metal alloys and
-/// smelting (<c>CombustibleProps.SmeltedStack</c>). A registry that cannot be read is skipped and named in the summary. Wildcard
+/// smelting (<c>CombustibleProps.SmeltedStack</c>), and the recipes of other mods' component sources (public API contract 3,
+/// <c>HandbookApi.RegisterComponentSource</c>; read on the main thread by the builder, <see cref="SourceRecipe"/>). A registry that cannot
+/// be read is skipped and named in the summary. Wildcard
 /// ingredients resolve to at most <see cref="MaxStacksPerIngredient"/> collectibles (logged once per session when capped); tools count
 /// as ingredients. One instance per scan.
 /// </summary>
 internal sealed class HandbookComponentScan
 {
+    /// <summary>
+    /// One recipe of a mod's component source (<c>HandbookApi.RegisterComponentSource</c>): <paramref name="Output"/> is made from
+    /// <paramref name="Inputs"/> (ingredients and tools alike). The stacks are the scan's own copies (made on the main thread).
+    /// </summary>
+    /// <param name="Owner">The registering mod's id (for the summary).</param>
+    /// <param name="Output">What the recipe makes.</param>
+    /// <param name="Inputs">What it takes (at least one).</param>
+    public sealed record SourceRecipe(string Owner, ItemStack Output, ItemStack[] Inputs);
+
     /// <summary>Most collectibles a wildcard ingredient resolves to (like other handbook mods).</summary>
     public const int MaxStacksPerIngredient = 200;
 
@@ -106,14 +117,16 @@ internal sealed class HandbookComponentScan
     }
 
     /// <summary>
-    /// Scans every recipe registry for the handbook <paramref name="stacks"/> (their page codes key the index) and the meal and pie
-    /// recipes the build made pages for. Returns the frozen index, or null when cancelled.
+    /// Scans every recipe registry for the handbook <paramref name="stacks"/> (their page codes key the index), the meal and pie recipes the
+    /// build made pages for and the recipes of the mods' component sources (<paramref name="sourced"/>). Returns the frozen index, or null
+    /// when cancelled.
     /// </summary>
-    public HandbookComponentIndex? Run(ItemStack[] stacks, IReadOnlyList<CookingRecipe> meals, IReadOnlyList<CookingRecipe> pies)
+    public HandbookComponentIndex? Run(ItemStack[] stacks, IReadOnlyList<CookingRecipe> meals, IReadOnlyList<CookingRecipe> pies,
+        IReadOnlyList<SourceRecipe>? sourced = null)
     {
         try
         {
-            return RunScan(stacks, meals, pies);
+            return RunScan(stacks, meals, pies, sourced ?? Array.Empty<SourceRecipe>());
         }
         catch (OperationCanceledException)
         {
@@ -121,7 +134,8 @@ internal sealed class HandbookComponentScan
         }
     }
 
-    private HandbookComponentIndex? RunScan(ItemStack[] stacks, IReadOnlyList<CookingRecipe> meals, IReadOnlyList<CookingRecipe> pies)
+    private HandbookComponentIndex? RunScan(ItemStack[] stacks, IReadOnlyList<CookingRecipe> meals, IReadOnlyList<CookingRecipe> pies,
+        IReadOnlyList<SourceRecipe> sourced)
     {
         if (ResolvedField is null && once.First("components-resolved-field"))
         {
@@ -137,7 +151,7 @@ internal sealed class HandbookComponentScan
         List<CookingRecipe> cooking = Registry("cooking", () => capi.GetCookingRecipes()).Where(r => r?.CooksInto is not null).ToList();
         List<AlloyRecipe> alloys = Registry("alloy", () => capi.GetMetalAlloys());
         Volatile.Write(ref total, grid.Count + smithing.Count + clayforming.Count + knapping.Count + barrel.Count + cooking.Count + meals.Count
-            + pies.Count + alloys.Count + collectibles.Count);
+            + pies.Count + alloys.Count + collectibles.Count + sourced.Count);
 
         if (!Scan("grid", grid, AddGrid)
             || !Scan("smithing", smithing, AddGeneric)
@@ -148,7 +162,8 @@ internal sealed class HandbookComponentScan
             || !Scan("meal", meals, r => AddCooking(r, "handbook-mealrecipe-" + r.Code, Lang.Get("mealrecipe-name-" + r.Code)))
             || !Scan("pie", pies, r => AddCooking(r, "handbook-mealrecipe-" + r.Code + "-pie", Lang.Get("pie-" + r.Code + "-perfect")))
             || !Scan("alloy", alloys, AddAlloy)
-            || !Scan("smelting", collectibles, AddSmelting))
+            || !Scan("smelting", collectibles, AddSmelting)
+            || !Scan("source", sourced, AddSourced))
         {
             return null;
         }
@@ -246,6 +261,10 @@ internal sealed class HandbookComponentScan
         if (type == "smelting")
         {
             used.Add("smelting " + list.Count + " collectibles");
+        }
+        else if (type == "source" && list.Count > 0 && list is IReadOnlyList<SourceRecipe> sources)
+        {
+            used.Add("mod sources " + list.Count + " (" + string.Join(", ", sources.Select(r => r.Owner).Distinct(StringComparer.Ordinal)) + ")");
         }
         return true;
     }
@@ -355,6 +374,20 @@ internal sealed class HandbookComponentScan
             return;
         }
         AddRecipe(output, new List<(IEnumerable<string?>, string?)> { (PagesOf(collectible), Name(collectible)) });
+    }
+
+    /// <summary>A recipe of a mod's component source: its output (a scan-owned copy) made from its inputs (scan-owned copies).</summary>
+    private void AddSourced(SourceRecipe recipe)
+    {
+        var ingredients = new List<(IEnumerable<string?>, string?)>(recipe.Inputs.Length);
+        foreach (ItemStack input in recipe.Inputs)
+        {
+            if (input?.Collectible is not null)
+            {
+                ingredients.Add((OutputPages(input), OutputName(input)));
+            }
+        }
+        AddRecipe(recipe.Output, ingredients);
     }
 
     // ---------- helpers ----------

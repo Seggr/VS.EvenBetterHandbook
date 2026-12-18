@@ -11,6 +11,28 @@ namespace EvenBetterHandbook.Core;
 /// </summary>
 public static class HandbookInvocationList
 {
+    /// <summary>
+    /// The items of <paramref name="list"/> that <paramref name="known"/> does not accept, in order (e.g. the other mods' handlers in a
+    /// delegate's invocation list, without vanilla's and EvenBetterHandbook's own). Null items are skipped; a null list gives none.
+    /// </summary>
+    public static T[] Unknown<T>(IReadOnlyList<T?>? list, Func<T, bool> known) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(known);
+        if (list is null)
+        {
+            return Array.Empty<T>();
+        }
+        var result = new List<T>();
+        foreach (T? item in list)
+        {
+            if (item is not null && !known(item))
+            {
+                result.Add(item);
+            }
+        }
+        return result.ToArray();
+    }
+
     /// <summary>Index of the first item <paramref name="match"/> accepts, or -1 (also for a null list).</summary>
     public static int IndexOf<T>(IReadOnlyList<T>? list, Func<T, bool> match)
     {

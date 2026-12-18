@@ -384,4 +384,82 @@ public sealed class HandbookBuildPlanTests
         Assert.Equal(9, (int)HandbookBuildStatusKind.Components);
         Assert.Equal(10, Enum.GetValues<HandbookBuildStatusKind>().Length);
     }
+
+    // ---- ForeignPagesDone(changedList, changedPages) -------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(false, false, HandbookBuildStage.Done, false, false, 1)]
+    [InlineData(false, true, HandbookBuildStage.Reindex, false, true, 1)] // partial: the build's own generation
+    [InlineData(true, false, HandbookBuildStage.Reindex, true, false, 2)]
+    [InlineData(true, true, HandbookBuildStage.Reindex, true, false, 2)] // a changed list wins: full re-index
+    public void ForeignPassOutcomes(bool changedList, bool changedPages, HandbookBuildStage stage, bool reindexed, bool partial, long finalGeneration)
+    {
+        HandbookBuildPlan plan = AtStage(HandbookBuildStage.ForeignPages);
+        Assert.True(plan.ForeignPagesDone(changedList, changedPages));
+        Assert.Equal(stage, plan.Stage);
+        Assert.Equal(reindexed, plan.Reindexed);
+        Assert.Equal(partial, plan.PartialReindex);
+        Assert.Equal(finalGeneration, plan.FinalGeneration);
+        if (partial)
+        {
+            Assert.Equal(plan.Generation, plan.FinalGeneration);
+        }
+        if (stage == HandbookBuildStage.Reindex)
+        {
+            Assert.True(plan.ReindexDone());
+            Assert.Equal(HandbookBuildStage.Done, plan.Stage);
+            Assert.Equal(partial, plan.PartialReindex);
+            Assert.Equal(finalGeneration, plan.FinalGeneration);
+        }
+    }
+
+    [Fact]
+    public void OnBuildClearsPartialReindex()
+    {
+        HandbookBuildPlan plan = AtStage(HandbookBuildStage.ForeignPages);
+        Assert.True(plan.ForeignPagesDone(changedList: false, changedPages: true));
+        Assert.True(plan.PartialReindex);
+        plan.OnBuild();
+        Assert.False(plan.PartialReindex);
+        Assert.False(plan.Reindexed);
+        Assert.Equal(3, plan.FinalGeneration);
+    }
+
+    [Theory]
+    [InlineData(HandbookBuildStage.Idle)]
+    [InlineData(HandbookBuildStage.Titles)]
+    [InlineData(HandbookBuildStage.Recipes)]
+    [InlineData(HandbookBuildStage.ItemPages)]
+    [InlineData(HandbookBuildStage.Reindex)]
+    [InlineData(HandbookBuildStage.Done)]
+    public void TwoArgumentForeignPagesDoneFromTheWrongStageDoesNothing(HandbookBuildStage stage)
+    {
+        foreach ((bool list, bool pages) in new[] { (false, false), (false, true), (true, false), (true, true) })
+        {
+            HandbookBuildPlan plan = AtStage(stage);
+            bool reindexed = plan.Reindexed;
+            bool partial = plan.PartialReindex;
+            Assert.False(plan.ForeignPagesDone(list, pages));
+            Assert.Equal(stage, plan.Stage);
+            Assert.Equal(reindexed, plan.Reindexed);
+            Assert.Equal(partial, plan.PartialReindex);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OneArgumentForeignPagesDoneIsUnchanged(bool changedList)
+    {
+        HandbookBuildPlan one = AtStage(HandbookBuildStage.ForeignPages);
+        HandbookBuildPlan two = AtStage(HandbookBuildStage.ForeignPages);
+        Assert.True(one.ForeignPagesDone(changedList));
+        Assert.True(two.ForeignPagesDone(changedList, changedPages: false));
+        Assert.Equal(two.Stage, one.Stage);
+        Assert.Equal(two.Reindexed, one.Reindexed);
+        Assert.False(one.PartialReindex);
+        Assert.Equal(two.FinalGeneration, one.FinalGeneration);
+        Assert.Equal(changedList ? HandbookBuildStage.Reindex : HandbookBuildStage.Done, one.Stage);
+        Assert.Equal(changedList, one.Reindexed);
+    }
 }

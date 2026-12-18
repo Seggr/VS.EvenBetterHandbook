@@ -83,7 +83,7 @@ public static class HandbookModCategories
 
     /// <summary>
     /// The mods that have pages: the distinct (ignoring case, first spelling kept) non-blank, non-vanilla domains of the non-duplicate pages
-    /// among <paramref name="entries"/>, in first-seen order. <paramref name="exists"/> (optional) limits it to pages that exist now.
+    /// among <paramref name="entries"/> that are not hidden (<see cref="HandbookEntry.ExcludedFromSearch"/>), in first-seen order. <paramref name="exists"/> (optional) limits it to pages that exist now.
     /// </summary>
     public static List<string> Domains(IEnumerable<HandbookEntry> entries, Func<string, bool>? exists = null)
     {
@@ -92,7 +92,7 @@ public static class HandbookModCategories
         var domains = new List<string>();
         foreach (HandbookEntry entry in entries)
         {
-            if (entry is null || entry.IsDuplicate || string.IsNullOrWhiteSpace(entry.Domain) || IsVanillaDomain(entry.Domain)
+            if (entry is null || entry.IsDuplicate || entry.ExcludedFromSearch || string.IsNullOrWhiteSpace(entry.Domain) || IsVanillaDomain(entry.Domain)
                 || (exists is not null && !exists(entry.Key)))
             {
                 continue;

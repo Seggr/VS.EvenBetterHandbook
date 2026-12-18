@@ -74,12 +74,13 @@ public static class HandbookApi
     // ---------- data ----------
 
     /// <summary>
-    /// The category tabs in display order: <c>Code</c> is the page category code the tab filters on (null for "Everything"),
-    /// <c>Label</c> the localized name, <c>GapBefore</c> vanilla's spacing above the tab (unscaled GUI units).
+    /// The category tabs in display order: <c>Code</c> is the page category code the tab filters on (null for "Everything",
+    /// <c>"bookmarks"</c> for EvenBetterHandbook's Bookmarks tab right after it), <c>Label</c> the localized name, <c>GapBefore</c>
+    /// vanilla's spacing above the tab (unscaled GUI units).
     /// </summary>
     public static IReadOnlyList<(string? Code, string Label, float GapBefore)> GetTabs()
     {
-        IReadOnlyList<HandbookTab> tabs = HandbookRuntime.Current?.Session?.Tabs ?? HandbookTabs.For(Array.Empty<string?>());
+        IReadOnlyList<HandbookTab> tabs = HandbookRuntime.Current?.Session?.Tabs ?? HandbookTabs.For(Array.Empty<string?>(), bookmarks: true);
         var result = new (string? Code, string Label, float GapBefore)[tabs.Count];
         for (int i = 0; i < tabs.Count; i++)
         {
@@ -90,8 +91,9 @@ public static class HandbookApi
 
     /// <summary>
     /// Vanilla's handbook search over the index: pages whose title or text match <paramref name="query"/> (vanilla's matching and
-    /// order; empty or null = browse in handbook order), in the tab <paramref name="tabCode"/> (null = everything), duplicates left out,
-    /// at most <paramref name="max"/> pages (&lt;= 0 = all) best first. <c>Total</c> is the number of matches before the limit. Pages are
+    /// order; empty or null = browse in handbook order), in the tab <paramref name="tabCode"/> (null = everything; <c>"bookmarks"</c> =
+    /// the bookmarked pages, browsed in bookmark order, duplicates included), duplicates left out, at most <paramref name="max"/> pages
+    /// (&lt;= 0 = all) best first. <c>Total</c> is the number of listable matches before the limit. Pages are
     /// the handbook's own <see cref="GuiHandbookPage"/> objects (draw rows with <c>RenderListEntryTo</c>, compose with
     /// <c>ComposePage</c>); an item page may be a lightweight stand-in until its real page is built: composing it builds the real one.
     /// </summary>
@@ -105,7 +107,10 @@ public static class HandbookApi
         return (pages, total);
     }
 
-    /// <summary>Every page of the tab <paramref name="tabCode"/> (null = everything) in handbook order; <see cref="Search"/> with no text.</summary>
+    /// <summary>
+    /// Every page of the tab <paramref name="tabCode"/> (null = everything) in handbook order (the Bookmarks tab: bookmark order);
+    /// <see cref="Search"/> with no text.
+    /// </summary>
     public static (IReadOnlyList<GuiHandbookPage> Pages, int Total) Browse(string? tabCode, int max) => Search(null, tabCode, max);
 
     /// <summary>Whether a page exists for <paramref name="pageCode"/>.</summary>
@@ -148,6 +153,36 @@ public static class HandbookApi
             ? VanillaHandbook.PageCodeToOpen(runtime.Api, stack)
             : VanillaHandbook.PageCodeForStack(stack);
     }
+
+    // ---------- bookmarks (global: one list for every world, saved in ModConfig/evenbetterhandbook-bookmarks.json) ----------
+
+    /// <summary>
+    /// Every bookmarked page code in bookmark order (oldest first), including pages the current world does not have (e.g. of a mod that
+    /// is not installed: kept, but not listed by the Bookmarks tab). A copy. Empty when EvenBetterHandbook is not active.
+    /// </summary>
+    public static IReadOnlyList<string> GetBookmarks()
+    {
+        if (HandbookRuntime.Current is not { } runtime)
+        {
+            return Array.Empty<string>();
+        }
+        IReadOnlyList<string> codes = runtime.Bookmarks.Codes;
+        var copy = new string[codes.Count];
+        for (int i = 0; i < copy.Length; i++)
+        {
+            copy[i] = codes[i];
+        }
+        return copy;
+    }
+
+    /// <summary>Whether <paramref name="pageCode"/> is bookmarked (false for null / empty, or when EvenBetterHandbook is not active).</summary>
+    public static bool IsBookmarked(string pageCode) => HandbookRuntime.Current?.Bookmarks.Contains(pageCode) ?? false;
+
+    /// <summary>
+    /// Bookmarks <paramref name="pageCode"/> (appended at the end) or removes its bookmark, and saves at once. Raises
+    /// <see cref="Changed"/> when the bookmarks changed. Null / empty codes and calls while EvenBetterHandbook is not active do nothing.
+    /// </summary>
+    public static void SetBookmarked(string pageCode, bool bookmarked) => HandbookRuntime.Current?.SetBookmarked(pageCode, bookmarked);
 
     // ---------- opening (routed to the presenter, else EvenBetterHandbook's own window) ----------
 

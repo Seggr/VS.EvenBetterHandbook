@@ -44,9 +44,9 @@ Bind once per game session; treat a missing member or a wrong version as "not av
 
 | Member | Signature | Meaning |
 |---|---|---|
-| `GetTabs` | `public static IReadOnlyList<(string? Code, string Label, float GapBefore)> GetTabs()` | Category tabs in display order: Tutorials, Everything (`Code` null, `GapBefore` 20), the custom page categories, Blocks and Items (`stack`). |
-| `Search` | `public static (IReadOnlyList<GuiHandbookPage> Pages, int Total) Search(string? query, string? tabCode, int max)` | Vanilla's matching and ranking over the Lucene index. Empty/null query = browse in handbook order. `tabCode` null = everything. Duplicates are left out (like vanilla). `max <= 0` = all. `Total` = matches before the limit. |
-| `Browse` | `public static (IReadOnlyList<GuiHandbookPage> Pages, int Total) Browse(string? tabCode, int max)` | `Search(null, tabCode, max)`. |
+| `GetTabs` | `public static IReadOnlyList<(string? Code, string Label, float GapBefore)> GetTabs()` | Category tabs in display order: Tutorials, Everything (`Code` null, `GapBefore` 20), Bookmarks (`bookmarks`), the custom page categories, Blocks and Items (`stack`). |
+| `Search` | `public static (IReadOnlyList<GuiHandbookPage> Pages, int Total) Search(string? query, string? tabCode, int max)` | Vanilla's matching and ranking over the Lucene index. Empty/null query = browse in handbook order. `tabCode` null = everything, `bookmarks` = the bookmarked pages. Duplicates are left out (like vanilla; the Bookmarks tab keeps them). `max <= 0` = all. `Total` = matches before the limit. Only pages that exist right now are listed and counted. |
+| `Browse` | `public static (IReadOnlyList<GuiHandbookPage> Pages, int Total) Browse(string? tabCode, int max)` | `Search(null, tabCode, max)`. The Bookmarks tab browses in bookmark order (oldest first). |
 | `HasPage` | `public static bool HasPage(string pageCode)` | A page exists for the code. |
 | `TryGetPage` | `public static GuiHandbookPage? TryGetPage(string pageCode)` | The page, ready to compose (an item page that is not built yet is built now), or null. |
 | `GetAllStacks` | `public static ItemStack[] GetAllStacks()` | Vanilla's `handbookallstacks`; pass as `allstacks` to `GuiHandbookPage.ComposePage`. |
@@ -58,6 +58,21 @@ your window's page navigation). While the build runs, an item page may be a ligh
 name; composing it builds the real page. A page can leave the list later (rebuild, the real page replacing a stand-in):
 refresh your list when `Changed` fires, and drop every page reference when the world is left. EvenBetterHandbook disposes the
 pages it owns once nothing it knows of shows them; all vanilla page types rebuild their textures lazily if drawn again.
+
+### Bookmarks
+
+The user's bookmarks are global (one list for every world), stored in `ModConfig/evenbetterhandbook-bookmarks.json` (loaded once
+per game session, saved on every change). A bookmark of a page the current world does not have (e.g. the mod is not installed) is
+kept but hidden: `GetBookmarks` returns it, the Bookmarks tab does not list it.
+
+| Member | Signature | Meaning |
+|---|---|---|
+| `GetBookmarks` | `public static IReadOnlyList<string> GetBookmarks()` | Every stored page code in bookmark order (oldest first), hidden ones included. A copy; empty when inactive. |
+| `IsBookmarked` | `public static bool IsBookmarked(string pageCode)` | The page code is bookmarked (false for null/empty or when inactive). |
+| `SetBookmarked` | `public static void SetBookmarked(string pageCode, bool bookmarked)` | Adds (at the end) or removes a bookmark and saves. Raises `Changed` when the list changed. Null/empty codes and calls while inactive do nothing. |
+
+Tab code of the Bookmarks tab (for `Search`, `Browse`, `SelectTab`, `handbook://tab-bookmarks`): the string `"bookmarks"`. It is
+not a page category: no page has it as its `CategoryCode`. A custom page category with that code gets no tab of its own.
 
 ### Opening (routed to the presenter, else EvenBetterHandbook's own window)
 

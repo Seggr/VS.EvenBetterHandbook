@@ -22,7 +22,7 @@ namespace EvenBetterHandbook.Ui;
 /// (vanilla's matching and order), is usable while the pages are still being built, refreshes itself as the index grows, and the
 /// status line shows how far the build is.
 /// <list type="bullet">
-/// <item>Tabs: Tutorials, Everything, the custom page categories, Blocks and Items; the selection is remembered in vanilla's client
+/// <item>Tabs: Tutorials, Everything, Bookmarks, the custom page categories, Blocks and Items; the selection is remembered in vanilla's client
 /// setting <c>currentSurvivalHandbookCategoryCode</c>.</item>
 /// <item>Detail pages compose themselves (<c>ComposePage</c>) with this window's <see cref="OpenDetailPageFor"/>.</item>
 /// <item>History, Back, Overview, search links and the Pause game switch / pause rule as in vanilla.</item>
@@ -47,6 +47,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private const string ScrollbarKey = "scrollbar";
     private const string BackKey = "backButton";
     private const string RichtextKey = "richtext";
+    private const string BookmarkKey = "bookmark";
 
     private const long PollIntervalMs = 250;
     private const long RefilterIntervalMs = 500;
@@ -60,6 +61,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private GuiComposer? detail;
     private GuiElement? detailPageElement;
     private GuiHandbookPage? detailPage;
+    private string? detailCode;
     private IReadOnlyList<HandbookTab> tabs = Array.Empty<HandbookTab>();
     private string searchText = "";
     private string? category;
@@ -69,6 +71,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
     private long lastPollMs;
     private long lastFilterMs;
     private long seenRevision = -1;
+    private int seenBookmarks = -1;
+    private long lastBookmarkSyncMs;
     private string statusText = "";
 
     public PlainHandbookDialog(ICoreClientAPI capi, HandbookSession session) : base(capi)
@@ -275,7 +279,10 @@ internal sealed class PlainHandbookDialog : GuiDialog
         detail = null;
         detailPageElement = null;
         detailPage = null;
+        detailCode = null;
         GuiComposer composer = BeginFrame(DetailComposerKey, g, guiTabs, onDetail: true);
+        // Header row: the Bookmark switch (pressed = bookmarked), like vanilla's Pause game switch.
+        composer.AddToggleButton(HandbookText.L("bookmark"), CairoFont.WhiteDetailText(), OnToggleBookmark, B(g.Bookmark), BookmarkKey);
         composer.AddInset(B(g.PageWell), 3);
         ElementBounds textBounds = B(g.Page);
         ElementBounds clip = textBounds.ForkBoundingParent();
@@ -292,7 +299,9 @@ internal sealed class PlainHandbookDialog : GuiDialog
         detail = composer;
         detailPageElement = pageElement;
         detailPage = page;
+        detailCode = code;
         FinishFrame(composer, selected);
+        composer.GetToggleButton(BookmarkKey)?.SetValue(session.Runtime.Bookmarks.Contains(code));
         capi.World?.FrameProfiler?.Mark("evenbetterhandbook-opendetailpage-compose");
 
         float pageHeight = (float)pageElement.Bounds.fixedHeight;
@@ -333,6 +342,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
         }
         lastFilterMs = capi.ElapsedMilliseconds;
         seenRevision = session.Revision;
+        seenBookmarks = session.Runtime.Bookmarks.Revision;
         if (overview is null)
         {
             return;
@@ -586,6 +596,10 @@ internal sealed class PlainHandbookDialog : GuiDialog
                 }
                 PollIndex();
             }
+            else
+            {
+                SyncBookmarkSwitch();
+            }
             base.OnRenderGUI(deltaTime);
         }
         catch (Exception ex)
@@ -621,7 +635,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
                 statusText = text;
                 label.SetNewText(text);
             }
-            if (session.Revision != seenRevision && now - lastFilterMs >= RefilterIntervalMs)
+            bool changed = session.Revision != seenRevision || session.Runtime.Bookmarks.Revision != seenBookmarks;
+            if (changed && now - lastFilterMs >= RefilterIntervalMs)
             {
                 Filter(resetScroll: false);
             }
@@ -629,6 +644,41 @@ internal sealed class PlainHandbookDialog : GuiDialog
         catch (Exception ex)
         {
             LogFailure("the index status", ex);
+        }
+    }
+
+    /// <summary>The Bookmark switch of the detail page: bookmarks / un-bookmarks the page shown (saved at once).</summary>
+    private void OnToggleBookmark(bool on)
+    {
+        try
+        {
+            if (detailCode is { } code)
+            {
+                session.Runtime.SetBookmarked(code, on);
+            }
+        }
+        catch (Exception ex)
+        {
+            LogFailure("the bookmark", ex);
+        }
+    }
+
+    /// <summary>While a detail page shows: the Bookmark switch follows bookmark changes made elsewhere (API), checked every poll.</summary>
+    private void SyncBookmarkSwitch()
+    {
+        long now = capi.ElapsedMilliseconds;
+        if (now - lastBookmarkSyncMs < PollIntervalMs || detailCode is not { } code)
+        {
+            return;
+        }
+        lastBookmarkSyncMs = now;
+        if (detail?.GetToggleButton(BookmarkKey) is { } toggle)
+        {
+            bool on = session.Runtime.Bookmarks.Contains(code);
+            if (toggle.On != on)
+            {
+                toggle.SetValue(on);
+            }
         }
     }
 

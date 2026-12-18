@@ -62,6 +62,7 @@ internal sealed class HandbookRuntime : IDisposable
         this.config = config;
         this.system = system;
         this.harmony = harmony;
+        Bookmarks = new HandbookBookmarkStore(capi, logger);
     }
 
     /// <summary>The running runtime (the public API reads it), or null.</summary>
@@ -73,7 +74,10 @@ internal sealed class HandbookRuntime : IDisposable
     /// <summary>The world's session (null before LevelFinalize, after leaving, or after a failed start).</summary>
     public HandbookSession? Session { get; private set; }
 
-    /// <summary>Increments whenever the session, its content or the presenter changed (the public API's Revision).</summary>
+    /// <summary>The user's bookmarks (global, loaded on first use; they outlive the world's session).</summary>
+    public HandbookBookmarkStore Bookmarks { get; }
+
+    /// <summary>Increments whenever the session, its content, the bookmarks or the presenter changed (the public API's Revision).</summary>
     public long Revision { get; private set; }
 
     /// <summary>Raised on the main thread whenever <see cref="Revision"/> changed. Handler exceptions are contained.</summary>
@@ -592,6 +596,17 @@ internal sealed class HandbookRuntime : IDisposable
             {
                 logger.Error("[EvenBetterHandbook] following a handbook link failed: {0}", ex);
             }
+        }
+    }
+
+    // ---------- bookmarks ----------
+
+    /// <summary>Bookmarks or un-bookmarks <paramref name="pageCode"/> (saved at once); raises Changed when it changed. Main thread.</summary>
+    public void SetBookmarked(string? pageCode, bool bookmarked)
+    {
+        if (Bookmarks.Set(pageCode, bookmarked))
+        {
+            NotifyChanged();
         }
     }
 

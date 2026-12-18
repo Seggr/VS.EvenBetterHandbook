@@ -16,8 +16,9 @@ public readonly record struct HandbookRect(float X, float Y, float Width, float 
 /// Geometry of EvenBetterHandbook's own handbook window (overview and detail page share one frame, so switching does not jump). The
 /// LAYOUT mirrors the BetterUIX handbook window (BetterUIX.Controls <c>UixHandbookLayout</c>): a category nav column inside the window
 /// with the Pause game switch under it; the main area holds the search row (search field, status line, result count) and the list
-/// well (overview) or the page well (detail); the buttons sit in one row at the bottom. The list and page keep vanilla's 500 px width
-/// so page text wraps exactly as in vanilla. Dialog-relative, unscaled.
+/// well (overview) or the page header row (Bookmark switch on the right) and the page well (detail, same place and size as the list
+/// well); the buttons sit in one row at the bottom. The list and page keep vanilla's 500 px width so page text wraps exactly as in
+/// vanilla. Dialog-relative, unscaled.
 /// </summary>
 /// <param name="Width">Dialog width.</param>
 /// <param name="Height">Dialog height.</param>
@@ -31,7 +32,8 @@ public readonly record struct HandbookRect(float X, float Y, float Width, float 
 /// <param name="ListScrollbar">Overview: the list scrollbar.</param>
 /// <param name="Back">Back (both pages).</param>
 /// <param name="CloseHandbook">Overview: Close Handbook (right).</param>
-/// <param name="PageWell">Detail: the inset well around the page.</param>
+/// <param name="Bookmark">Detail: the Bookmark switch, right end of the header row (where the overview's result count ends).</param>
+/// <param name="PageWell">Detail: the inset well around the page (= <paramref name="ListWell"/>).</param>
 /// <param name="Page">Detail: the page text bounds handed to the page's <c>ComposePage</c> (= its clip).</param>
 /// <param name="PageScrollbar">Detail: the page scrollbar.</param>
 /// <param name="Overview">Detail: Overview (centred under the main area).</param>
@@ -49,6 +51,7 @@ public readonly record struct HandbookGeometry(
     HandbookRect ListScrollbar,
     HandbookRect Back,
     HandbookRect CloseHandbook,
+    HandbookRect Bookmark,
     HandbookRect PageWell,
     HandbookRect Page,
     HandbookRect PageScrollbar,
@@ -121,6 +124,9 @@ public static class HandbookLayout
     /// <summary>Close button width (detail page).</summary>
     public const float CloseWidth = 110f;
 
+    /// <summary>Bookmark switch width (detail page header).</summary>
+    public const float BookmarkWidth = 150f;
+
     /// <summary>Default control (button / text input) height.</summary>
     public const float DefaultControlHeight = 30f;
 
@@ -158,9 +164,10 @@ public static class HandbookLayout
             ListScrollbar: new HandbookRect(scrollX, wellY, ScrollbarWidth, wellH),
             Back: new HandbookRect(mainX, by, BackWidth, ch),
             CloseHandbook: new HandbookRect(mainRight - CloseHandbookWidth, by, CloseHandbookWidth, ch),
-            PageWell: new HandbookRect(mainX, top, wellW, mainH),
-            Page: new HandbookRect(mainX + InsetPadding, top + InsetPadding, ListWidth, Math.Max(0f, mainH - 2f * InsetPadding)),
-            PageScrollbar: new HandbookRect(scrollX, top, ScrollbarWidth, mainH),
+            Bookmark: new HandbookRect(mainRight - BookmarkWidth, top, BookmarkWidth, ch),
+            PageWell: new HandbookRect(mainX, wellY, wellW, wellH),
+            Page: new HandbookRect(mainX + InsetPadding, wellY + InsetPadding, ListWidth, lh),
+            PageScrollbar: new HandbookRect(scrollX, wellY, ScrollbarWidth, wellH),
             Overview: new HandbookRect(mainX + (mainW - OverviewWidth) / 2f, by, OverviewWidth, ch),
             Close: new HandbookRect(mainRight - CloseWidth, by, CloseWidth, ch));
     }

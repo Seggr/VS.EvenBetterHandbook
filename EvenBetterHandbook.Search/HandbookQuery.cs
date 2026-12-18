@@ -23,11 +23,21 @@ public sealed record HandbookQuery
     /// <summary>Include pages marked <see cref="HandbookEntry.IsDuplicate"/>. Vanilla never does.</summary>
     public bool IncludeDuplicates { get; init; }
 
-    /// <summary>Whether <paramref name="entry"/> passes the filters of this query (category, kinds, tab, duplicates); ignores the text.</summary>
+    /// <summary>
+    /// Only pages whose <see cref="HandbookEntry.Key"/> is in this set (e.g. the bookmarked pages). Null: any. Checked on the stored
+    /// entries after the Lucene candidates (EvenBetterHandbook extension).
+    /// </summary>
+    public IReadOnlySet<string>? Keys { get; init; }
+
+    /// <summary>Whether <paramref name="entry"/> passes the filters of this query (category, kinds, tab, duplicates, keys); ignores the text.</summary>
     public bool Matches(HandbookEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
         if (!IncludeDuplicates && entry.IsDuplicate)
+        {
+            return false;
+        }
+        if (Keys is not null && !Keys.Contains(entry.Key))
         {
             return false;
         }

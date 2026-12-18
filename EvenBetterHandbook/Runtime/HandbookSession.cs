@@ -149,26 +149,71 @@ internal sealed class HandbookSession : IRenderer, IDisposable
 
     // ---------- data ----------
 
-    /// <summary>The category tabs (Tutorials, Everything, the custom page categories, Blocks and Items).</summary>
-    public IReadOnlyList<HandbookTab> Tabs => HandbookTabs.For(Pages.CustomCategories);
+    /// <summary>The category tabs (Tutorials, Everything, Bookmarks, the custom page categories, Blocks and Items).</summary>
+    public IReadOnlyList<HandbookTab> Tabs => HandbookTabs.For(Pages.CustomCategories, bookmarks: true);
 
     /// <summary>
-    /// Vanilla's search (or browse, for empty text) over the index, filtered by <paramref name="category"/> (null: everything), at
-    /// most <paramref name="max"/> pages (&lt;= 0: all) in rank order, with the total number of matches. Main thread.
+    /// Vanilla's search (or browse, for empty text) over the index, filtered by <paramref name="category"/> (null: everything;
+    /// <see cref="HandbookTabs.Bookmarks"/>: the bookmarked pages), at most <paramref name="max"/> pages (&lt;= 0: all) in rank order,
+    /// with the total number of matches. Only pages that exist now are listed and counted: an index entry whose page does not exist
+    /// (yet), e.g. from the index cache or a previous build, is left out. Main thread.
     /// </summary>
     public (List<GuiHandbookPage> Pages, int Total) Search(string? text, string? category, int max)
     {
+        int limit = max <= 0 ? int.MaxValue : max;
+        if (string.Equals(category, HandbookTabs.Bookmarks, StringComparison.Ordinal))
+        {
+            return SearchBookmarks(text ?? "", limit);
+        }
         var query = new HandbookQuery { Text = text ?? "", CategoryCode = category };
-        HandbookResults results = Indexer.Index.Search(query, max <= 0 ? int.MaxValue : max);
-        var list = new List<GuiHandbookPage>(results.Hits.Count);
+        return Listable(Indexer.Index.Search(query), limit);
+    }
+
+    /// <summary>
+    /// The Bookmarks tab: without text every bookmarked page that exists, in bookmark order; with text vanilla's matching and ranking
+    /// over them. Duplicates are included (the user picked them).
+    /// </summary>
+    private (List<GuiHandbookPage> Pages, int Total) SearchBookmarks(string text, int limit)
+    {
+        List<string> codes = runtime.Bookmarks.Visible(Pages.Knows);
+        if (text.Length == 0)
+        {
+            var list = new List<GuiHandbookPage>(Math.Min(codes.Count, limit));
+            int total = 0;
+            foreach (string code in codes)
+            {
+                if (Pages.Get(code) is { } page)
+                {
+                    total++;
+                    if (list.Count < limit)
+                    {
+                        list.Add(page);
+                    }
+                }
+            }
+            return (list, total);
+        }
+        var query = new HandbookQuery { Text = text, Keys = new HashSet<string>(codes, StringComparer.Ordinal), IncludeDuplicates = true };
+        return Listable(Indexer.Index.Search(query), limit);
+    }
+
+    /// <summary>The hits whose page exists now (at most <paramref name="limit"/>) and how many there are.</summary>
+    private (List<GuiHandbookPage> Pages, int Total) Listable(HandbookResults results, int limit)
+    {
+        var list = new List<GuiHandbookPage>(Math.Min(results.Hits.Count, Math.Min(limit, 4096)));
+        int total = 0;
         foreach (HandbookHit hit in results.Hits)
         {
             if (Pages.Get(hit.Key) is { } page)
             {
-                list.Add(page);
+                total++;
+                if (list.Count < limit)
+                {
+                    list.Add(page);
+                }
             }
         }
-        return (list, results.TotalHits);
+        return (list, total);
     }
 
     /// <summary>The status line kind now.</summary>

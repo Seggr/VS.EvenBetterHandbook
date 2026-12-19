@@ -77,6 +77,15 @@ public sealed class HandbookConfig
     public bool LogLoadTimings { get; set; }
 
     /// <summary>
+    /// Diagnostics of the recipe component cache (TODO-0036): with <see cref="UseIndexCache"/> on, write the per-section and per-entry
+    /// trace of the component cache key to <c>components-key.txt</c> in the context's cache folder (the one before kept as
+    /// <c>components-key.prev.txt</c>), so a cache miss's log line names the sections that differ and the two files can be diffed.
+    /// The trace makes the key slower (every collectible's fingerprint is made again, part by part). Default false: no trace is made and
+    /// the context's earlier dump files are deleted.
+    /// </summary>
+    public bool LogComponentKeyDump { get; set; }
+
+    /// <summary>
     /// A copy with every value in range: a non-finite or out-of-range <see cref="FrameBudgetMs"/> / <see cref="IndexBatchSize"/>
     /// becomes the default (non-finite) or the nearest bound (out of range). Never throws; null gives the defaults.
     /// </summary>
@@ -93,6 +102,7 @@ public sealed class HandbookConfig
         result.UseIndexCache = config.UseIndexCache;
         result.ReuseUnchangedPages = config.ReuseUnchangedPages;
         result.LogLoadTimings = config.LogLoadTimings;
+        result.LogComponentKeyDump = config.LogComponentKeyDump;
         double budget = config.FrameBudgetMs;
         result.FrameBudgetMs = double.IsFinite(budget) ? Math.Clamp(budget, MinFrameBudgetMs, MaxFrameBudgetMs) : DefaultFrameBudgetMs;
         result.IndexBatchSize = Math.Clamp(config.IndexBatchSize, MinIndexBatchSize, MaxIndexBatchSize);

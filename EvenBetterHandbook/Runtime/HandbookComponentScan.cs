@@ -127,16 +127,22 @@ internal sealed class HandbookComponentScan
 
     /// <summary>
     /// The component cache of a scan (DES-0003 step 4): the fingerprinter of the build's handbook cache load (its collectible fingerprints,
-    /// language hashes and patch identities make the key; used under a lock on it), the stored links of the context, if any, and the
-    /// context's cache folder, where the key's diagnostic dump goes (<see cref="HandbookComponentCacheFormat.KeyDumpFileName"/>; null: none).
+    /// language hashes and patch identities make the key; used under a lock on it), the stored links of the context, if any, the
+    /// context's cache folder (null: none) and whether the key's diagnostic dump is written there (<paramref name="KeyDump"/>, config
+    /// <c>LogComponentKeyDump</c>, TODO-0036: <see cref="HandbookComponentCacheFormat.KeyDumpFileName"/>; off: the key is made without a
+    /// trace and the folder's earlier dumps are deleted).
     /// </summary>
-    public sealed record CacheInput(HandbookFingerprinter Fingerprinter, HandbookComponentRecipes? Cached, string? ContextDirectory = null);
+    public sealed record CacheInput(HandbookFingerprinter Fingerprinter, HandbookComponentRecipes? Cached, string? ContextDirectory = null,
+        bool KeyDump = false);
 
     /// <summary>Serializes the key dumps' reads and writes (a rebuild's scan may start while the last dump is still being written).</summary>
     private static readonly object DumpGate = new();
 
-    // The trace of the key being made (TODO-0035), read by the Key* helpers; null outside Key.
+    // The trace of the key being made (TODO-0035), read by the Key* helpers; null outside Key and when the dump is off.
     private HandbookKeyTrace? keyTrace;
+
+    // The tag names of the key being made (TODO-0035), read by the Key* helpers; null outside Key.
+    private HandbookTagTable? keyTags;
 
     /// <summary>
     /// What a scan produced: the frozen index, whether it was made from the component cache, and the links to store (null: nothing to store,
@@ -186,7 +192,7 @@ internal sealed class HandbookComponentScan
                 lock (cache.Fingerprinter)
                 {
                     var fp = new HandbookFingerprint();
-                    trace = new HandbookKeyTrace(fp);
+                    trace = cache.KeyDump ? new HandbookKeyTrace(fp) : null;
                     key = Key(fp, trace, cache.Fingerprinter, meals, pies, sourced);
                 }
             }
@@ -200,6 +206,7 @@ internal sealed class HandbookComponentScan
             finally
             {
                 keyTrace = null;
+                keyTags = null;
             }
             KeyMs = (System.Diagnostics.Stopwatch.GetTimestamp() - keyStarted) * 1000 / System.Diagnostics.Stopwatch.Frequency;
             List<(string Name, ulong Hash)>? sections = key is not null ? trace?.SectionHashes() : null;
@@ -207,6 +214,10 @@ internal sealed class HandbookComponentScan
             if (key is { } traced && trace is not null && cache.ContextDirectory is { } directory)
             {
                 previous = DumpKey(directory, trace, traced);
+            }
+            else if (!cache.KeyDump && cache.ContextDirectory is { } stale)
+            {
+                DeleteDumps(stale);
             }
             if (key is { } known && cache.Cached is { } cached && cached.Key == known && cached.CollectibleCount == collectibles.Count)
             {
@@ -217,7 +228,7 @@ internal sealed class HandbookComponentScan
             }
             if (key is { } computed && cache.Cached is { } stored)
             {
-                LogMiss(stored, computed, previous, sections);
+                LogMiss(stored, computed, cache.KeyDump, previous, sections);
             }
         }
         List<GridRecipe> grid = Registry("grid", () => world.GridRecipes);
@@ -256,34 +267,40 @@ internal sealed class HandbookComponentScan
     /// i.e. its name); and every recipe the scan reads (ingredients as matched: type, code, matching, variants, tags; outputs as copied),
     /// the meal and pie recipes and the component sources' recipes. Not the handbook stacks: their page codes are applied when the links
     /// are replayed. Throws when an input cannot be read (no cache then). Everything is added to <paramref name="fp"/>, whose hash is the
-    /// key; <paramref name="trace"/> (diagnostics, TODO-0035) splits it into sections (header, patches, lang, collectibles, then one per
-    /// recipe registry: grid, smithing, clayforming, knapping, barrel, cooking, meal, pie, alloy, source) and entries without changing it.
+    /// key; <paramref name="trace"/> (diagnostics, TODO-0035; null: none) splits it into sections (header, patches, lang, collectibles,
+    /// then one per recipe registry: grid, smithing, clayforming, knapping, barrel, cooking, meal, pie, alloy, source) and entries without
+    /// changing it. Tags enter by name (<see cref="HandbookTagTable"/>): their handles differ between server starts.
     /// </summary>
-    private ulong Key(HandbookFingerprint fp, HandbookKeyTrace trace, HandbookFingerprinter fingerprinter, IReadOnlyList<CookingRecipe> meals,
+    private ulong Key(HandbookFingerprint fp, HandbookKeyTrace? trace, HandbookFingerprinter fingerprinter, IReadOnlyList<CookingRecipe> meals,
         IReadOnlyList<CookingRecipe> pies, IReadOnlyList<SourceRecipe> sourced)
     {
         keyTrace = trace;
-        trace.BeginSection("header", "header");
+        HandbookTagTable tagTable = HandbookTagTable.Create(capi.CollectibleTagRegistry);
+        keyTags = tagTable;
+        trace?.BeginSection("header", "header");
         fp.Add("ebh-components-key").Add(HandbookComponentCacheFormat.FormatVersion).Add(MaxStacksPerIngredient).Add(ResolvedField is not null);
         fingerprinter.AddComponentContext(fp, trace);
-        trace.BeginSection("collectibles", "collectible");
+        trace?.BeginSection("collectibles", "collectible");
         fp.Add(collectibles.Count);
         for (int i = 0; i < collectibles.Count; i++)
         {
             CheckCancel(i);
             CollectibleObject collectible = collectibles[i];
             string code = collectible.Code.ToString();
-            trace.BeginEntry(code);
+            trace?.BeginEntry(code);
             ulong fingerprint = fingerprinter.CollectibleFingerprint(collectible)
                 ?? throw new InvalidOperationException("no fingerprint for " + collectible.Code);
-            string tags = collectible.Tags.ToString();
+            string tags = tagTable.Set(collectible.Tags);
             fp.Add(code).Add((int)collectible.ItemClass).Add(tags).Add(fingerprint);
-            // The memo (made when the load computed the fingerprints) and the fingerprint made now, with its parts' hashes.
-            (ulong? fresh, string parts) = fingerprinter.CollectibleFingerprintParts(collectible);
-            trace.Detail("fp=" + HandbookFingerprint.ToHex(fingerprint) + " fresh="
-                + (fresh is not { } now ? "none" : now == fingerprint ? "same" : HandbookFingerprint.ToHex(now)) + " " + parts);
-            trace.Detail("tags=" + tags);
-            trace.EndEntry();
+            if (trace is not null)
+            {
+                // The memo (made when the load computed the fingerprints) and the fingerprint made now, with its parts' hashes.
+                (ulong? fresh, string parts) = fingerprinter.CollectibleFingerprintParts(collectible);
+                trace.Detail("fp=" + HandbookFingerprint.ToHex(fingerprint) + " fresh="
+                    + (fresh is not { } now ? "none" : now == fingerprint ? "same" : HandbookFingerprint.ToHex(now)) + " " + parts);
+                trace.Detail("tags=" + tags);
+                trace.EndEntry();
+            }
         }
         KeyRegistry(fp, "grid", () => world.GridRecipes, r => RecipeIdentity(r.Name, r.Output), (f, recipe) =>
         {
@@ -348,7 +365,12 @@ internal sealed class HandbookComponentScan
                 KeyStack(f, input, "in", part: false);
             }
         });
-        trace.EndSection();
+        trace?.EndSection();
+        if (tagTable.Unknown > 0 && once.First("components-key-unknown-tags"))
+        {
+            logger.Warning("Component cache: {0} tag handles had no name in the client's tag registry ({1} tags named); the key uses their numbers, so the cache may miss on the next load.",
+                tagTable.Unknown, tagTable.Count);
+        }
         return fp.GetHash();
     }
 
@@ -429,18 +451,20 @@ internal sealed class HandbookComponentScan
         }
     }
 
-    /// <summary>What the scan reads of an ingredient (its runtime type: <c>SatisfiesAsIngredient</c> is virtual).</summary>
-    private static void KeyIngredient(HandbookFingerprint fp, IRecipeIngredientBase ingredient)
+    /// <summary>
+    /// What the scan reads of an ingredient (its runtime type: <c>SatisfiesAsIngredient</c> is virtual); its tag condition by name
+    /// (<see cref="HandbookTagTable.Condition"/>, junction included).
+    /// </summary>
+    private void KeyIngredient(HandbookFingerprint fp, IRecipeIngredientBase ingredient)
     {
-        ComplexTagCondition<TagSet> tags = ingredient.Tags;
+        HandbookTagTable tagTable = keyTags ?? throw new InvalidOperationException("no tag table outside the key");
         fp.Add(ingredient.GetType().FullName)
             .Add((int)ingredient.Type)
             .Add(ingredient.Code?.ToString())
             .Add((int)ingredient.MatchingType)
             .Add(ingredient.AllowedVariants is null ? null : Join(ingredient.AllowedVariants))
             .Add(ingredient.SkipVariants is null ? null : Join(ingredient.SkipVariants))
-            .Add(tags.ToString())
-            .Add(tags.isDisjunctive);
+            .Add(tagTable.Condition(ingredient.Tags));
     }
 
     /// <summary>
@@ -561,25 +585,59 @@ internal sealed class HandbookComponentScan
         }
     }
 
+    /// <summary>
+    /// The key dump is off (TODO-0036): deletes the context's earlier dumps, if any, so a dump found later is always of a load that wrote
+    /// one. Best effort: a failure is logged once per session at Warning and changes nothing else.
+    /// </summary>
+    private void DeleteDumps(string directory)
+    {
+        try
+        {
+            lock (DumpGate)
+            {
+                foreach (string name in new[] { HandbookComponentCacheFormat.KeyDumpFileName, HandbookComponentCacheFormat.KeyDumpPreviousFileName })
+                {
+                    string path = Path.Combine(directory, name);
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            DumpFailed(ex);
+        }
+    }
+
     private void DumpFailed(Exception ex)
     {
         if (once.First("components-key-dump-failed"))
         {
-            logger.Warning("Component cache: Writing the key dump failed; the build goes on without it: {0}", ex.Message);
+            logger.Warning("Component cache: Writing or deleting the key dump failed; the build goes on without it: {0}", ex.Message);
         }
     }
 
     /// <summary>
     /// A readable component cache that does not match (TODO-0035): the stored and computed keys and collectible counts, the sections that
-    /// differ from the context's earlier key dump when that dump is of the stored key, and where the per-entry diff is.
+    /// differ from the context's earlier key dump when that dump is of the stored key, and where the per-entry diff is. With the dump off
+    /// (<paramref name="dump"/> false, TODO-0036) it says how to turn the dump on instead.
     /// </summary>
-    private void LogMiss(HandbookComponentRecipes stored, ulong computed, HandbookKeyTrace.Summary? previous,
+    private void LogMiss(HandbookComponentRecipes stored, ulong computed, bool dump, HandbookKeyTrace.Summary? previous,
         List<(string Name, ulong Hash)>? sections)
     {
         string differ;
         if (stored.Key == computed)
         {
             differ = "none, only the collectible count differs";
+        }
+        else if (!dump)
+        {
+            logger.Notification("Component cache: Not used, the stored key {0} over {1} collectibles differs from the computed key {2} over {3}; the recipes are scanned in full. Sections that differ: unknown, the key dump is off (set {4} to true in ModConfig/{5} to write {6} to the context's cache folder).",
+                HandbookFingerprint.ToHex(stored.Key), stored.CollectibleCount, HandbookFingerprint.ToHex(computed), collectibles.Count,
+                nameof(HandbookConfig.LogComponentKeyDump), HandbookConfig.FileName, HandbookComponentCacheFormat.KeyDumpFileName);
+            return;
         }
         else if (previous is null || sections is null)
         {

@@ -1798,7 +1798,8 @@ internal sealed class HandbookBuilder : IDisposable
             HandbookComponentScan.CacheInput? cache = null;
             if (fingerprinter is not null && target is { } context)
             {
-                cache = new HandbookComponentScan.CacheInput(fingerprinter, reader?.Invoke(context.Directory, context.ContextHash), context.Directory);
+                cache = new HandbookComponentScan.CacheInput(fingerprinter, reader?.Invoke(context.Directory, context.ContextHash), context.Directory,
+                    config.LogComponentKeyDump);
             }
             HandbookComponentScan.Outcome? outcome = scan.Run(list, meals, pies, sourced, cache);
             result = new ComponentResult(scan, buildId, outcome?.Index, scan.Summary, (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency,

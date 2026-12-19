@@ -15,6 +15,7 @@ public sealed class HandbookConfigTests
         Assert.True(config.RegisterReloadCommand);
         Assert.True(config.UseIndexCache);
         Assert.False(config.LogLoadTimings);
+        Assert.False(config.LogComponentKeyDump);
         Assert.Equal(HandbookConfig.DefaultFrameBudgetMs, config.FrameBudgetMs);
         Assert.Equal(HandbookConfig.DefaultIndexBatchSize, config.IndexBatchSize);
         Assert.Equal("evenbetterhandbook.json", HandbookConfig.FileName);
@@ -30,6 +31,7 @@ public sealed class HandbookConfigTests
         Assert.True(n.RegisterReloadCommand);
         Assert.True(n.UseIndexCache);
         Assert.False(n.LogLoadTimings);
+        Assert.False(n.LogComponentKeyDump);
         Assert.Equal(3.0, n.FrameBudgetMs);
         Assert.Equal(500, n.IndexBatchSize);
     }
@@ -89,6 +91,7 @@ public sealed class HandbookConfigTests
             RegisterReloadCommand = value,
             UseIndexCache = value,
             LogLoadTimings = value,
+            LogComponentKeyDump = value,
         };
         HandbookConfig n = HandbookConfig.Normalized(config);
         Assert.NotSame(config, n);
@@ -97,6 +100,7 @@ public sealed class HandbookConfigTests
         Assert.Equal(value, n.RegisterReloadCommand);
         Assert.Equal(value, n.UseIndexCache);
         Assert.Equal(value, n.LogLoadTimings);
+        Assert.Equal(value, n.LogComponentKeyDump);
         // Flags never need rewriting the file.
         Assert.False(HandbookConfig.NeedsNormalizing(config));
     }
@@ -145,5 +149,23 @@ public sealed class HandbookConfigTests
         HandbookConfig n = HandbookConfig.Normalized(config);
         Assert.False(n.UseIndexCache);
         Assert.True(n.ReuseUnchangedPages);
+    }
+
+    // ---- LogComponentKeyDump -------------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LogComponentKeyDumpIsCopiedAloneAndAlongsideANormalizedValue(bool value)
+    {
+        // Each flag on its own: copying one flag must not depend on another flag being set the same way.
+        var config = new HandbookConfig { LogComponentKeyDump = value, LogLoadTimings = !value };
+        HandbookConfig n = HandbookConfig.Normalized(config);
+        Assert.Equal(value, n.LogComponentKeyDump);
+        Assert.Equal(!value, n.LogLoadTimings);
+        Assert.False(HandbookConfig.NeedsNormalizing(config));
+        var bad = new HandbookConfig { LogComponentKeyDump = value, FrameBudgetMs = double.NaN };
+        Assert.True(HandbookConfig.NeedsNormalizing(bad));
+        Assert.Equal(value, HandbookConfig.Normalized(bad).LogComponentKeyDump);
     }
 }

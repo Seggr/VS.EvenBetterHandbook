@@ -192,6 +192,10 @@
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>LogLoadTimings</strong><br>(default false)</td>
 <td style="padding: 7px 10px; border: 1px solid #e1d8c7;">Writes load-time measurements (<code style="background: #efe8da; padding: 1px 5px; border-radius: 4px;">[EBH-Timing]</code> lines) to <code style="background: #efe8da; padding: 1px 5px; border-radius: 4px;">client-main.log</code>. This also works with Enabled set to false, in which case it only measures the vanilla handbook.</td>
 </tr>
+<tr>
+<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>LogComponentKeyDump</strong><br>(default false)</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">Needs UseIndexCache. A diagnostic for the recipe component cache: writes the parts of its key to <code style="background: #efe8da; padding: 1px 5px; border-radius: 4px;">components-key.txt</code> in the cache folder, so when the cache is not used, the log line says which parts changed. It makes loading a little slower, so leave it off unless you are asked to turn it on.</td>
+</tr>
 </tbody>
 </table>
 </div>

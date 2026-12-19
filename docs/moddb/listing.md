@@ -9,13 +9,13 @@ Shown on listing cards and link previews, not on the page itself. Pick one:
 
 | # | Summary | Chars |
 |---|---|---|
-| 1 | `Faster, smarter Vintage Story handbook: relevance-ranked search, quicker loading, no game freezes.` | 98 |
+| 1 | `Faster, smarter Vintage Story handbook: relevance-ranked search, quicker loading, far fewer stalls.` | 99 |
 | 2 | `Smarter handbook search for Vintage Story: best matches first, and the handbook opens faster.` | 93 |
 
 Recommendation: **1** - it fits the limit and names the three things a player notices. Check it against
 the page before saving: the description says results keep vanilla's ranking (grouped into tiers) and
-that the work is spread over frames and worker threads, but it never claims "relevance-ranked" or "no
-game freezes" in those words. **2** is the safer fallback if either reads as an overclaim.
+that the work is spread over frames and worker threads, but it never claims "relevance-ranked" in those
+words, and it does not promise a stall-free load (the best warm run still had 14 frames over 50 ms). **2** is the safer fallback if either reads as an overclaim.
 
 ## Fields
 
@@ -36,7 +36,7 @@ Suggested **tags** (use whichever of these the DB's tag list offers): `QoL`, `GU
 
 **Changelogs** belong to each release in the **Files** tab (one per uploaded zip), not in the
 description. Tag each release with the game versions it supports: `modinfo.json` declares 1.22.0 as
-the minimum, the build compiles against **1.22.7**, and it refuses any non-1.22 game.
+the minimum, the build compiles against **1.22.7**, and it refuses to compile against any non-1.22 game.
 
 ## Screenshots
 
@@ -116,7 +116,7 @@ Notes for later edits:
 - The editor strips `<script>`, `<style>` blocks, `<link>`, forms, `on*` attributes and most embeds.
   Keep styling inline, as the file does, and use only the markup it already uses.
 - **Do not add HTML comments** - the site turns them into visible text.
-- **Size:** the file is about 27 KB. The hard limit is 65,535 bytes; stay under 62 KB. Measure the
+- **Size:** the file is about 51 KB. The hard limit is 65,535 bytes; stay under 62 KB. Measure the
   byte count (not characters) after every edit, in both line endings (the working tree is CRLF per
   `.gitattributes`).
 - Inline `<code>` of 20 characters or fewer leaves out `overflow-wrap: anywhere;`; keep it on longer
@@ -128,7 +128,8 @@ Notes for later edits:
   A new key or default needs a row here.
 - The speed numbers come from one test setup (a large modpack, about 16,700 handbook stacks, 1.22.7) and
   the page says so. When they are measured again (`LogLoadTimings`, `tools/Get-LoadTimings.ps1`),
-  update the badge, "Why it's faster" and the comparison table together.
+  update the badge, the "How long it takes" charts, the "What it doesn't do" box, "Why it's faster" and the comparison
+  table together. The chart bars are hand-written: each bar's width is its value as a percentage of the longest bar in its group.
 
 ## Publishing a release
 

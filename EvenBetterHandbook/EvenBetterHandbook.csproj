@@ -32,10 +32,12 @@
     <!-- Harmony patches of the vanilla handbook live only in this project, under the Harmony id "evenbetterhandbook". -->
     <Reference Include="0Harmony">
       <HintPath>$(VINTAGE_STORY)/Lib/0Harmony.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/0Harmony.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/0Harmony.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="cairo-sharp">
       <HintPath>$(VINTAGE_STORY)/Lib/cairo-sharp.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/cairo-sharp.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/cairo-sharp.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

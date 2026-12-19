@@ -38,30 +38,37 @@
     </Reference>
     <Reference Include="cairo-sharp">
       <HintPath>$(VINTAGE_STORY)/Lib/cairo-sharp.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/cairo-sharp.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/cairo-sharp.dll</HintPath>
       <Private>true</Private>
     </Reference>
     <Reference Include="OpenTK.Graphics">
       <HintPath>$(VINTAGE_STORY)/Lib/OpenTK.Graphics.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/OpenTK.Graphics.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/OpenTK.Graphics.dll</HintPath>
       <Private>true</Private>
     </Reference>
     <Reference Include="OpenTK.Core">
       <HintPath>$(VINTAGE_STORY)/Lib/OpenTK.Core.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/OpenTK.Core.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/OpenTK.Core.dll</HintPath>
       <Private>true</Private>
     </Reference>
     <Reference Include="OpenTK.Mathematics">
       <HintPath>$(VINTAGE_STORY)/Lib/OpenTK.Mathematics.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/OpenTK.Mathematics.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/OpenTK.Mathematics.dll</HintPath>
       <Private>true</Private>
     </Reference>
     <Reference Include="Newtonsoft.Json">
       <HintPath>$(VINTAGE_STORY)/Lib/Newtonsoft.Json.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/Newtonsoft.Json.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/Newtonsoft.Json.dll</HintPath>
       <Private>true</Private>
     </Reference>
     <Reference Include="protobuf-net">
       <HintPath>$(VINTAGE_STORY)/Lib/protobuf-net.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/protobuf-net.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/protobuf-net.dll</HintPath>
       <Private>true</Private>
     </Reference>
     <Reference Include="SkiaSharp">
       <HintPath>$(VINTAGE_STORY)/Lib/SkiaSharp.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/SkiaSharp.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/SkiaSharp.dll</HintPath>
       <Private>true</Private>
     </Reference>
   </ItemGroup>

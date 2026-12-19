@@ -350,6 +350,62 @@ public sealed class HandbookFingerprintTests
         Assert.Equal(HandbookLangHashes.HashByDomain(entries)["m"], HandbookLangHashes.HashByDomain(entries)["m"]);
     }
 
+    // ---- Mirror (diagnostics, TODO-0035) ----
+
+    private static void AddEveryKind(HandbookFingerprint f) => f
+        .Add("x")
+        .Add((string?)null)
+        .Add(true)
+        .Add(7)
+        .Add(42L)
+        .Add(1.5d)
+        .Add(0.25f)
+        .Add(0xDEADBEEFUL)
+        .AddUnordered(new ulong[] { 2, 1 })
+        .AddSortedPairs(new[] { new KeyValuePair<string, string?>("k", "v") })
+        .AddBytes(new byte[] { 1, 2, 3 });
+
+    [Fact]
+    public void MirrorChainDoesNotChangeTheHash()
+    {
+        var mirrored = new HandbookFingerprint { Mirror = new HandbookFingerprint { Mirror = new HandbookFingerprint() } };
+        AddEveryKind(mirrored);
+        Assert.Equal(Hash(AddEveryKind), mirrored.GetHash());
+    }
+
+    [Fact]
+    public void MirrorChainReceivesExactlyTheBytesAddedWhileAttached()
+    {
+        var target = new HandbookFingerprint();
+        var first = new HandbookFingerprint();
+        var second = new HandbookFingerprint();
+        target.Add("before");
+        target.Mirror = first;
+        first.Mirror = second;
+        AddEveryKind(target);
+        target.Mirror = null;
+        target.Add("after");
+
+        ulong expected = Hash(AddEveryKind);
+        Assert.Equal(expected, first.GetHash());
+        Assert.Equal(expected, second.GetHash());
+        Assert.Equal(Hash(f => { f.Add("before"); AddEveryKind(f); f.Add("after"); }), target.GetHash());
+    }
+
+    [Fact]
+    public void ResetLeavesTheMirrorAlone()
+    {
+        var mirror = new HandbookFingerprint();
+        var target = new HandbookFingerprint { Mirror = mirror };
+        target.Add(1);
+        target.Reset();
+        Assert.Same(mirror, target.Mirror);
+        Assert.Equal(Hash(f => f.Add(1)), mirror.GetHash());
+        target.Add(2);
+        Assert.Equal(Hash(f => f.Add(2)), target.GetHash());
+        Assert.Equal(Hash(f => f.Add(1).Add(2)), mirror.GetHash());
+    }
+
     private static string[] Sorted(IEnumerable<string> values)
     {
         var list = new List<string>(values);

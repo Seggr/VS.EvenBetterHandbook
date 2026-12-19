@@ -431,33 +431,41 @@ internal sealed class HandbookFingerprinter
     /// <summary>
     /// Adds what the component cache key needs from this fingerprinter (DES-0003 step 4): the foreign patches on <see cref="ComponentMethods"/>
     /// and on the base description surface, and every language domain's hash (current, then default language). Thread rules as
-    /// <see cref="Compute"/> (call under a lock on this instance when another thread may use it).
+    /// <see cref="Compute"/> (call under a lock on this instance when another thread may use it). <paramref name="trace"/> (diagnostics) gets
+    /// the sections "patches" (one entry per owner) and "lang" (one per language and domain); the bytes added are the same either way.
     /// </summary>
-    public void AddComponentContext(HandbookFingerprint fp)
+    public void AddComponentContext(HandbookFingerprint fp, HandbookKeyTrace? trace = null)
     {
         List<string> owners = PatchOwnersOf(ComponentMethods);
         owners.AddRange(SurfacePatchOwners());
+        trace?.BeginSection("patches", "patch");
         fp.Add(owners.Count);
         foreach (string owner in owners)
         {
+            trace?.BeginEntry(owner);
             fp.Add(owner);
+            trace?.EndEntry();
         }
-        AddAllLang(fp, langHashes);
+        trace?.BeginSection("lang", "lang");
+        AddAllLang(fp, langHashes, trace, "current/");
         fp.Add(langDefaultHashes is not null);
         if (langDefaultHashes is not null)
         {
-            AddAllLang(fp, langDefaultHashes);
+            AddAllLang(fp, langDefaultHashes, trace, "default/");
         }
+        trace?.EndSection();
     }
 
-    private static void AddAllLang(HandbookFingerprint fp, IReadOnlyDictionary<string, ulong> hashes)
+    private static void AddAllLang(HandbookFingerprint fp, IReadOnlyDictionary<string, ulong> hashes, HandbookKeyTrace? trace, string which)
     {
         var domains = hashes.Keys.ToList();
         domains.Sort(StringComparer.Ordinal);
         fp.Add(domains.Count);
         foreach (string domain in domains)
         {
+            trace?.BeginEntry(which + domain);
             fp.Add(domain).Add(hashes[domain]);
+            trace?.EndEntry();
         }
     }
 
@@ -466,6 +474,27 @@ internal sealed class HandbookFingerprinter
     /// domains), or null when it cannot be made. Thread rules as <see cref="Compute"/>.
     /// </summary>
     public ulong? CollectibleFingerprint(CollectibleObject collectible) => Collectible(collectible);
+
+    /// <summary>
+    /// Diagnostics (TODO-0035): the collectible's fingerprint made afresh now (not the memo, which was made when the load computed the
+    /// fingerprints) and the hashes of its parts (<see cref="HandbookFingerprintParts.Format"/>: base, attrs, props, behaviors with a
+    /// block's draw type and material, code, lang, mod), or null and the error. Never throws, logs nothing, never replaces the memo. Thread rules
+    /// as <see cref="Compute"/>.
+    /// </summary>
+    public (ulong? Fresh, string Parts) CollectibleFingerprintParts(CollectibleObject collectible)
+    {
+        var fp = new HandbookFingerprint();
+        var parts = new HandbookFingerprintParts(fp);
+        try
+        {
+            ulong fresh = CollectibleHash(collectible, fp, parts);
+            return (fresh, parts.Format());
+        }
+        catch (Exception ex)
+        {
+            return (null, "error: " + ex.Message);
+        }
+    }
 
     /// <summary>The fingerprint of one stack's page inputs, or null when it cannot be made (logged once per session).</summary>
     private ulong? Fingerprint(ItemStack stack)
@@ -526,14 +555,21 @@ internal sealed class HandbookFingerprinter
         return hash;
     }
 
-    private ulong CollectibleHash(CollectibleObject collectible)
+    /// <summary>
+    /// The fingerprint of a collectible's inputs, added to <paramref name="fp"/> (null: a new one); <paramref name="parts"/> (diagnostics,
+    /// over <paramref name="fp"/>) gets the hashes of its parts.
+    /// </summary>
+    private ulong CollectibleHash(CollectibleObject collectible, HandbookFingerprint? fp = null, HandbookFingerprintParts? parts = null)
     {
         string domain = collectible.Code?.Domain ?? HandbookLangHashes.DefaultDomain;
-        var fp = new HandbookFingerprint()
-            .Add("ebh-collectible")
+        fp ??= new HandbookFingerprint();
+        parts?.Part("base");
+        fp.Add("ebh-collectible")
             .Add(collectible.Code?.ToString())
-            .Add(collectible.GetType().FullName)
-            .Add(collectible.Attributes?.ToString());
+            .Add(collectible.GetType().FullName);
+        parts?.Part("attrs");
+        fp.Add(collectible.Attributes?.ToString());
+        parts?.Part("props");
         ThreeBytes light = collectible.LightHsv;
         fp.Add((int)light[0]).Add((int)light[1]).Add((int)light[2]);
         fp.Add((int)collectible.MatterState)
@@ -570,6 +606,7 @@ internal sealed class HandbookFingerprinter
         }
 
         // Behaviors: the collectible's, then a block's own (the same instance counts once), in their order (they run in it).
+        parts?.Part("behaviors");
         var behaviors = new List<CollectibleBehavior>();
         var seen = new HashSet<CollectibleBehavior>(ReferenceEqualityComparer.Instance);
         foreach (CollectibleBehavior? behavior in collectible.CollectibleBehaviors ?? Array.Empty<CollectibleBehavior>())
@@ -601,6 +638,7 @@ internal sealed class HandbookFingerprinter
         }
 
         // Code identity: the collectible type's chain, then every behavior type's.
+        parts?.Part("code");
         fp.Add(TypeIdentity(collectible.GetType()));
         foreach (CollectibleBehavior behavior in behaviors)
         {
@@ -608,6 +646,7 @@ internal sealed class HandbookFingerprinter
         }
 
         // Language: per domain the page can use (sorted), the current language's hash, then the default language's.
+        parts?.Part("lang");
         fp.Add(outputDomains.Count);
         foreach (string used in outputDomains)
         {
@@ -619,6 +658,7 @@ internal sealed class HandbookFingerprinter
             }
         }
         // The mod name (shown on item pages of mods).
+        parts?.Part("mod");
         if (!string.Equals(domain, HandbookLangHashes.DefaultDomain, StringComparison.Ordinal))
         {
             fp.Add(modNames.TryGetValue(domain, out string? name) ? name : null);

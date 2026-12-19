@@ -36,6 +36,13 @@ public sealed class HandbookFingerprint
 
     private readonly HandbookXxHash64 hasher = new();
 
+    /// <summary>
+    /// A fingerprint that receives every byte added to this one from now on (diagnostics: the per-section and per-entry hashes of one key,
+    /// <see cref="HandbookKeyTrace"/>); its own mirror receives them too. Null: none. Never changes this fingerprint's result;
+    /// <see cref="Reset"/> does not touch it.
+    /// </summary>
+    internal HandbookFingerprint? Mirror { get; set; }
+
     /// <summary>Hex characters of <see cref="ToHex"/>.</summary>
     public const int HexLength = 16;
 
@@ -53,7 +60,7 @@ public sealed class HandbookFingerprint
         Span<byte> head = stackalloc byte[5];
         head[0] = TagString;
         BinaryPrimitives.WriteInt32LittleEndian(head[1..], value.Length);
-        hasher.Append(head);
+        Append(head);
         AppendChars(value.AsSpan());
         return this;
     }
@@ -64,7 +71,7 @@ public sealed class HandbookFingerprint
         Span<byte> bytes = stackalloc byte[2];
         bytes[0] = TagBool;
         bytes[1] = value ? (byte)1 : (byte)0;
-        hasher.Append(bytes);
+        Append(bytes);
         return this;
     }
 
@@ -74,7 +81,7 @@ public sealed class HandbookFingerprint
         Span<byte> bytes = stackalloc byte[5];
         bytes[0] = TagInt;
         BinaryPrimitives.WriteInt32LittleEndian(bytes[1..], value);
-        hasher.Append(bytes);
+        Append(bytes);
         return this;
     }
 
@@ -84,7 +91,7 @@ public sealed class HandbookFingerprint
         Span<byte> bytes = stackalloc byte[9];
         bytes[0] = TagLong;
         BinaryPrimitives.WriteInt64LittleEndian(bytes[1..], value);
-        hasher.Append(bytes);
+        Append(bytes);
         return this;
     }
 
@@ -97,7 +104,7 @@ public sealed class HandbookFingerprint
         Span<byte> bytes = stackalloc byte[9];
         bytes[0] = TagDouble;
         BinaryPrimitives.WriteUInt64LittleEndian(bytes[1..], CanonicalBits(value));
-        hasher.Append(bytes);
+        Append(bytes);
         return this;
     }
 
@@ -110,7 +117,7 @@ public sealed class HandbookFingerprint
         Span<byte> bytes = stackalloc byte[5];
         bytes[0] = TagFloat;
         BinaryPrimitives.WriteUInt32LittleEndian(bytes[1..], CanonicalBits(value));
-        hasher.Append(bytes);
+        Append(bytes);
         return this;
     }
 
@@ -120,7 +127,7 @@ public sealed class HandbookFingerprint
         Span<byte> bytes = stackalloc byte[9];
         bytes[0] = TagHash;
         BinaryPrimitives.WriteUInt64LittleEndian(bytes[1..], value);
-        hasher.Append(bytes);
+        Append(bytes);
         return this;
     }
 
@@ -130,8 +137,8 @@ public sealed class HandbookFingerprint
         Span<byte> head = stackalloc byte[5];
         head[0] = TagBytes;
         BinaryPrimitives.WriteInt32LittleEndian(head[1..], value.Length);
-        hasher.Append(head);
-        hasher.Append(value);
+        Append(head);
+        Append(value);
         return this;
     }
 
@@ -146,11 +153,11 @@ public sealed class HandbookFingerprint
         Span<byte> bytes = stackalloc byte[8];
         bytes[0] = TagUnordered;
         BinaryPrimitives.WriteInt32LittleEndian(bytes[1..5], list.Count);
-        hasher.Append(bytes[..5]);
+        Append(bytes[..5]);
         foreach (ulong value in list)
         {
             BinaryPrimitives.WriteUInt64LittleEndian(bytes, value);
-            hasher.Append(bytes);
+            Append(bytes);
         }
         return this;
     }
@@ -170,7 +177,7 @@ public sealed class HandbookFingerprint
         Span<byte> head = stackalloc byte[5];
         head[0] = TagPairs;
         BinaryPrimitives.WriteInt32LittleEndian(head[1..], list.Count);
-        hasher.Append(head);
+        Append(head);
         foreach (KeyValuePair<string, string?> pair in list)
         {
             Add(pair.Key);
@@ -228,25 +235,35 @@ public sealed class HandbookFingerprint
         return value == 0f ? 0U : BitConverter.SingleToUInt32Bits(value);
     }
 
+    /// <summary>Hashes <paramref name="bytes"/>, and passes them on to the <see cref="Mirror"/> chain.</summary>
+    private void Append(ReadOnlySpan<byte> bytes)
+    {
+        hasher.Append(bytes);
+        for (HandbookFingerprint? mirror = Mirror; mirror is not null; mirror = mirror.Mirror)
+        {
+            mirror.hasher.Append(bytes);
+        }
+    }
+
     private void WriteTag(byte tag)
     {
         Span<byte> bytes = stackalloc byte[1];
         bytes[0] = tag;
-        hasher.Append(bytes);
+        Append(bytes);
     }
 
     private void AppendChars(ReadOnlySpan<char> chars)
     {
         if (BitConverter.IsLittleEndian)
         {
-            hasher.Append(MemoryMarshal.AsBytes(chars));
+            Append(MemoryMarshal.AsBytes(chars));
             return;
         }
         Span<byte> unit = stackalloc byte[2];
         foreach (char c in chars)
         {
             BinaryPrimitives.WriteUInt16LittleEndian(unit, c);
-            hasher.Append(unit);
+            Append(unit);
         }
     }
 }

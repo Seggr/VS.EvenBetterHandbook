@@ -234,6 +234,13 @@ internal sealed class HandbookBuilder : IDisposable
     // The component scan of the current build has started (the recipe component sources are read then): a source changing later needs a
     // new scan (componentsRescan), started by the next Step.
     private bool componentsStarted;
+    // Whether the build's component index (components) was replayed from the component cache, not scanned (TODO-0035).
+    private bool componentsFromCache;
+
+    /// <summary>
+    /// Whether the current build's component index came from the component cache (false: a full scan, or no index yet). Main thread.
+    /// </summary>
+    public bool ComponentsFromCache => componentsFromCache;
     private bool componentsRescan;
 
     public HandbookBuilder(ICoreClientAPI capi, ILogger logger, HandbookConfig config, HandbookIndexer indexer, HandbookPages pages,
@@ -560,6 +567,7 @@ internal sealed class HandbookBuilder : IDisposable
         CancelRecipes();
         CancelComponents();
         components = null;
+        componentsFromCache = false;
         componentsStarted = false;
         componentsRescan = false;
         batcher.Clear();
@@ -1713,6 +1721,10 @@ internal sealed class HandbookBuilder : IDisposable
             }
         }
         int build = Plan.Builds;
+        // A build whose index was scanned in full compares two full scans: the component cache is not exercised then (TODO-0035).
+        string origin = componentsFromCache
+            ? "the build's index came from the component cache"
+            : "the build's index came from a full scan, not the component cache, so this does not exercise the cache";
         var thread = new Thread(() =>
         {
             try
@@ -1733,13 +1745,13 @@ internal sealed class HandbookBuilder : IDisposable
                 }
                 if (differ.Count == 0 && outcome.Index.PageCount == live.PageCount)
                 {
-                    logger.Notification("[EvenBetterHandbook] component verification (build {0}): {1} pages compared with a scan without the cache in {2} ms; 0 mismatches.",
-                        build, codes.Count, watch.ElapsedMilliseconds);
+                    logger.Notification("Component verification (build {0}): {1} pages compared with a scan without the cache in {2} ms; 0 mismatches ({3}).",
+                        build, codes.Count, watch.ElapsedMilliseconds, origin);
                 }
                 else
                 {
-                    logger.Warning("[EvenBetterHandbook] component verification (build {0}): {1} pages compared with a scan without the cache in {2} ms; {3} differ ({4} vs {5} pages with components), first: {6}",
-                        build, codes.Count, watch.ElapsedMilliseconds, differ.Count, live.PageCount, outcome.Index.PageCount, string.Join(", ", differ.Take(10)));
+                    logger.Warning("Component verification (build {0}): {1} pages compared with a scan without the cache in {2} ms; {3} differ ({4} vs {5} pages with components; {6}), first: {7}",
+                        build, codes.Count, watch.ElapsedMilliseconds, differ.Count, live.PageCount, outcome.Index.PageCount, origin, string.Join(", ", differ.Take(10)));
                 }
             }
             catch (Exception ex)
@@ -1766,7 +1778,8 @@ internal sealed class HandbookBuilder : IDisposable
             Interlocked.Decrement(ref backgroundWork);
             throw;
         }
-        logger.Notification("[EvenBetterHandbook] component verification started: the recipes are scanned again without the cache in the background.");
+        logger.Notification("Component verification started: the recipes are scanned again without the cache in the background ({0}).",
+            origin);
         return true;
     }
 
@@ -1785,7 +1798,7 @@ internal sealed class HandbookBuilder : IDisposable
             HandbookComponentScan.CacheInput? cache = null;
             if (fingerprinter is not null && target is { } context)
             {
-                cache = new HandbookComponentScan.CacheInput(fingerprinter, reader?.Invoke(context.Directory, context.ContextHash));
+                cache = new HandbookComponentScan.CacheInput(fingerprinter, reader?.Invoke(context.Directory, context.ContextHash), context.Directory);
             }
             HandbookComponentScan.Outcome? outcome = scan.Run(list, meals, pies, sourced, cache);
             result = new ComponentResult(scan, buildId, outcome?.Index, scan.Summary, (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency,
@@ -1848,6 +1861,7 @@ internal sealed class HandbookBuilder : IDisposable
                 return;
             }
             components = built;
+            componentsFromCache = result.FromCache;
             // Entries still in the batcher were made without the names: they must reach the index before the patch.
             batcher.Flush();
             indexer.EnqueuePatchComponents(built.Text);

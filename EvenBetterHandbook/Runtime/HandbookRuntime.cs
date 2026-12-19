@@ -561,8 +561,10 @@ internal sealed class HandbookRuntime : IDisposable
                         }
                         if (string.Equals(args[0] as string, "verifycomponents", StringComparison.OrdinalIgnoreCase))
                         {
-                            return Session?.Builder.VerifyComponents() == true
-                                ? TextCommandResult.Success(HandbookText.L("command-verify-started"))
+                            // Plainly say when the index was scanned in full: the comparison does not exercise the component cache then.
+                            return Session?.Builder is { } builder && builder.VerifyComponents()
+                                ? TextCommandResult.Success(HandbookText.L(builder.ComponentsFromCache
+                                    ? "command-verify-started" : "command-verify-components-scanned"))
                                 : TextCommandResult.Error(HandbookText.L("command-verify-busy"));
                         }
                         bool full = string.Equals(args[0] as string, "full", StringComparison.OrdinalIgnoreCase);

@@ -129,6 +129,15 @@ public static class HandbookComponentCacheFormat
     /// <summary>The file name in the context directory.</summary>
     public const string FileName = "components.ebhcomponents";
 
+    /// <summary>
+    /// The diagnostic dump of the last cache key computation (TODO-0035, <see cref="HandbookKeyTrace"/>), next to <see cref="FileName"/>.
+    /// Not part of the cache: nothing reads it back except the section summary of the next miss's log line.
+    /// </summary>
+    public const string KeyDumpFileName = "components-key.txt";
+
+    /// <summary>The dump before <see cref="KeyDumpFileName"/> (renamed when a new one is written), for diffing two loads.</summary>
+    public const string KeyDumpPreviousFileName = "components-key.prev.txt";
+
     /// <summary>The header size in bytes: magic, format version, context hash.</summary>
     public const int HeaderSize = 16;
 

@@ -1,0 +1,142 @@
+name: Release
+
+# Pushing a tag vX.Y.Z builds the mod and publishes evenbetterhandbook_X.Y.Z.zip as a GitHub Release.
+# The tag must match EvenBetterHandbook/modinfo.json's version (and EvenBetterHandbook.csproj's <Version>) and point at a
+# commit on main (the build for the stable game version) or on a <major>.<minor>.x branch (the build for
+# that other game version, e.g. 1.23.x).
+# The game version the release is for comes from that commit's modinfo.json, and a release that is not
+# the highest version tag is not marked Latest, so a fix on an older line never displaces a newer
+# line's release.
+# The zip is built by ci.yml against the game version in its VS_GAME_VERSION (1.22.0 on main, matching
+# modinfo.json's "game": "1.22.0"); its package.sh fails the release when the dll's game references do
+# not fit modinfo.json's dependencies.game.
+# The release notes are a change summary (.github/scripts/release-notes.sh). Uploading to the
+# Vintage Story mod DB stays manual (it has no upload API).
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      game-version: ${{ steps.check.outputs.game-version }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag against modinfo.json, the csproj and the release branches
+        id: check
+        run: |
+          set -euo pipefail
+          modinfo=EvenBetterHandbook/modinfo.json
+          csproj=EvenBetterHandbook/EvenBetterHandbook.csproj
+          version="$(jq -er '.version' "$modinfo")"
+          game="$(jq -er '.dependencies.game' "$modinfo")"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error file=$modinfo::Tag $GITHUB_REF_NAME does not match modinfo.json version $version (expected tag v$version)"
+            exit 1
+          fi
+          # The assembly version modder-API consumers see must match the mod version.
+          csproj_version="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' "$csproj" | head -n 1)"
+          if [ "$csproj_version" != "$version" ]; then
+            echo "::error file=$csproj::EvenBetterHandbook.csproj <Version> '$csproj_version' does not match modinfo.json version $version"
+            exit 1
+          fi
+          # The release branches are main and every <major>.<minor>.x branch on the remote (main is
+          # checked first: a version branch is rebased onto main, so it contains main's commits too).
+          git fetch --no-tags --quiet origin '+refs/heads/*:refs/remotes/origin/*'
+          on_branch=""
+          for branch in $(git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin \
+            | grep -Ex 'main|[0-9]+\.[0-9]+\.x' | sort -r); do
+            if git merge-base --is-ancestor "$GITHUB_SHA" "origin/$branch"; then
+              on_branch="$branch"
+              break
+            fi
+          done
+          if [ -z "$on_branch" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main or on a <major>.<minor>.x branch"
+            exit 1
+          fi
+          echo "Tag $GITHUB_REF_NAME = modinfo.json $version, on $on_branch; game dependency $game"
+          {
+            echo "version=$version"
+            echo "game-version=$game"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: verify
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: GitHub Release
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download the mod zip
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.artifact-name }}
+          path: dist
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          BUILT_VERSION: ${{ needs.build.outputs.version }}
+          GAME_VERSION: ${{ needs.verify.outputs.game-version }}
+          ZIP_NAME: ${{ needs.build.outputs.zip-name }}
+        run: |
+          set -euo pipefail
+          if [ "$BUILT_VERSION" != "$VERSION" ]; then
+            echo "::error::Built version $BUILT_VERSION does not match the tag's version $VERSION"
+            exit 1
+          fi
+          zip="dist/$ZIP_NAME"
+          test -f "$zip"
+
+          notes="$RUNNER_TEMP/release-notes.md"
+          bash .github/scripts/release-notes.sh "$GITHUB_REF_NAME" "$GAME_VERSION" "$GH_REPO" > "$notes"
+          cat "$notes"
+
+          flags=()
+          # A release built for a pre-release or release-candidate game version is a pre-release.
+          if [[ "$GAME_VERSION" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          # Only the highest version tag (across all release lines) becomes the Latest release;
+          # versionsort.suffix sorts x.y.z-rc.N below x.y.z.
+          highest="$(git -c versionsort.suffix=- tag -l 'v[0-9]*' --sort=-v:refname | head -n 1)"
+          if [ "$highest" != "$GITHUB_REF_NAME" ]; then
+            echo "$GITHUB_REF_NAME is not the highest version tag ($highest): not marking it Latest"
+            flags+=(--latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" "$zip" \
+            --verify-tag \
+            --title "EvenBetterHandbook $VERSION" \
+            --notes-file "$notes" \
+            "${flags[@]}"

@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main, '*.*.x']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      version:
+        description: The mod version from EvenBetterHandbook/modinfo.json.
+        value: ${{ jobs.build.outputs.version }}
+      zip-name:
+        description: The mod zip's file name, evenbetterhandbook_<version>.zip.
+        value: ${{ jobs.build.outputs.zip-name }}
+      artifact-name:
+        description: The name of the workflow artifact holding the zip.
+        value: ${{ jobs.build.outputs.artifact-name }}
+
+permissions:
+  contents: read
+
+env:
+  # The ONE place the game version CI builds and packages against is set. Release zips must reference
+  # the game modinfo.json declares as dependencies.game (house rule: "game": "1.22.0"), so this is
+  # 1.22.0, whose VintagestoryAPI/VintagestoryLib carry assembly version 1.0.0.0 (what every 1.22.x
+  # satisfies) - the CI equivalent of build.ps1 -Package -Game vs-ref-1.22.0. The official 1.22.0
+  # dedicated-server archive is byte-identical to that reference set. package.sh fails (and deletes
+  # the zip) when the dll's references do not match this game or do not fit dependencies.game.
+  # Tests are not part of CI: they need native game libraries and run locally (test.ps1) against
+  # the 1.22.7 install, like dev builds and deploys; only this packaged build targets 1.22.0. They
+  # could not move to 1.22.0 anyway: EvenBetterHandbook.Tests calls GuiDialog.RegexFromSearchText,
+  # which 1.22.0's VintagestoryAPI lacks, so the tests do not compile against it.
+  # .github/actions/setup-vintagestory and .github/scripts/check-game-refs.ps1 are shared copies of
+  # BetterUIX's; package.sh and check-embedded-deps.ps1 are this mod's own (ported from build.ps1).
+  VS_GAME_VERSION: '1.22.0'
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    env:
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      zip-name: ${{ steps.package.outputs.zip-name }}
+      artifact-name: ${{ steps.package.outputs.artifact-name }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      # Downloads the VS_GAME_VERSION dedicated-server archive from the official CDN, checks its md5
+      # against api.vintagestory.at, caches it, and exports VINTAGE_STORY (the csproj HintPaths) plus
+      # VS_LIB_FALLBACK for the third-party OpenTK libraries the server archive lacks.
+      - name: Set up Vintage Story assemblies
+        uses: ./.github/actions/setup-vintagestory
+        with:
+          game-version: ${{ env.VS_GAME_VERSION }}
+
+      # The mod project only (as build.ps1 -Package): EvenBetterHandbook.Search's sources are compiled
+      # into EvenBetterHandbook.dll and its Lucene.NET dlls embedded as resources. The tests run
+      # locally, not in CI (see VS_GAME_VERSION above).
+      - name: Build
+        run: dotnet build EvenBetterHandbook/EvenBetterHandbook.csproj -c Release
+
+      - name: Package
+        id: package
+        run: bash .github/scripts/package.sh EvenBetterHandbook/bin/Release/Mods/evenbetterhandbook Releases
+
+      - name: Upload the mod zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.artifact-name }}
+          path: ${{ steps.package.outputs.zip-path }}
+          if-no-files-found: error

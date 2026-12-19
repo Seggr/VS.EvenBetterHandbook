@@ -1,19 +1,18 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-    Builds the ModDB logo images for EvenBetterHandbook from a capture of its handbook window.
+    Builds the ModDB logo images for EvenBetterHandbook from original vector art drawn by this script.
 
 .DESCRIPTION
-    Source: screenshots-src/handbook-overview.png (git-ignored; the raw capture make-screenshots.ps1 turns
-    into screenshots/01-handbook-overview.jpg). EvenBetterHandbook ships no art of its own (no modicon.png),
-    so the logo shows the handbook window itself.
+    The art is drawn here in code (System.Drawing paths): an open handbook (leather cover, parchment
+    pages with text lines, an item-icon frame with a stone block, a ribbon bookmark) with a brass magnifying glass
+    over the right page that enlarges the lines under it and marks one as the search hit. Nothing is read from disk except the font, so the logo
+    is reproducible and contains no game assets or third-party art.
 
-    The window is cut out of the capture ($Crop: the window from its dark outer border, without the world
-    around it) and drawn "contain" (scaled uniformly, never stretched or cropped) on a canvas filled with
-    that border colour, so the padding is seamless. A subtle radial vignette darkens the corners. The
-    wordmark variants add "EvenBetterHandbook" under the art: "EvenBetter" in white with a black outline
-    and "Handbook" in bronze, in a bold system face (Segoe UI Bold by default; EvenBetterHandbook bundles
-    no font).
+    The art is drawn "contain" (scaled uniformly, never stretched or cropped) on a dark warm canvas with a
+    subtle radial vignette, the same family look as the BetterUIX logo. The wordmark variants add
+    "EvenBetterHandbook" under the art: "EvenBetter" in white with a black outline and "Handbook" in
+    bronze, in a bold system face (Segoe UI Bold by default; EvenBetterHandbook bundles no font).
 
     ModDB wants the logo at 480 x 480 or 480 x 320; it is uploaded as a screenshot and then selected as
     the logo. 480 x 320 matches the listing cards.
@@ -42,20 +41,215 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
-$srcPath = Join-Path $PSScriptRoot 'screenshots-src\handbook-overview.png'
-$outDir  = $PSScriptRoot
-$Crop    = @(7, 11, 943, 866)   # x, y, w, h: the handbook window inside the capture
-
-if (-not (Test-Path -LiteralPath $srcPath)) { throw "Missing source capture: $srcPath (see listing.md, Screenshots)" }
+$outDir = $PSScriptRoot
 if (-not (Test-Path -LiteralPath $FontFile)) { throw "Missing font: $FontFile (pass -FontFile)" }
 
-# Pixel helper compiled once (PowerShell loops over every pixel would be far too slow).
-if (-not ('EbhLogoPixels' -as [type])) {
+# Art and pixel helpers compiled once (PowerShell loops over every pixel would be far too slow).
+if (-not ('EbhLogoArt' -as [type])) {
     Add-Type -ReferencedAssemblies System.Drawing.Common, System.Drawing.Primitives -TypeDefinition @'
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+
+public static class EbhLogoArt
+{
+    /// <summary>The art's bounds in its own design space (the book, its shadow and the magnifier handle).</summary>
+    public static readonly RectangleF Box = new RectangleF(20f, 18f, 362f, 226f);
+
+    const float Spine = 200f;
+
+    static Color C(string hex) { return ColorTranslator.FromHtml(hex); }
+    static Color C(int a, string hex) { return Color.FromArgb(a, ColorTranslator.FromHtml(hex)); }
+
+    /// <summary>Maps a right-page x to the left page when <paramref name="left"/> is set.</summary>
+    static float X(bool left, float x) { return left ? 2 * Spine - x : x; }
+
+    /// <summary>One page outline; <paramref name="grow"/> pushes the outer and bottom edges out (page stack, cover).</summary>
+    static GraphicsPath Page(bool left, float grow, float drop)
+    {
+        var p = new GraphicsPath();
+        float o = 356f + grow;
+        p.AddBezier(X(left, Spine), 52f + drop * 0.35f, X(left, 240f), 30f + drop * 0.2f, X(left, 310f + grow * 0.5f), 28f + drop * 0.2f, X(left, o), 40f + drop * 0.25f);
+        p.AddLine(X(left, o), 40f + drop * 0.25f, X(left, o), 200f + drop);
+        p.AddBezier(X(left, o), 200f + drop, X(left, 310f + grow * 0.5f), 192f + drop, X(left, 240f), 196f + drop, X(left, Spine), 212f + drop);
+        p.CloseFigure();
+        return p;
+    }
+
+    /// <summary>A text line following the page's top curve, <paramref name="off"/> below it, between x0 and x1 (right-page coordinates).</summary>
+    static void Line(Graphics g, Pen pen, bool left, float off, float x0, float x1)
+    {
+        // Blend the page's top and bottom curves by depth, so lines flatten towards the bottom like a real page.
+        Func<float, float, float, float> curve = (x, rise, droop) =>
+        {
+            float t = (x - Spine) / (356f - Spine);
+            return -rise * (float)Math.Sin(Math.Min(1.0, t * 1.35) * Math.PI / 2) + droop * t * t * t;
+        };
+        float u = Math.Min(1f, off / 160f);
+        Func<float, float> top = x => 52f + off + (1 - u) * curve(x, 24f, 12f) + u * curve(x, 18f, 6f);
+        int n = 12;
+        var pts = new PointF[n + 1];
+        for (int i = 0; i <= n; i++)
+        {
+            float x = x0 + (x1 - x0) * i / n;
+            pts[i] = new PointF(X(left, x), top(x));
+        }
+        g.DrawCurve(pen, pts, 0.5f);
+    }
+
+    static void PageText(Graphics g, bool left, float scale)
+    {
+        using (var head = new Pen(C("#a5672e"), 3.6f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var pen = new Pen(C(235, "#8e7754"), 2.3f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            if (left)
+            {
+                Line(g, head, true, 20f, 214f, 300f);
+                // Lines beside the item-icon frame, then full-width lines.
+                for (int k = 0; k < 3; k++) Line(g, pen, true, 38f + k * 13f, 214f, 284f - (k == 2 ? 22f : 0f));
+                for (int k = 0; k < 6; k++) Line(g, pen, true, 90f + k * 13f, 214f, k == 5 ? 290f : 342f);
+            }
+            else
+            {
+                Line(g, head, false, 20f, 214f, 312f);
+                for (int k = 0; k < 10; k++) Line(g, pen, false, 38f + k * 13f, 214f, k == 4 || k == 9 ? 296f : 342f);
+            }
+        }
+    }
+
+    static void Cube(Graphics g)
+    {
+        // A small framed item icon on the left page, like a handbook entry's icon.
+        float cx = 323f, cy = 66f;   // right-page coordinates, mirrored below
+        var frame = new RectangleF(X(true, cx) - 22f, cy - 21f, 44f, 42f);
+        using (var b = new SolidBrush(C(70, "#7a5a36"))) g.FillRectangle(b, frame);
+        using (var p = new Pen(C("#8e7754"), 1.6f)) g.DrawRectangle(p, frame.X, frame.Y, frame.Width, frame.Height);
+
+        float x = frame.X + frame.Width / 2, y = frame.Y + frame.Height / 2 + 1f, s = 14f, h = s * 0.55f;
+        var topF = new[] { new PointF(x, y - h - s * 0.5f), new PointF(x + s, y - s * 0.5f), new PointF(x, y + h - s * 0.5f), new PointF(x - s, y - s * 0.5f) };
+        var leftF = new[] { new PointF(x - s, y - s * 0.5f), new PointF(x, y + h - s * 0.5f), new PointF(x, y + h + s * 0.5f), new PointF(x - s, y + s * 0.5f) };
+        var rightF = new[] { new PointF(x + s, y - s * 0.5f), new PointF(x, y + h - s * 0.5f), new PointF(x, y + h + s * 0.5f), new PointF(x + s, y + s * 0.5f) };
+        using (var b = new SolidBrush(C("#b9b2a6"))) g.FillPolygon(b, topF);
+        using (var b = new SolidBrush(C("#8f877b"))) g.FillPolygon(b, leftF);
+        using (var b = new SolidBrush(C("#6e675d"))) g.FillPolygon(b, rightF);
+        using (var p = new Pen(C("#3a2414"), 1.2f) { LineJoin = LineJoin.Round })
+        {
+            g.DrawPolygon(p, topF); g.DrawPolygon(p, leftF); g.DrawPolygon(p, rightF);
+        }
+    }
+
+    /// <summary>Draws the art scaled uniformly ("contain") and centred into <paramref name="dest"/>.</summary>
+    public static void Draw(Graphics g, RectangleF dest)
+    {
+        float s = Math.Min(dest.Width / Box.Width, dest.Height / Box.Height);
+        var state = g.Save();
+        g.TranslateTransform(dest.X + (dest.Width - Box.Width * s) / 2, dest.Y + (dest.Height - Box.Height * s) / 2);
+        g.ScaleTransform(s, s);
+        g.TranslateTransform(-Box.X, -Box.Y);
+
+        // Soft shadow under the book.
+        using (var sh = new GraphicsPath())
+        {
+            sh.AddEllipse(30f, 214f, 340f, 26f);
+            using (var pb = new PathGradientBrush(sh) { CenterColor = Color.FromArgb(150, 0, 0, 0), SurroundColors = new[] { Color.FromArgb(0, 0, 0, 0) } })
+                g.FillPath(pb, sh);
+        }
+
+        var ink = C("#1c0f0a");
+        foreach (bool left in new[] { true, false })
+        {
+            // Leather cover, then the page block (three edges), then the top page.
+            using (var cover = Page(left, 11f, 16f))
+            using (var b = new LinearGradientBrush(new PointF(X(left, Spine), 0), new PointF(X(left, 370f), 0), C("#4a1d14"), C("#7a3422")))
+            using (var p = new Pen(ink, 2.4f) { LineJoin = LineJoin.Round })
+            {
+                g.FillPath(b, cover); g.DrawPath(p, cover);
+            }
+            for (int i = 3; i >= 1; i--)
+            {
+                using (var layer = Page(left, i * 2.2f, i * 3.2f))
+                using (var b = new SolidBrush(C(i % 2 == 0 ? "#d2bd90" : "#c3ab7c")))
+                using (var p = new Pen(C("#6d5638"), 1.1f) { LineJoin = LineJoin.Round })
+                {
+                    g.FillPath(b, layer); g.DrawPath(p, layer);
+                }
+            }
+            using (var page = Page(left, 0f, 0f))
+            using (var b = new LinearGradientBrush(new PointF(X(left, Spine), 0), new PointF(X(left, 356f), 0), C("#c9b083"), C("#f3e7c9")))
+            using (var p = new Pen(C("#6d5638"), 1.4f) { LineJoin = LineJoin.Round })
+            {
+                b.SetBlendTriangularShape(1f, 1f);
+                b.Blend = new Blend { Factors = new[] { 0f, 0.75f, 1f, 0.95f }, Positions = new[] { 0f, 0.12f, 0.6f, 1f } };
+                g.FillPath(b, page); g.DrawPath(p, page);
+            }
+            PageText(g, left, 1f);
+        }
+        Cube(g);
+
+        // Spine gutter line.
+        using (var p = new Pen(C(160, "#5b4429"), 1.6f)) g.DrawLine(p, Spine, 53f, Spine, 212f);
+
+        // Ribbon bookmark hanging from the spine.
+        using (var r = new GraphicsPath())
+        {
+            r.AddPolygon(new[] { new PointF(203f, 196f), new PointF(214f, 198f), new PointF(213f, 238f), new PointF(208f, 231f), new PointF(202f, 237f) });
+            using (var b = new SolidBrush(C("#a8322a"))) g.FillPath(b, r);
+            using (var p = new Pen(C("#3a0d0a"), 1.4f) { LineJoin = LineJoin.Round }) g.DrawPath(p, r);
+        }
+
+        DrawMagnifier(g, new PointF(282f, 112f), 50f);
+        g.Restore(state);
+    }
+
+    static void DrawMagnifier(Graphics g, PointF c, float r)
+    {
+        double a = Math.PI / 4;   // handle direction: down-right
+        float ux = (float)Math.Cos(a), uy = (float)Math.Sin(a);
+
+        // Handle: dark wood with a lighter edge, brass collar at the rim.
+        var h0 = new PointF(c.X + ux * (r + 6f), c.Y + uy * (r + 6f));
+        var h1 = new PointF(c.X + ux * (r + 72f), c.Y + uy * (r + 72f));
+        using (var p = new Pen(C("#1c0f0a"), 21f) { StartCap = LineCap.Flat, EndCap = LineCap.Round }) g.DrawLine(p, h0, h1);
+        using (var p = new Pen(C("#5a3420"), 16f) { StartCap = LineCap.Flat, EndCap = LineCap.Round }) g.DrawLine(p, h0, h1);
+        using (var p = new Pen(C("#7c4b2c"), 5f) { StartCap = LineCap.Flat, EndCap = LineCap.Round })
+            g.DrawLine(p, new PointF(h0.X - uy * 3.5f + ux * 6f, h0.Y + ux * 3.5f - uy * 0f + uy * 6f), new PointF(h1.X - uy * 3.5f - ux * 4f, h1.Y + ux * 3.5f - uy * 4f));
+        var k0 = new PointF(c.X + ux * (r + 2f), c.Y + uy * (r + 2f));
+        var k1 = new PointF(c.X + ux * (r + 16f), c.Y + uy * (r + 16f));
+        using (var p = new Pen(C("#1c0f0a"), 25f)) g.DrawLine(p, k0, k1);
+        using (var p = new Pen(C("#c8904f"), 20f)) g.DrawLine(p, k0, k1);
+
+        // Glass: the page under it, magnified, with a cool tint.
+        var lens = new RectangleF(c.X - r, c.Y - r, 2 * r, 2 * r);
+        using (var clip = new GraphicsPath())
+        {
+            clip.AddEllipse(lens);
+            var st = g.Save();
+            g.SetClip(clip, CombineMode.Intersect);
+            using (var b = new SolidBrush(C("#f8efd8"))) g.FillEllipse(b, lens);
+            g.TranslateTransform(c.X, c.Y);
+            g.ScaleTransform(1.55f, 1.55f);
+            g.TranslateTransform(-c.X - 6f, -c.Y + 4f);
+            using (var marker = new Pen(C(200, "#f5b730"), 9f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                Line(g, marker, false, 77f, 236f, 330f);   // the "search hit": a highlighted line under the glass
+            PageText(g, false, 1f);
+            g.Restore(st);
+            using (var pb = new PathGradientBrush(clip) { CenterColor = Color.FromArgb(0, 200, 230, 255), SurroundColors = new[] { Color.FromArgb(70, 120, 170, 200) } })
+                g.FillPath(pb, clip);
+        }
+
+        // Highlight on the glass.
+        using (var p = new Pen(Color.FromArgb(190, 255, 255, 255), 5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            g.DrawArc(p, c.X - r + 11f, c.Y - r + 11f, 2 * r - 22f, 2 * r - 22f, 200f, 55f);
+
+        // Brass rim: dark outline, brass band, light inner bevel.
+        using (var p = new Pen(C("#1c0f0a"), 14f)) g.DrawEllipse(p, lens);
+        using (var p = new Pen(new LinearGradientBrush(new PointF(c.X - r, c.Y - r), new PointF(c.X + r, c.Y + r), C("#e9b978"), C("#8a5a2b")), 9.5f))
+            g.DrawEllipse(p, lens);
+        using (var p = new Pen(C(150, "#fff0cc"), 1.4f)) g.DrawEllipse(p, c.X - r + 3.6f, c.Y - r + 3.6f, 2 * r - 7.2f, 2 * r - 7.2f);
+    }
+}
 
 public static class EbhLogoPixels
 {
@@ -86,14 +280,10 @@ public static class EbhLogoPixels
 '@
 }
 
-$edge   = [System.Drawing.ColorTranslator]::FromHtml('#2d2321')   # the handbook window's dark outer border
+$edge   = [System.Drawing.ColorTranslator]::FromHtml('#2d2321')   # canvas: dark warm brown (BetterUIX family)
 $white  = [System.Drawing.Color]::FromArgb(255, 250, 246, 240)
 $bronze = [System.Drawing.ColorTranslator]::FromHtml('#c8904f')
 $ink    = [System.Drawing.Color]::FromArgb(255, 12, 9, 7)
-
-$src = [System.Drawing.Bitmap]::new($srcPath)
-$bounds = [System.Drawing.Rectangle]::new($Crop[0], $Crop[1], $Crop[2], $Crop[3])
-Write-Host ("Source {0}x{1}, window {2},{3} {4}x{5}" -f $src.Width, $src.Height, $bounds.X, $bounds.Y, $bounds.Width, $bounds.Height)
 
 $fonts = [System.Drawing.Text.PrivateFontCollection]::new()
 $fonts.AddFontFile($FontFile)
@@ -113,18 +303,9 @@ function New-Logo([int]$W, [int]$H, [bool]$Wordmark) {
     $band = 0
     if ($Wordmark) { $band = [Math]::Round($H * $(if ($W -eq $H) { 0.20 } else { 0.24 })) }
 
-    # Art: contain the window in the area above the wordmark band.
-    $areaW = $W - 2 * $pad
+    # Art: contain it in the area above the wordmark band (or the whole padded canvas).
     $areaH = $H - 2 * $pad - $band
-    $s = [Math]::Min($areaW / $bounds.Width, $areaH / $bounds.Height)
-    $dw = $bounds.Width * $s; $dh = $bounds.Height * $s
-    $dx = ($W - $dw) / 2
-    $dy = $pad + ($areaH - $dh) / 2
-    if (-not $Wordmark) { $dy = ($H - $dh) / 2 }
-    $attrs = [System.Drawing.Imaging.ImageAttributes]::new()
-    $attrs.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)   # no dark fringe at the scaled edges
-    $g.DrawImage($src, [System.Drawing.Rectangle]::new([int][Math]::Round($dx), [int][Math]::Round($dy), [int][Math]::Round($dw), [int][Math]::Round($dh)),
-        $bounds.X, $bounds.Y, $bounds.Width, $bounds.Height, [System.Drawing.GraphicsUnit]::Pixel, $attrs)
+    [EbhLogoArt]::Draw($g, [System.Drawing.RectangleF]::new($pad, $pad, $W - 2 * $pad, $areaH))
     $g.Dispose()
 
     [EbhLogoPixels]::Vignette($bmp, 0.45, 0.45)
@@ -199,7 +380,10 @@ function Save-Scaled([System.Drawing.Bitmap]$bmp, [int]$w, [int]$h, [string]$pat
     $small.Dispose()
 }
 
-if ($PreviewDir) { New-Item -ItemType Directory -Force $PreviewDir | Out-Null }
+if ($PreviewDir) {
+    $PreviewDir = [System.IO.Path]::GetFullPath($PreviewDir, (Get-Location).ProviderPath)
+    New-Item -ItemType Directory -Force $PreviewDir | Out-Null
+}
 
 $variants = @(
     @{ W = 480; H = 320; Wordmark = $true;  Name = 'logo-480x320.png' },
@@ -211,7 +395,7 @@ foreach ($v in $variants) {
     $bmp = New-Logo $v.W $v.H $v.Wordmark
     $out = Join-Path $outDir $v.Name
     $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
-    Write-Host ("{0}  {1}x{2}  {3:N0} bytes" -f $out, $bmp.Width, $bmp.Height, (Get-Item $out).Length)
+    Write-Host ("{0}  {1}x{2}  {3:N0} bytes" -f $out, $bmp.Width, $bmp.Height, (Get-Item -LiteralPath $out).Length)
     if ($PreviewDir) {
         $bmp.Save((Join-Path $PreviewDir $v.Name), [System.Drawing.Imaging.ImageFormat]::Png)
         $sw = [int]([Math]::Round(128.0 * $v.W / $v.H))
@@ -220,5 +404,4 @@ foreach ($v in $variants) {
     }
     $bmp.Dispose()
 }
-$src.Dispose()
 $fonts.Dispose()

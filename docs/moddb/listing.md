@@ -78,8 +78,8 @@ world around it; put the raw capture in `screenshots-src/`, add an entry to `mak
 figure to `description.html` (copy an existing one).
 
 **EvenBetterHandbook has no `modicon.png` yet** (`build.ps1` includes one only when present), so its row
-in the Mods screen shows the game's generic icon. The logo is the handbook window itself for the same
-reason; proper art would make a better logo.
+in the Mods screen shows the game's generic icon. The logo is original vector art (an open handbook under
+a magnifying glass) drawn by `make-logo.ps1` itself: no capture, game asset or third-party art goes in.
 
 ## Previewing
 

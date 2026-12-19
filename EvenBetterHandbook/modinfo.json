@@ -2,7 +2,7 @@
   "type": "code",
   "modid": "evenbetterhandbook",
   "name": "EvenBetterHandbook",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A faster, smarter handbook for Vintage Story: Lucene-backed search with filters, bookmarks and browse history.",
   "authors": [ "EvenBetterHandbook contributors" ],
   "side": "Client",

@@ -23,7 +23,7 @@ words, and it does not promise a stall-free load (the best warm run still had 14
 |---|---|
 | Name | EvenBetterHandbook |
 | Mod id | `evenbetterhandbook` (must match `EvenBetterHandbook/modinfo.json`; not `betterhandbook`, which belongs to another mod) |
-| Version | 0.3.0 |
+| Version | 0.3.1 |
 | Side | Client |
 | Dependencies | None beyond the game (`"game": "1.22.0"` in `modinfo.json`) |
 | Tags | see below |

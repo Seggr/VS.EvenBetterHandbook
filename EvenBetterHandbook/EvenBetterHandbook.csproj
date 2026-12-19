@@ -5,7 +5,7 @@
     <AssemblyName>EvenBetterHandbook</AssemblyName>
     <RootNamespace>EvenBetterHandbook</RootNamespace>
     <!-- Keep in step with modinfo.json "version" (skin mods finding the public API by reflection see it as the assembly version). -->
-    <Version>0.3.0</Version>
+    <Version>0.3.1</Version>
     <OutputPath>bin/$(Configuration)/Mods/evenbetterhandbook</OutputPath>
     <!-- A mod folder/zip does not need a deps.json. -->
     <GenerateDependencyFile>false</GenerateDependencyFile>

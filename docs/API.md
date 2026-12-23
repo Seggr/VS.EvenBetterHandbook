@@ -745,7 +745,12 @@ game version and the version of the code that reads these facts, so installing o
 else, and an unchanged setup reads none. Items whose facts come from code nobody has reviewed (another mod's override or patch) count as
 related to every page; the log names them once per session. Damaged or foreign files are made again. `LogPageIndexKeyDump` (default false)
 writes what every fingerprint was made from to `page-index-key.txt` in that folder, the previous one to `page-index-key.prev.txt`.
-Nothing reads this index yet: item pages are still built from every item of the game.
+Vanilla's page builder (`CollectibleBehaviorHandbookTextAndExtraInfo.GetHandbookInfo`) then gets only the items and grid recipes the
+page needs, in the same order, also when another dialog calls it with the handbook's own array (`HandbookApi.GetAllStacks`). Any other
+array, an index that is not ready and every doubt mean the full list. A Harmony postfix of another mod on that method or its sections
+still sees the full `allStacks`. A prefix, finalizer or transpiler nobody has reviewed, or a postfix that takes `fuels` or `__args`,
+makes its section or the whole page use the full list, and the log names its owner once per session. With `UsePageIndex` off nothing is
+patched.
 
 ## Not part of the contract
 

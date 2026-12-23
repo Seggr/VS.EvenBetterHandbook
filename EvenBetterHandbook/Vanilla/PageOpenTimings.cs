@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using EvenBetterHandbook.Core;
+using EvenBetterHandbook.PageIndex;
 using EvenBetterHandbook.Runtime;
 using HarmonyLib;
 using Vintagestory.API.Client;
@@ -32,7 +33,9 @@ internal static class PageOpenTimings
     {
         public readonly GuiComposer Composer = composer;
         public readonly GuiHandbookPage Page = page;
-        public readonly int? Stacks = stacks;
+
+        /// <summary>The length of the stack list the page was built from: the one the page index chose, else the one it was given.</summary>
+        public int? Stacks = stacks;
         public readonly long Started = Stopwatch.GetTimestamp();
         public bool Built;
         public double BuildMs, LayoutMs, DrawMs;
@@ -160,6 +163,7 @@ internal static class PageOpenTimings
         __state = __0 is not null && __0.DialogName != IgnoredComposer && !(open is { Built: false } running && ReferenceEquals(running.Composer, __0));
         if (__state)
         {
+            PageBuilderPatches.Forget();
             open = new Opening(__0!, __instance, __2?.Length);
         }
     }
@@ -171,6 +175,7 @@ internal static class PageOpenTimings
             opening.BuildMs = Stopwatch.GetElapsedTime(opening.Started).TotalMilliseconds;
             opening.Element = opening.Composer.LastAddedElement as GuiElementRichtext;
             opening.Built = true;
+            opening.Stacks = PageBuilderPatches.Last?.Stacks ?? opening.Stacks;
         }
     }
 

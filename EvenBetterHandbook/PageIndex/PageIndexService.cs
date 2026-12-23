@@ -91,10 +91,14 @@ internal sealed class PageIndexService : IDisposable
         this.logger = logger;
         this.once = once;
         this.config = config;
+        Feed = new PageFeed(StacksFor, RecipesFor);
     }
 
     /// <summary>Whether <see cref="StacksFor"/> and <see cref="RecipesFor"/> can answer.</summary>
     public bool IsReady => ready is not null;
+
+    /// <summary><see cref="StacksFor"/> and <see cref="RecipesFor"/>, for the page builder.</summary>
+    public PageFeed Feed { get; }
 
     /// <summary>What the load that made the index did; null before.</summary>
     public HandbookPageIndexCounts? Counts { get; private set; }
@@ -337,7 +341,8 @@ internal sealed class PageIndexService : IDisposable
 
     /// <summary>
     /// The stacks the page of <paramref name="stack"/> needs, a subset of <paramref name="allStacks"/> in the same order; or null and why the
-    /// page needs all of them. Main thread. Never throws.
+    /// page needs all of them. That holds for the game's own page builder: what other mods' patches on it mean is for the caller to know
+    /// (<see cref="PagePatchReview"/>). Main thread. Never throws.
     /// </summary>
     public (ItemStack[]? Stacks, PageFullListReason Reason) StacksFor(ItemStack[]? allStacks, ItemStack? stack)
     {

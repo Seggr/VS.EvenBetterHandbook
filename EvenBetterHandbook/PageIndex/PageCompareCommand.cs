@@ -34,10 +34,10 @@ internal sealed class PageCompareCommand : IDisposable
     }
 
     /// <summary>
-    /// The page build that is compared with the full list. Step 3 of DES-0005 returns the one that uses the page index here; until then the
-    /// comparison checks itself: both sides are the full list and must not differ.
+    /// The page build that is compared with the full list: the one the player sees. With <c>UsePageIndex</c> off it uses the full list too,
+    /// and the comparison checks itself.
     /// </summary>
-    private static IHandbookPageBuild CandidateBuild() => new FullListPageBuild();
+    private static IHandbookPageBuild CandidateBuild() => new IndexedPageBuild();
 
     private bool Running => pending is not null || run is { Finished: false };
 

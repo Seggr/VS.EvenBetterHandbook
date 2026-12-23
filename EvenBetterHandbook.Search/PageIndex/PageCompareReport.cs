@@ -12,7 +12,20 @@ namespace EvenBetterHandbook.PageIndex;
 /// <param name="Ms">The whole build of the page.</param>
 /// <param name="Stacks">The length of the stack list the page was built from.</param>
 /// <param name="SectionMs">Of <paramref name="Ms"/>, the time per section (<see cref="PageComponent.Section"/>).</param>
-internal sealed record PageSideCost(double Ms, int Stacks, IReadOnlyDictionary<string, double> SectionMs);
+internal sealed record PageSideCost(double Ms, int Stacks, IReadOnlyDictionary<string, double> SectionMs)
+{
+    /// <summary>Why <see cref="Stacks"/> was the full list.</summary>
+    public PageFullListReason StackReason { get; init; }
+
+    /// <summary>How many grid recipes "Created by" looked through; null: it did not say.</summary>
+    public int? Recipes { get; init; }
+
+    /// <summary>Why those were all.</summary>
+    public PageFullListReason RecipeReason { get; init; }
+
+    /// <summary>How many sections got the full stack list although the page did not.</summary>
+    public int FullSections { get; init; }
+}
 
 /// <summary>One compared page (pure).</summary>
 /// <param name="Code">The page code.</param>
@@ -88,7 +101,8 @@ internal sealed class PageCompareReport
         {
             sb.Append("page=").Append(r.Code).Append(" outcome=").Append(r.Outcome).Append(" fullMs=").Append(Ms(r.Full.Ms))
                 .Append(" candidateMs=").Append(Ms(r.Candidate.Ms)).Append(" fullStacks=").Append(N(r.Full.Stacks)).Append(" candidateStacks=")
-                .Append(N(r.Candidate.Stacks)).Append(" components=").Append(N(r.Components)).Append(" groups=")
+                .Append(N(r.Candidate.Stacks)).Append(" fullRecipes=").Append(N(r.Full.Recipes)).Append(" candidateRecipes=").Append(N(r.Candidate.Recipes))
+                .Append(" stackReason=").Append(r.Candidate.StackReason).Append(" recipeReason=").Append(r.Candidate.RecipeReason).Append(" components=").Append(N(r.Components)).Append(" groups=")
                 .Append(r.Groups.Count == 0 ? "-" : string.Join(",", r.Groups)).Append('\n');
         }
         return sb.ToString();
@@ -117,16 +131,32 @@ internal sealed class PageCompareReport
     private void FormatLists(StringBuilder sb)
     {
         Heading(sb, "Stack list lengths");
-        foreach ((string side, IEnumerable<int> sizes) in new[]
-                 {
-                     ("full", results.Select(r => r.Full.Stacks)), ("candidate", results.Select(r => r.Candidate.Stacks)),
-                 })
+        Lengths(sb, results.Select(r => r.Full.Stacks), results.Select(r => r.Candidate.Stacks));
+        sb.Append("pagesWithFullList=").Append(N(results.Count(r => r.Candidate.Stacks >= r.Full.Stacks))).Append('\n');
+        sb.Append("pagesWithFullSections=").Append(N(results.Count(r => r.Candidate.FullSections > 0))).Append('\n');
+        Heading(sb, "Grid recipes \"Created by\" looked through");
+        Lengths(sb, results.Select(r => r.Full.Recipes).OfType<int>(), results.Select(r => r.Candidate.Recipes).OfType<int>());
+        Heading(sb, "Why pages of the candidate got a full list (None: they did not)");
+        Reasons(sb, "stacks", results.Select(r => r.Candidate.StackReason));
+        Reasons(sb, "recipes", results.Where(r => r.Candidate.Recipes is not null).Select(r => r.Candidate.RecipeReason));
+    }
+
+    private static void Lengths(StringBuilder sb, IEnumerable<int> full, IEnumerable<int> candidate)
+    {
+        foreach ((string side, IEnumerable<int> sizes) in new[] { ("full", full), ("candidate", candidate) })
         {
             List<double> values = sizes.Select(s => (double)s).ToList();
             sb.Append("side=").Append(side).Append(" median=").Append(N((int)Percentile(values, 50))).Append(" p95=")
                 .Append(N((int)Percentile(values, 95))).Append(" max=").Append(N((int)Percentile(values, 100))).Append('\n');
         }
-        sb.Append("pagesWithFullList=").Append(N(results.Count(r => r.Candidate.Stacks >= r.Full.Stacks))).Append('\n');
+    }
+
+    private static void Reasons(StringBuilder sb, string list, IEnumerable<PageFullListReason> reasons)
+    {
+        foreach (IGrouping<PageFullListReason, PageFullListReason> group in reasons.GroupBy(r => r).OrderByDescending(g => g.Count()).ThenBy(g => g.Key))
+        {
+            sb.Append("list=").Append(list).Append(" reason=").Append(group.Key).Append(" pages=").Append(N(group.Count())).Append('\n');
+        }
     }
 
     private void FormatDifferences(StringBuilder sb, string title, Func<PageCompareResult, IReadOnlyList<PageSectionDifference>> pick)
@@ -167,6 +197,8 @@ internal sealed class PageCompareReport
         => text.Replace("\r", "", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal);
 
     private static string N(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+    private static string N(int? value) => value is { } known ? N(known) : "-";
 
     private static string Ms(double value) => HandbookTimingFormat.Ms(value);
 }

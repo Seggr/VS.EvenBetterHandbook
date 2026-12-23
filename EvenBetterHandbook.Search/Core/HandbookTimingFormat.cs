@@ -113,7 +113,7 @@ public static class HandbookTimingFormat
     /// (<c>ComposePage</c>), then the window's compose, <paramref name="composeMs"/>, of which <paramref name="layoutMs"/> placing the
     /// page's text (<c>layout=</c>) and <paramref name="drawMs"/> drawing it and uploading the texture (<c>draw=</c>); <c>other=</c> is
     /// the rest of the compose (the window's own frame, buttons and tabs) and <c>ms=</c> the sum of build and compose.
-    /// <paramref name="components"/> and <paramref name="stacks"/> (the length of the stack list the page got): null gives <c>-</c>.
+    /// <paramref name="components"/> and <paramref name="stacks"/> (the length of the stack list the page was built from, which the page index shortens): null gives <c>-</c>.
     /// </summary>
     public static string PageOpen(string mode, string ebhVersion, string? page, string? pageClass, double buildMs, double composeMs, double layoutMs,
         double drawMs, int? components, int? stacks)

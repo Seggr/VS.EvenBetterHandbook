@@ -43,6 +43,12 @@ internal enum PageFullListReason
     /// <summary>The page's item adds to its page with code of its own that nobody reviewed.</summary>
     CustomContent,
 
+    /// <summary>Another mod patched the page builder in a way nobody reviewed.</summary>
+    UnreviewedPagePatch,
+
+    /// <summary>Asked for: the page comparison's side with the full lists.</summary>
+    SwitchedOff,
+
     /// <summary>Choosing the stacks failed.</summary>
     Failed,
 }

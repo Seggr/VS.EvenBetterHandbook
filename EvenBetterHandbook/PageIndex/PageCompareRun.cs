@@ -345,6 +345,8 @@ internal sealed class PageCompareRun
             ("candidate", candidate.Name),
             ("stacks", Number(stacks.Length)),
             ("gridRecipes", Number(capi.World?.GridRecipes?.Count ?? 0)),
+            ("pageIndex", session.PageIndex is null ? "off" : session.PageIndex.IsReady ? "ready" : "not ready"),
+            ("recipesFed", PageBuilderPatches.RecipesFed ? "true" : "false"),
             ("sectionsNotTold", missing.Count == 0 ? "-" : string.Join(",", missing)),
             .. ForeignPatches(),
         ]);

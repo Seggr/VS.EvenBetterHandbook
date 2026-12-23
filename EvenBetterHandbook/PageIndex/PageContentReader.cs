@@ -66,21 +66,24 @@ internal sealed class PageContentReader
         GuiComposer composer = capi.Gui.CreateCompo(PageOpenTimings.IgnoredComposer, ElementBounds.Fixed(0, 0, 500, 500));
         try
         {
-            int stacks = allStacks.Length;
+            var use = new PageBuildUse(allStacks.Length, PageFullListReason.Failed);
             string? error = null;
             ElementBounds bounds = ElementBounds.Fixed(0, 0, 500, 500);
             probe.Begin();
             long started = Stopwatch.GetTimestamp();
             try
             {
-                stacks = build.Compose(page, composer, bounds, allStacks, openPage);
+                use = build.Compose(page, composer, bounds, allStacks, openPage);
             }
             catch (Exception ex)
             {
                 error = ex.GetType().Name + ": " + ex.Message + At(ex);
             }
             double ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            var cost = new PageSideCost(ms, stacks, probe.End());
+            var cost = new PageSideCost(ms, use.Stacks, probe.End())
+            {
+                StackReason = use.StackReason, Recipes = use.Recipes, RecipeReason = use.RecipeReason, FullSections = use.FullSections,
+            };
             if (error is not null)
             {
                 return (PageContent.Failed(error), cost);

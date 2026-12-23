@@ -404,6 +404,10 @@ internal sealed class HandbookRuntime : IDisposable
         RegisterReloadCommand();
         BetterHandbookCompat.OnHandbookBuilt(capi, logger, once);
         HandbookPatchReport.Log(logger, once, config.RunForeignPagePatches);
+        if (config.UsePageIndex)
+        {
+            PageBuilderPatches.Install(harmony, logger, once, () => Session?.PageIndex?.Feed);
+        }
         NotifyChanged();
     }
 

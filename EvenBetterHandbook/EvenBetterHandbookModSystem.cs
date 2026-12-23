@@ -3,6 +3,7 @@ using System.Linq;
 using System.Reflection;
 using EvenBetterHandbook.Core;
 using EvenBetterHandbook.Deps;
+using EvenBetterHandbook.PageIndex;
 using EvenBetterHandbook.Runtime;
 using EvenBetterHandbook.Vanilla;
 using HarmonyLib;
@@ -197,6 +198,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
             HandbookSuppression.OnUnpatched();
             ItemStackPageHealPatch.OnUnpatched();
             PageOpenTimings.OnUnpatched();
+            PageBuilderPatches.OnUnpatched();
             harmony = null;
         }
         base.Dispose();

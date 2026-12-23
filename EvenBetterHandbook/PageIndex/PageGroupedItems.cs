@@ -25,7 +25,7 @@ internal sealed class PageGroupedItems
     /// <summary>Finds OverhaulLib's test. Throws when the mod is there but its test is not the known one.</summary>
     public static PageGroupedItems Bind()
     {
-        if (AccessTools.TypeByName("CombatOverhaul.Utils.TextureAttributeHandbook") is not { } type)
+        if (ModTypes.Find("CombatOverhaul.Utils.TextureAttributeHandbook") is not { } type)
         {
             return new PageGroupedItems(null);
         }

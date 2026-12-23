@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using EvenBetterHandbook.PageIndex;
 using HarmonyLib;
 using Newtonsoft.Json.Linq;
@@ -244,6 +245,43 @@ public sealed class PageGameTests
         Assert.NotEqual(before, added);
         Assert.Equal(added, Hash(vessel));
     }
+
+    // ---------- types of other mods ----------
+
+    [Fact]
+    public void ATypeOfAnotherModIsFoundByItsFullNameAlsoWhenItComesLater()
+    {
+        Assert.Equal(typeof(ACulinaryArtillery.GetHandbookCreatedByPatch), Game.ModTypes.Find("ACulinaryArtillery.GetHandbookCreatedByPatch"));
+        Assert.Null(Game.ModTypes.Find("GetHandbookCreatedByPatch"));
+        string name = "Late.Mod" + Guid.NewGuid().ToString("N");
+        Assert.Null(Game.ModTypes.Find(name));
+        Type late = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(name), AssemblyBuilderAccess.Run).DefineDynamicModule("m").DefineType(name).CreateType();
+        Assert.Equal(late, Game.ModTypes.Find(name));
+    }
+
+    /// <summary>For a type that is not there, <c>AccessTools.TypeByName</c> lists every type of every assembly, every time.</summary>
+    [Fact]
+    public void ThePageIndexDoesNotUseHarmonysSearchForTypes()
+    {
+        MethodInfo search = AccessTools.Method(typeof(AccessTools), nameof(AccessTools.TypeByName));
+        var harmony = new Harmony("ebh-tests-search");
+        harmony.Patch(search, prefix: new HarmonyMethod(AccessTools.Method(typeof(PageGameTests), nameof(NoteSearch))));
+        try
+        {
+            Searches.Clear();
+            _ = new Game.PageAttributes();
+            Assert.False(Game.PageGroupedItems.Bind().Active);
+            Assert.Empty(Searches);
+        }
+        finally
+        {
+            harmony.UnpatchAll("ebh-tests-search");
+        }
+    }
+
+    private static readonly List<string> Searches = new();
+
+    private static void NoteSearch(string name) => Searches.Add(name);
 
     // ---------- the review ----------
 

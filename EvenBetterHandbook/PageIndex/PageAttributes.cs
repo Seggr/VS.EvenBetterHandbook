@@ -16,7 +16,7 @@ internal sealed class PageAttributes
 
     public PageAttributes()
     {
-        MethodInfo? method = AccessTools.TypeByName("AttributeRenderingLibrary.CollectibleAttributeExtensions") is { } type
+        MethodInfo? method = ModTypes.Find("AttributeRenderingLibrary.CollectibleAttributeExtensions") is { } type
             ? AccessTools.Method(type, "GetAttribute", new[] { typeof(JsonObject), typeof(string), typeof(IItemStack) })
             : null;
         redirect = method is { IsStatic: true } && method.ReturnType == typeof(JsonObject)

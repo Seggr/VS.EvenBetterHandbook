@@ -21,3 +21,13 @@ namespace LTOCookingPlus
         public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) => instructions;
     }
 }
+
+namespace CombatOverhaul.Integration
+{
+    internal static class CraftedArmorQuenchStatePatch
+    {
+        public static void Postfix()
+        {
+        }
+    }
+}

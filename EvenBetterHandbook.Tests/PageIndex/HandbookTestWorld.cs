@@ -174,16 +174,19 @@ public abstract class HandbookTestWorld : IDisposable
         return recipe;
     }
 
-    private protected Game.PageIndexService Load(ItemStack[] all)
+    private protected Game.PageIndexService Load(ItemStack[] all, bool mayWarn = false)
     {
         var service = new Game.PageIndexService(capi, logger, new ModCore.HandbookOnceLog(), new ModCore.HandbookConfig(), root);
         service.Begin(all, 1, 0);
-        for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000 && log.Count == 0;)
+        for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000 && (mayWarn || log.Count == 0);)
         {
             service.Step(Stopwatch.Frequency / 1000, idle: true);
             Thread.Sleep(1);
         }
-        Assert.Empty(log);
+        if (!mayWarn)
+        {
+            Assert.Empty(log);
+        }
         Assert.True(service.IsReady);
         return service;
     }
@@ -202,8 +205,18 @@ public abstract class HandbookTestWorld : IDisposable
             + string.Join(";", (r.UnnamedIngredients ?? new Dictionary<int, ItemStack[]>()).OrderBy(p => p.Key).Select(p => p.Key + "=" + Paths(p.Value))))),
         ItemstackTextComponent c => "stack " + ((ItemSlot?)AccessTools.Field(typeof(ItemstackTextComponent), "slot").GetValue(c))!.Itemstack!.Collectible.Code.Path,
         RichTextComponent c => "text " + c.DisplayText,
+        MealstackTextComponent c => "meal " + ((CookingRecipe?)AccessTools.Field(typeof(MealstackTextComponent), "recipe")?.GetValue(c))?.Code,
         _ => component.GetType().Name,
     };
 
-    protected static string Paths(IEnumerable<ItemStack?> list) => string.Join(",", list.Select(s => s?.Collectible.Code.Path ?? "none"));
+    protected static string Paths(IEnumerable<ItemStack?> list) => string.Join(",", list.Select(s => s is null ? "none"
+        : s.Collectible.Code.Path + (s.StackSize == 1 ? "" : "*" + s.StackSize) + Attributes(s)));
+
+    /// <summary>The attributes, without the ones the game sets while it reads a stack.</summary>
+    private static string Attributes(ItemStack stack)
+    {
+        var own = (TreeAttribute)stack.Attributes.Clone();
+        own.RemoveAttribute("transitionstate");
+        return own.Count == 0 ? "" : own.ToJsonToken();
+    }
 }

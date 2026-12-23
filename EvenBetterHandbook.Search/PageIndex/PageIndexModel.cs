@@ -312,7 +312,13 @@ internal sealed class PageIndexModel
             }
         }
         AddGroups(facts, smithedAnywhere || smithed.Contains(page.Key), wanted);
+        return new PageSelection(PageFullListReason.None, PositionsOf(wanted));
+    }
 
+    /// <summary>The positions of the stacks of the <paramref name="wanted"/> items (one entry per item), in the handbook's order.</summary>
+    public int[] PositionsOf(bool[] wanted)
+    {
+        ArgumentNullException.ThrowIfNull(wanted);
         var positions = new int[CountStacks(item => wanted[item])];
         for (int i = 0, n = 0; i < stacks.Length; i++)
         {
@@ -321,7 +327,7 @@ internal sealed class PageIndexModel
                 positions[n++] = i;
             }
         }
-        return new PageSelection(PageFullListReason.None, positions);
+        return positions;
     }
 
     /// <summary>Adds what a page asks for by kind: what a press, quern or ingot mold takes, what an anvil shapes, what a container holds.</summary>

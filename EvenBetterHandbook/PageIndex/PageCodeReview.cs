@@ -43,7 +43,8 @@ internal sealed class PageCodeReview
 
     /// <summary>
     /// Reviewed patches on the methods the facts come from: <c>type.method</c> of the patch, or <c>type.*</c>. Read in
-    /// AttributeRenderingLibrary 3.2.0 and VintageStoryFoodOverhaul 0.4.34.
+    /// AttributeRenderingLibrary 3.2.0, VintageStoryFoodOverhaul 0.4.34, OverhaulLib (legacy compat) 1.2.18 and A Culinary Artillery
+    /// 2.0.0-dev.33.
     /// </summary>
     private static readonly Dictionary<string, Effect> ReviewedPatches = new(StringComparer.Ordinal)
     {
@@ -61,6 +62,10 @@ internal sealed class PageCodeReview
         ["VindheimNutrition.MushroomProcessing.Combustible"] = Effect.None,
         ["VindheimNutrition.MushroomProcessing.Grinding"] = Effect.None,
         ["VintageStoryFoodOverhaul.Rustic.DryAging.Preserve"] = Effect.None,
+        // It lets the comparison of two chains or scales, still of the same item, leave out more attributes.
+        ["CombatOverhaul.Integration.ChainQuenchStackMatchPatch.Prefix"] = Effect.None,
+        // The game's own test of a cooking ingredient, leaving out two more attributes: the same items fit.
+        ["ACulinaryArtillery.CookingRecipeIngredientPatcher.IgnoreMadeWithAndExpandedSats"] = Effect.None,
         ["VintageStoryFoodOverhaul.Rustic.SeasoningFinish.CookedResult"] = Effect.DryAged,
     };
 
@@ -156,6 +161,14 @@ internal sealed class PageCodeReview
             new[] { typeof(ComplexTagCondition<TagSet>), typeof(ItemStack), typeof(CollectibleObject) }),
     };
 
+    /// <summary>What decides which stacks fit an ingredient of a meal or pie, besides comparing stacks.</summary>
+    private static readonly MethodInfo?[] Cooking =
+    {
+        AccessTools.Method(typeof(CookingRecipeIngredient), nameof(CookingRecipeIngredient.GetMatchingStack)),
+        AccessTools.Method(typeof(RegistryObject), nameof(RegistryObject.WildCardMatch), new[] { typeof(AssetLocation) }),
+        AccessTools.Method(typeof(WildcardUtil), nameof(WildcardUtil.Match), new[] { typeof(AssetLocation), typeof(AssetLocation) }),
+    };
+
     private sealed record Scoped(Effect Effect, PageUnknown Fact, string Code);
 
     private sealed record TypeReview(PageUnknown Unknown, List<Scoped> Patches, List<string> Overrides);
@@ -174,7 +187,7 @@ internal sealed class PageCodeReview
     public PageCodeReview(HandbookCodeIdentity codes)
     {
         this.codes = codes;
-        if (Virtuals.Any(v => v.Base is null) || Helpers.Any(h => h.Method is null) || Matching.Any(m => m is null) || CreatedBy is null)
+        if (Virtuals.Any(v => v.Base is null) || Helpers.Any(h => h.Method is null) || Matching.Any(m => m is null) || Cooking.Any(m => m is null) || CreatedBy is null)
         {
             throw new InvalidOperationException("the game's handbook is not the known one (methods the page index asks are missing)");
         }
@@ -187,6 +200,7 @@ internal sealed class PageCodeReview
             helperUnknown |= unknown & ~(PageUnknown.Juiced | PageUnknown.Distilled);
         }
         MatchingUnknown = Matching.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
+        CookingUnknown = Cooking.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
         CreatedByUnknown = Harmony.GetPatchInfo(CreatedBy!) is { } info
             && info.Transpilers.Concat(info.Prefixes).Concat(info.InnerPrefixes).Concat(info.InnerPostfixes).Where(IsForeign).Where(p => !ReviewedCreatedBy.Contains(NameOf(p)) && !ReviewedCreatedBy.Contains(TypeOf(p) + ".*"))
                 .Select(p => Note(p, CreatedBy!)).ToList().Count > 0;
@@ -194,6 +208,9 @@ internal sealed class PageCodeReview
 
     /// <summary>Whether another mod changed how ingredients are matched, in a way nobody reviewed.</summary>
     public bool MatchingUnknown { get; }
+
+    /// <summary>Whether another mod changed which stacks fit an ingredient of a meal or pie, in a way nobody reviewed.</summary>
+    public bool CookingUnknown { get; }
 
     /// <summary>Whether another mod rewrote "Created by", in a way nobody reviewed.</summary>
     public bool CreatedByUnknown { get; }
@@ -229,7 +246,7 @@ internal sealed class PageCodeReview
     public static string PatchState()
     {
         var list = new List<string>();
-        foreach (MethodInfo method in Virtuals.Select(v => v.Base).Concat(Helpers.Select(h => h.Method)).Concat(Matching).Append(CreatedBy).OfType<MethodInfo>())
+        foreach (MethodInfo method in Virtuals.Select(v => v.Base).Concat(Helpers.Select(h => h.Method)).Concat(Matching).Concat(Cooking).Append(CreatedBy).OfType<MethodInfo>())
         {
             if (Harmony.GetPatchInfo(method) is { } info)
             {

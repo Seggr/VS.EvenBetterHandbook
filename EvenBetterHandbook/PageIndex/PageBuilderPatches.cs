@@ -15,7 +15,11 @@ namespace EvenBetterHandbook.PageIndex;
 /// <summary>What a page needs of the handbook's stacks and the game's grid recipes: null and a reason means all of them.</summary>
 internal sealed record PageFeed(
     System.Func<ItemStack[]?, ItemStack?, (ItemStack[]? Stacks, PageFullListReason Reason)> Stacks,
-    System.Func<List<GridRecipe>?, ItemStack?, (List<GridRecipe>? Recipes, PageFullListReason Reason)> Recipes);
+    System.Func<List<GridRecipe>?, ItemStack?, (List<GridRecipe>? Recipes, PageFullListReason Reason)> Recipes)
+{
+    /// <summary>What the page of a meal or pie recipe needs of the handbook's stacks.</summary>
+    public System.Func<ItemStack[]?, CookingRecipe?, (ItemStack[]? Stacks, PageFullListReason Reason)>? MealStacks { get; init; }
+}
 
 /// <summary>The vanilla methods <see cref="PageBuilderPatches"/> acts on.</summary>
 /// <param name="Page">Makes the whole page (<c>GetHandbookInfo</c>).</param>
@@ -55,6 +59,24 @@ internal sealed record PageBuilderMethods(MethodBase Page, MethodBase CreatedBy,
     }
 }
 
+/// <summary>The methods of the game's meal and pie page <see cref="PageBuilderPatches"/> acts on.</summary>
+/// <param name="Page">Makes the whole page (<c>GetPageText</c>).</param>
+/// <param name="Sections">Everything it calls that gets the stack list.</param>
+internal sealed record MealPageMethods(MethodBase Page, IReadOnlyList<MethodBase> Sections)
+{
+    /// <summary>The page of the game. Throws when it is not the known one.</summary>
+    public static MealPageMethods OfGame()
+    {
+        MethodBase page = AccessTools.DeclaredMethod(typeof(GuiHandbookMealRecipePage), "GetPageText",
+                new[] { typeof(ICoreClientAPI), typeof(ItemStack[]), typeof(ActionConsumable<string>) })
+            ?? throw new InvalidOperationException("GuiHandbookMealRecipePage.GetPageText was not found");
+        List<MethodBase> sections = AccessTools.GetDeclaredMethods(typeof(GuiHandbookMealRecipePage)).Where(m => m != page && PagePatchReview.Uses(m)).ToList<MethodBase>();
+        return PagePatchReview.Uses(page) && sections.Count > 0
+            ? new MealPageMethods(page, sections)
+            : throw new InvalidOperationException("GuiHandbookMealRecipePage does not hand on the handbook's stacks");
+    }
+}
+
 /// <summary>What the last page was built from.</summary>
 /// <param name="Stacks">The length of the stack list its sections got.</param>
 /// <param name="StackReason">Why that was the full list.</param>
@@ -75,6 +97,8 @@ internal sealed record PageBuildUse(int Stacks, PageFullListReason StackReason, 
 /// (<see cref="PagePatchReview"/>).</item>
 /// <item>A transpiler on <c>addCreatedByInfo</c> puts one call behind the one place that reads the game's grid recipes.</item>
 /// </list>
+/// The game's meal and pie page (<c>GuiHandbookMealRecipePage.GetPageText</c>) gets the first three of these too, apart from the item
+/// pages': when one of the two cannot be patched the other still works.
 /// Lists are told apart by reference, so a call with any other list is left alone, and a page that was left by an exception cannot change
 /// the next one. Every doubt, failure or other thread means the full list. Vanilla's window, EvenBetterHandbook's, BetterUIX and
 /// OverhaulLib's grouped pages all end in <c>GetHandbookInfo</c>. Main thread.
@@ -103,12 +127,16 @@ internal static class PageBuilderPatches
     private static HandbookOnceLog? once;
     private static System.Func<PageFeed?>? feed;
     private static PagePatchReview? review;
+    private static PagePatchReview? mealReview;
     private static int thread;
     private static int switchedOff;
     private static Frame? current;
 
     /// <summary>Whether the patches are on.</summary>
     public static bool Installed { get; private set; }
+
+    /// <summary>Whether the patches on meal and pie pages are on.</summary>
+    public static bool MealsInstalled { get; private set; }
 
     /// <summary>Whether "Created by" asks for its recipes (its code had the known shape when it was patched last).</summary>
     public static bool RecipesFed { get; private set; }
@@ -152,6 +180,25 @@ internal static class PageBuilderPatches
         {
             log.Warning("Item pages: Patching the game's page builder failed; item pages are built from every item and recipe, as without EvenBetterHandbook: {0}", ex);
             Remove(harmony);
+            return;
+        }
+        int before = applied.Count;
+        try
+        {
+            MealPageMethods meals = MealPageMethods.OfGame();
+            mealReview = new PagePatchReview(meals.Page, null, meals.Sections, Array.Empty<MethodBase>(), Of(nameof(SectionPostfix)), log, onceLog);
+            foreach (MethodBase section in meals.Sections)
+            {
+                Patch(harmony, section, prefix: Of(nameof(SectionPrefix)), postfix: Of(nameof(SectionPostfix)));
+            }
+            Patch(harmony, meals.Page, prefix: Of(nameof(MealPrefix)), postfix: Of(nameof(PagePostfix)), finalizer: Of(nameof(PageFinalizer)));
+            MealsInstalled = true;
+        }
+        catch (Exception ex)
+        {
+            log.Warning("Item pages: Patching the game's meal pages failed; meal and pie pages are built from every item, as without EvenBetterHandbook: {0}", ex);
+            Unpatch(harmony, before);
+            mealReview = null;
         }
     }
 
@@ -159,11 +206,11 @@ internal static class PageBuilderPatches
     public static void OnUnpatched()
     {
         applied.Clear();
-        Installed = RecipesFed = false;
+        Installed = RecipesFed = MealsInstalled = false;
         logger = null;
         once = null;
         feed = null;
-        review = null;
+        review = mealReview = null;
         current = null;
         Last = null;
         switchedOff = 0;
@@ -193,13 +240,22 @@ internal static class PageBuilderPatches
     {
         static HarmonyMethod? At(MethodInfo? patch, int priority) => patch is null ? null : new HarmonyMethod(patch) { priority = priority };
         applied.AddRange(new[] { prefix, postfix, transpiler, finalizer }.OfType<MethodInfo>().Select(p => (method, p)));
-        harmony.Patch(method, At(prefix, prefix?.Name == nameof(PagePrefix) ? Innermost : Outermost), At(postfix, Outermost), At(transpiler, Priority.Last),
+        harmony.Patch(method, At(prefix, prefix?.Name is nameof(PagePrefix) or nameof(MealPrefix) ? Innermost : Outermost), At(postfix, Outermost), At(transpiler, Priority.Last),
             At(finalizer, Outermost));
     }
 
     private static void Remove(Harmony harmony)
     {
-        foreach ((MethodBase method, MethodInfo patch) in applied.AsEnumerable().Reverse())
+        Unpatch(harmony, 0);
+        ILogger? log = logger;
+        OnUnpatched();
+        logger = log;
+    }
+
+    /// <summary>Takes the patches off that were put on after the first <paramref name="keep"/>.</summary>
+    private static void Unpatch(Harmony harmony, int keep)
+    {
+        foreach ((MethodBase method, MethodInfo patch) in applied.Skip(keep).Reverse())
         {
             try
             {
@@ -210,9 +266,7 @@ internal static class PageBuilderPatches
                 logger?.VerboseDebug("Item pages: Taking a patch off {0} failed: {1}", method.Name, ex.Message);
             }
         }
-        ILogger? log = logger;
-        OnUnpatched();
-        logger = log;
+        applied.RemoveRange(keep, applied.Count - keep);
     }
 
     // ---------- the page ----------
@@ -221,11 +275,17 @@ internal static class PageBuilderPatches
     // mod's prefix replaced the method: then __state stays null and the others do nothing.
 
     private static void PagePrefix(ItemSlot inSlot, ref ItemStack[] allStacks, out Frame? __state)
+        => __state = Enter(ref allStacks, review, (source, full) => source.Stacks(full, inSlot?.Itemstack));
+
+    private static void MealPrefix(GuiHandbookMealRecipePage __instance, ref ItemStack[] allStacks, out Frame? __state)
+        => __state = Enter(ref allStacks, mealReview, (source, full) => source.MealStacks is { } meals ? meals(full, __instance.Recipe) : (null, PageFullListReason.Unavailable));
+
+    private static Frame? Enter(ref ItemStack[] allStacks, PagePatchReview? patches,
+        System.Func<PageFeed, ItemStack[]?, (ItemStack[]? Stacks, PageFullListReason Reason)> ask)
     {
-        __state = null;
         if (Environment.CurrentManagedThreadId != thread)
         {
-            return;
+            return null;
         }
         var frame = new Frame(current);
         ItemStack[] full = allStacks;
@@ -233,7 +293,7 @@ internal static class PageBuilderPatches
         {
             // Page content that builds another page may pass on the short list of its own.
             full = FrameOf(allStacks)?.Full ?? allStacks;
-            PageBuildUse use = Choose(frame, full, inSlot?.Itemstack);
+            PageBuildUse use = Choose(frame, full, patches, ask);
             if (frame.Parent is null)
             {
                 Last = use;
@@ -245,17 +305,18 @@ internal static class PageBuilderPatches
             Failed(ex);
         }
         allStacks = frame.Short ?? full;
-        current = __state = frame;
+        return current = frame;
     }
 
-    private static PageBuildUse Choose(Frame frame, ItemStack[] full, ItemStack? stack)
+    private static PageBuildUse Choose(Frame frame, ItemStack[] full, PagePatchReview? patches,
+        System.Func<PageFeed, ItemStack[]?, (ItemStack[]? Stacks, PageFullListReason Reason)> ask)
     {
         int count = full?.Length ?? 0;
         if (switchedOff > 0)
         {
             return new PageBuildUse(count, PageFullListReason.SwitchedOff);
         }
-        if (review is not { } patches || feed?.Invoke() is not { } source)
+        if (patches is null || feed?.Invoke() is not { } source)
         {
             return new PageBuildUse(count, PageFullListReason.Unavailable);
         }
@@ -264,7 +325,7 @@ internal static class PageBuilderPatches
         {
             return new PageBuildUse(count, PageFullListReason.UnreviewedPagePatch);
         }
-        (ItemStack[]? found, PageFullListReason reason) = source.Stacks(full, stack);
+        (ItemStack[]? found, PageFullListReason reason) = ask(source, full);
         if (found is null || reason != PageFullListReason.None)
         {
             return new PageBuildUse(count, reason == PageFullListReason.None ? PageFullListReason.Failed : reason);

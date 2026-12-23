@@ -15,7 +15,7 @@ namespace EvenBetterHandbook.PageIndex;
 internal sealed record PagePatchLimits(bool WholePage, IReadOnlySet<MethodBase> Sections, bool AllRecipes);
 
 /// <summary>
-/// Looks at other mods' Harmony patches on vanilla's item page builder (DES-0005 section 5). A postfix is harmless: it gets the full stack
+/// Looks at other mods' Harmony patches on vanilla's item page builder, or on its meal page (DES-0005 section 5). A postfix is harmless: it gets the full stack
 /// list back (<see cref="PageBuilderPatches"/>). What runs before or inside a section, or uses the list of fuels made from the short stack
 /// list, may miss something, so it needs a review: read what it does, add it to <see cref="Reviewed"/>. Until then its section, or the whole
 /// page, is built from the full list; that costs time and never content. Mods may patch at any time: every page asks again (about 0.01 ms per
@@ -48,12 +48,15 @@ internal sealed class PagePatchReview
         "DairyPlus.Util.CheesePotCreatedByPatch.*",
         "DairyPlus.Util.CheesePotIngredientPatch.*",
         "LTOCookingPlus.HandbookGrindFix.Transpiler",
+        // On a meal page's nutrition facts: the first caps the number of slots by the recipe, the second replaces facts that failed.
+        "LTOCookingPlus.HandbookMealFix.Prefix",
+        "LTOCookingPlus.HandbookMealFix.Finalizer",
         "LTOCookingPlus.HandbookUses.Transpiler",
         PageGroupedItems.Transpiler,
     };
 
     private readonly MethodBase page;
-    private readonly MethodBase createdBy;
+    private readonly MethodBase? createdBy;
     private readonly List<(MethodBase Method, int Stacks, int Fuels)> methods = new();
     private readonly List<MethodBase> slideshow;
     private readonly MethodInfo restore;
@@ -61,11 +64,11 @@ internal sealed class PagePatchReview
     private readonly HandbookOnceLog once;
 
     /// <param name="page">The builder's method that makes the whole page.</param>
-    /// <param name="createdBy">Its section that reads the grid recipes.</param>
+    /// <param name="createdBy">Its section that reads the grid recipes, or null.</param>
     /// <param name="sections">Every method that gets the stack list or the fuels (<see cref="Uses"/>).</param>
     /// <param name="slideshow">The methods of the recipe slideshow, which looks for ingredients in the stack list while it is made.</param>
     /// <param name="restore">EvenBetterHandbook's postfix that puts the full list back: without it no section may get a short one.</param>
-    public PagePatchReview(MethodBase page, MethodBase createdBy, IEnumerable<MethodBase> sections, IEnumerable<MethodBase> slideshow, MethodInfo restore,
+    public PagePatchReview(MethodBase page, MethodBase? createdBy, IEnumerable<MethodBase> sections, IEnumerable<MethodBase> slideshow, MethodInfo restore,
         ILogger logger, HandbookOnceLog once)
     {
         this.page = page;

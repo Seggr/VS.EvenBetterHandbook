@@ -21,8 +21,9 @@ namespace EvenBetterHandbook.PageIndex;
 /// <param name="Patches">The other mods' patches it was made with (<see cref="PageCodeReview.PatchState"/>).</param>
 /// <param name="CreatedByUnknown">Whether another mod rewrote "Created by" in a way nobody reviewed.</param>
 /// <param name="Grouped">OverhaulLib's test for grouped pages.</param>
+/// <param name="Cooking">Which items fit the ingredients of meals and pies; null: another mod decides that in a way nobody reviewed.</param>
 internal sealed record PageIndexResult(PageIndexModel Model, ItemStack[] Stacks, List<ItemStack>[] StacksOf, PageRecipeLists Lists,
-    string Patches, bool CreatedByUnknown, PageGroupedItems Grouped);
+    string Patches, bool CreatedByUnknown, PageGroupedItems Grouped, PageCookingItems? Cooking);
 
 /// <summary>The recipes a page index was made from, to notice when a mod adds, removes or replaces some later. Main thread.</summary>
 internal sealed class PageRecipeLists
@@ -119,6 +120,7 @@ internal sealed class PageIndexBuild
     private PageIngredientResult? matches;
     private string tableName = "";
     private bool createdByUnknown;
+    private bool cookingUnknown;
 
     // Made by Ask.
     private readonly List<(ItemStack Stack, int Recipe)> groupQuestions = new();
@@ -198,6 +200,7 @@ internal sealed class PageIndexBuild
         }
         ReadRecipes(review, hasher);
         createdByUnknown = review.CreatedByUnknown;
+        cookingUnknown = review.CookingUnknown;
         Report(review);
         RestoreMs = Ms(started);
     }
@@ -442,7 +445,7 @@ internal sealed class PageIndexBuild
     }
 
     /// <summary>The item <paramref name="output"/> names, and the one it stands for when a mod made that another.</summary>
-    private static IEnumerable<string> KeysOf(IRecipeOutput? output)
+    internal static IEnumerable<string> KeysOf(IRecipeOutput? output)
     {
         (EnumItemClass type, AssetLocation? code) = output switch
         {
@@ -610,7 +613,8 @@ internal sealed class PageIndexBuild
         MapsMs = (recipesMs, Ms(started));
         Counts = new HandbookPageIndexCounts(model.ItemCount, model.StackCount, model.ItemCount - missing.Count, missing.Count, model.UnknownStacks,
             model.AlwaysStacks, matches.Matches.Length, matches.Matches.Length - matches.Restored, matches.Tests, map.Count);
-        return new PageIndexResult(model, stacks, stacksOf, lists, patches, createdByUnknown, grouped);
+        return new PageIndexResult(model, stacks, stacksOf, lists, patches, createdByUnknown, grouped,
+            cookingUnknown ? null : new PageCookingItems(model, Array.ConvertAll(stacksOf, s => s[0].Collectible), unreviewedEquality));
     }
 
     private int FieldHeat(int item) => stacksOf[item][0].Collectible.CombustibleProps?.BurnTemperature ?? 0;

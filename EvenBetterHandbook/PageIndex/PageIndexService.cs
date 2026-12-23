@@ -91,7 +91,7 @@ internal sealed class PageIndexService : IDisposable
         this.logger = logger;
         this.once = once;
         this.config = config;
-        Feed = new PageFeed(StacksFor, RecipesFor);
+        Feed = new PageFeed(StacksFor, RecipesFor) { MealStacks = StacksForMeal };
     }
 
     /// <summary>Whether <see cref="StacksFor"/> and <see cref="RecipesFor"/> can answer.</summary>
@@ -346,11 +346,25 @@ internal sealed class PageIndexService : IDisposable
     /// </summary>
     public (ItemStack[]? Stacks, PageFullListReason Reason) StacksFor(ItemStack[]? allStacks, ItemStack? stack)
     {
+        return Answer((out ItemStack[]? found) => Find(allStacks, stack, out found), stack?.Collectible?.Code);
+    }
+
+    /// <summary>
+    /// The stacks the meal or pie page of <paramref name="recipe"/> needs: every item that may fit one of its ingredients. Otherwise like
+    /// <see cref="StacksFor"/>.
+    /// </summary>
+    public (ItemStack[]? Stacks, PageFullListReason Reason) StacksForMeal(ItemStack[]? allStacks, CookingRecipe? recipe)
+        => Answer((out ItemStack[]? found) => FindForMeal(allStacks, recipe, out found), recipe?.Code);
+
+    private delegate PageFullListReason Question(out ItemStack[]? found);
+
+    private (ItemStack[]? Stacks, PageFullListReason Reason) Answer(Question question, object? page)
+    {
         ItemStack[]? found = null;
         PageFullListReason reason;
         try
         {
-            reason = Find(allStacks, stack, out found);
+            reason = question(out found);
         }
         catch (Exception ex)
         {
@@ -361,10 +375,29 @@ internal sealed class PageIndexService : IDisposable
         if (reason != PageFullListReason.None)
         {
             fullLists[reason] = fullLists.GetValueOrDefault(reason) + 1;
-            logger.VerboseDebug("Page index: The page of {0} is built from the full stack list ({1}).", stack?.Collectible?.Code, reason);
+            logger.VerboseDebug("Page index: The page of {0} is built from the full stack list ({1}).", page, reason);
             return (null, reason);
         }
         return (found, reason);
+    }
+
+    private PageFullListReason FindForMeal(ItemStack[]? allStacks, CookingRecipe? recipe, out ItemStack[]? found)
+    {
+        found = null;
+        if (Current(out PageFullListReason reason) is not { } index)
+        {
+            return reason;
+        }
+        if (!ReferenceEquals(allStacks, index.Stacks))
+        {
+            return PageFullListReason.OtherList;
+        }
+        if (index.Cooking?.ItemsOf(recipe) is not { } items)
+        {
+            return PageFullListReason.UnknownIngredient;
+        }
+        found = Array.ConvertAll(index.Model.PositionsOf(items), p => index.Stacks[p]);
+        return PageFullListReason.None;
     }
 
     private PageFullListReason Find(ItemStack[]? allStacks, ItemStack? stack, out ItemStack[]? found)

@@ -107,7 +107,7 @@ internal sealed class PageCodeReview
     private static readonly HashSet<string> ReviewedCreatedBy = new(StringComparer.Ordinal)
     {
         "AttributeRenderingLibrary.HarmonyPatches.AttributeRedirectionPatch.*",
-        "LTOCookingPlus!HandbookGrindFix.Transpiler",
+        "LTOCookingPlus.HandbookGrindFix.Transpiler",
         PageGroupedItems.Transpiler,
     };
 
@@ -188,7 +188,7 @@ internal sealed class PageCodeReview
         }
         MatchingUnknown = Matching.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
         CreatedByUnknown = Harmony.GetPatchInfo(CreatedBy!) is { } info
-            && info.Transpilers.Concat(info.Prefixes).Where(IsForeign).Where(p => !ReviewedCreatedBy.Contains(NameOf(p)) && !ReviewedCreatedBy.Contains(TypeOf(p) + ".*"))
+            && info.Transpilers.Concat(info.Prefixes).Concat(info.InnerPrefixes).Concat(info.InnerPostfixes).Where(IsForeign).Where(p => !ReviewedCreatedBy.Contains(NameOf(p)) && !ReviewedCreatedBy.Contains(TypeOf(p) + ".*"))
                 .Select(p => Note(p, CreatedBy!)).ToList().Count > 0;
     }
 
@@ -402,14 +402,15 @@ internal sealed class PageCodeReview
     private bool Note(Patch patch, MethodInfo method)
         => unreviewedPatches.Add((patch.owner ?? "?") + ": " + NameOf(patch) + " on " + method.DeclaringType?.Name + "." + method.Name);
 
-    private static IEnumerable<Patch> All(Patches info) => info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers);
+    internal static IEnumerable<Patch> All(Patches info) => info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers)
+        .Concat(info.InnerPrefixes).Concat(info.InnerPostfixes);
 
-    private static bool IsForeign(Patch patch) => !string.Equals(patch.owner, EvenBetterHandbookModSystem.HarmonyId, StringComparison.Ordinal);
+    internal static bool IsForeign(Patch patch) => !string.Equals(patch.owner, EvenBetterHandbookModSystem.HarmonyId, StringComparison.Ordinal);
 
-    private static string NameOf(Patch patch) => TypeOf(patch) + "." + patch.PatchMethod?.Name;
+    internal static string NameOf(Patch patch) => TypeOf(patch) + "." + patch.PatchMethod?.Name;
 
     /// <summary>The full name of the patch's class; with its assembly when it has no namespace (such names are not unique).</summary>
-    private static string TypeOf(Patch patch)
+    internal static string TypeOf(Patch patch)
         => patch.PatchMethod?.DeclaringType is not { } type ? "?"
             : string.IsNullOrEmpty(type.Namespace) ? type.Assembly.GetName().Name + "!" + type.FullName
             : type.FullName ?? type.Name;

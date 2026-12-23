@@ -24,6 +24,9 @@ internal sealed class PageIndexService : IDisposable
     /// <summary>How many pages' stack lists are kept.</summary>
     private const int KeptLists = 200;
 
+    /// <summary>How often the index is made again because a mod patched or changed recipes after it was ready; then it stays off.</summary>
+    private const int MaxRenewals = 5;
+
     /// <summary>Process-wide: the workers of one index after the other, so a world's load sees what the last world saved.</summary>
     private static Task tail = Task.CompletedTask;
 
@@ -37,6 +40,8 @@ internal sealed class PageIndexService : IDisposable
     private readonly Dictionary<PageFullListReason, int> fullLists = new();
     private readonly string root;
     private int asked;
+    private int renewals;
+    private (int Build, long SinceBuildMs, long At) begun;
     private Run? run;
     private PageIndexResult? ready;
     private bool failed;
@@ -103,12 +108,17 @@ internal sealed class PageIndexService : IDisposable
     /// <param name="stacks">The array.</param>
     /// <param name="build">The number of the handbook build (load timings).</param>
     /// <param name="sinceBuildMs">How long ago that build started.</param>
-    public void Begin(ItemStack[] stacks, int build, long sinceBuildMs) => Begin(stacks, build, sinceBuildMs, again: false);
+    public void Begin(ItemStack[] stacks, int build, long sinceBuildMs)
+    {
+        renewals = 0;
+        Begin(stacks, build, sinceBuildMs, again: false);
+    }
 
     private void Begin(ItemStack[] stacks, int build, long sinceBuildMs, bool again)
     {
         Stop();
         failed = false;
+        begun = (build, sinceBuildMs, Stopwatch.GetTimestamp());
         try
         {
             var next = new Run { Stacks = stacks, Build = build, SinceBuildMs = sinceBuildMs, Again = again };
@@ -195,11 +205,11 @@ internal sealed class PageIndexService : IDisposable
         {
             if (current.Again)
             {
-                logger.Notification("Page index: Not used, other mods keep patching what it is made from; pages are built from the full lists (this is not an error).");
+                logger.Notification("Page index: Not used, other mods keep changing what it is made from; pages are built from the full lists (this is not an error).");
                 failed = true;
                 return;
             }
-            logger.VerboseDebug("Page index: Another mod patched what it is made from meanwhile; it is made again.");
+            logger.VerboseDebug("Page index: Another mod changed what it is made from meanwhile; it is made again.");
             Begin(current.Stacks, current.Build, current.SinceBuild, again: true);
             return;
         }
@@ -302,6 +312,30 @@ internal sealed class PageIndexService : IDisposable
     // ---------- answers ----------
 
     /// <summary>
+    /// The index when it still holds: a mod may patch what the facts come from, or change the recipes, at any time. Then it is made again,
+    /// a few times per handbook build. Costs a fraction of a millisecond, so every page asks.
+    /// </summary>
+    private PageIndexResult? Current(out PageFullListReason reason)
+    {
+        if (ready is { } index && (index.Patches != PageCodeReview.PatchState() || !index.Lists.IsCurrent(capi)))
+        {
+            if (++renewals > MaxRenewals)
+            {
+                Stop();
+                failed = true;
+                logger.Notification("Page index: Not used any more, other mods keep changing what it is made from; pages are built from the full lists (this is not an error).");
+            }
+            else
+            {
+                logger.VerboseDebug("Page index: Another mod changed what it is made from; it is made again.");
+                Begin(index.Stacks, begun.Build, begun.SinceBuildMs + (long)Stopwatch.GetElapsedTime(begun.At).TotalMilliseconds, again: false);
+            }
+        }
+        reason = failed ? PageFullListReason.Unavailable : PageFullListReason.NotReady;
+        return ready;
+    }
+
+    /// <summary>
     /// The stacks the page of <paramref name="stack"/> needs, a subset of <paramref name="allStacks"/> in the same order; or null and why the
     /// page needs all of them. Main thread. Never throws.
     /// </summary>
@@ -331,9 +365,9 @@ internal sealed class PageIndexService : IDisposable
     private PageFullListReason Find(ItemStack[]? allStacks, ItemStack? stack, out ItemStack[]? found)
     {
         found = null;
-        if (ready is not { } index)
+        if (Current(out PageFullListReason reason) is not { } index)
         {
-            return failed ? PageFullListReason.Unavailable : PageFullListReason.NotReady;
+            return reason;
         }
         if (!ReferenceEquals(allStacks, index.Stacks))
         {
@@ -378,15 +412,15 @@ internal sealed class PageIndexService : IDisposable
     {
         try
         {
-            if (ready is not { } index)
+            if (Current(out PageFullListReason reason) is not { } index)
             {
-                return (null, failed ? PageFullListReason.Unavailable : PageFullListReason.NotReady);
+                return (null, reason);
             }
             if (index.CreatedByUnknown)
             {
                 return (null, PageFullListReason.UnreviewedRecipePatch);
             }
-            if (!ReferenceEquals(all, index.RecipeList) || index.RecipeList.Count != index.Recipes.Length)
+            if (!ReferenceEquals(all, index.Lists.GridList))
             {
                 return (null, PageFullListReason.OtherList);
             }
@@ -398,12 +432,7 @@ internal sealed class PageIndexService : IDisposable
             var recipes = new List<GridRecipe>(positions.Length);
             foreach (int position in positions)
             {
-                GridRecipe recipe = index.RecipeList[position];
-                if (!ReferenceEquals(recipe, index.Recipes[position]))
-                {
-                    return (null, PageFullListReason.OtherList);
-                }
-                recipes.Add(recipe);
+                recipes.Add(index.Lists.Grid[position]);
             }
             return (recipes, PageFullListReason.None);
         }

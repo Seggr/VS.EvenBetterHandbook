@@ -17,12 +17,63 @@ namespace EvenBetterHandbook.PageIndex;
 /// <param name="Model">The model.</param>
 /// <param name="Stacks">The handbook's stack array.</param>
 /// <param name="StacksOf">For every item of the model its handbook stacks.</param>
-/// <param name="RecipeList">The game's list of grid recipes.</param>
-/// <param name="Recipes">What was in it.</param>
+/// <param name="Lists">The game's recipes.</param>
+/// <param name="Patches">The other mods' patches it was made with (<see cref="PageCodeReview.PatchState"/>).</param>
 /// <param name="CreatedByUnknown">Whether another mod rewrote "Created by" in a way nobody reviewed.</param>
 /// <param name="Grouped">OverhaulLib's test for grouped pages.</param>
-internal sealed record PageIndexResult(PageIndexModel Model, ItemStack[] Stacks, List<ItemStack>[] StacksOf, List<GridRecipe> RecipeList,
-    GridRecipe[] Recipes, bool CreatedByUnknown, PageGroupedItems Grouped);
+internal sealed record PageIndexResult(PageIndexModel Model, ItemStack[] Stacks, List<ItemStack>[] StacksOf, PageRecipeLists Lists,
+    string Patches, bool CreatedByUnknown, PageGroupedItems Grouped);
+
+/// <summary>The recipes a page index was made from, to notice when a mod adds, removes or replaces some later. Main thread.</summary>
+internal sealed class PageRecipeLists
+{
+    private readonly LayeredVoxelRecipe[] knapping, clayForming, smithing;
+    private readonly AlloyRecipe[] alloys;
+
+    public PageRecipeLists(ICoreClientAPI capi)
+    {
+        GridList = capi.World.GridRecipes;
+        Grid = GridList.ToArray();
+        knapping = capi.GetKnappingRecipes().ToArray<LayeredVoxelRecipe>();
+        clayForming = capi.GetClayformingRecipes().ToArray<LayeredVoxelRecipe>();
+        smithing = capi.GetSmithingRecipes().ToArray<LayeredVoxelRecipe>();
+        alloys = capi.GetMetalAlloys().ToArray();
+    }
+
+    /// <summary>The game's list of grid recipes.</summary>
+    public List<GridRecipe> GridList { get; }
+
+    /// <summary>What was in it.</summary>
+    public GridRecipe[] Grid { get; }
+
+    /// <summary>The knapping and clay forming recipes.</summary>
+    public IEnumerable<LayeredVoxelRecipe> Forming => knapping.Concat(clayForming);
+
+    public IReadOnlyList<LayeredVoxelRecipe> Smithing => smithing;
+
+    public IReadOnlyList<AlloyRecipe> Alloys => alloys;
+
+    /// <summary>Whether the game still has exactly these recipes, in this order (compares references only: tens of microseconds).</summary>
+    public bool IsCurrent(ICoreClientAPI capi)
+        => ReferenceEquals(capi.World.GridRecipes, GridList) && Same(GridList, Grid) && Same(capi.GetKnappingRecipes(), knapping)
+            && Same(capi.GetClayformingRecipes(), clayForming) && Same(capi.GetSmithingRecipes(), smithing) && Same(capi.GetMetalAlloys(), alloys);
+
+    private static bool Same<T>(List<T> now, object?[] then) where T : class
+    {
+        if (now.Count != then.Length)
+        {
+            return false;
+        }
+        for (int i = 0; i < then.Length; i++)
+        {
+            if (!ReferenceEquals(now[i], then[i]))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+}
 
 /// <summary>
 /// One load of the page index, in four steps: capture (the constructor, main thread), <see cref="Restore"/> (worker: fingerprints, saved
@@ -43,11 +94,7 @@ internal sealed class PageIndexBuild
 
     // Captured on the main thread.
     private readonly ItemStack[] stacks;
-    private readonly List<GridRecipe> recipeList;
-    private readonly GridRecipe[] gridRecipes;
-    private readonly LayeredVoxelRecipe[] forming;
-    private readonly LayeredVoxelRecipe[] smithing;
-    private readonly AlloyRecipe[] alloys;
+    private readonly PageRecipeLists lists;
     private readonly HandbookCodeIdentity codes;
     private readonly PageFactReader reader;
     private readonly PageGroupedItems grouped;
@@ -90,11 +137,7 @@ internal sealed class PageIndexBuild
         this.stacks = stacks;
         this.dumpKeys = dumpKeys;
         this.cancel = cancel;
-        recipeList = capi.World.GridRecipes;
-        gridRecipes = recipeList.ToArray();
-        forming = capi.GetKnappingRecipes().Cast<LayeredVoxelRecipe>().Concat(capi.GetClayformingRecipes()).ToArray();
-        smithing = capi.GetSmithingRecipes().ToArray<LayeredVoxelRecipe>();
-        alloys = capi.GetMetalAlloys().ToArray();
+        lists = new PageRecipeLists(capi);
         codes = HandbookCodeIdentity.Capture(capi);
         reader = new PageFactReader(capi, Failed);
         grouped = PageGroupedItems.Bind();
@@ -102,8 +145,8 @@ internal sealed class PageIndexBuild
         flux = PageFactReader.FluxNow;
     }
 
-    /// <summary>Whether another mod patched something the index relies on since it was started: make it again.</summary>
-    public bool IsStale => patches != PageCodeReview.PatchState();
+    /// <summary>Whether another mod patched something the index relies on, or changed the recipes, since it was started: make it again.</summary>
+    public bool IsStale => patches != PageCodeReview.PatchState() || !lists.IsCurrent(capi);
 
     /// <summary>Whether <see cref="Ask"/> has something to do.</summary>
     public bool HasQuestions => missing.Count > 0 || grouped.Active;
@@ -284,38 +327,40 @@ internal sealed class PageIndexBuild
             return number;
         }
 
-        recipes = new PageRecipe[gridRecipes.Length];
-        for (int i = 0; i < gridRecipes.Length; i++)
+        recipes = new PageRecipe[lists.Grid.Length];
+        for (int i = 0; i < recipes.Length; i++)
         {
             CheckCancel(i);
-            recipes[i] = ReadRecipe(gridRecipes[i], i, NumberOf);
+            recipes[i] = ReadRecipe(lists.Grid[i], i, NumberOf);
         }
-        foreach (LayeredVoxelRecipe recipe in forming)
+        foreach (LayeredVoxelRecipe recipe in lists.Forming)
         {
             CraftingRecipeIngredient? ingredient = recipe.Ingredient;
             if (ingredient is null)
             {
                 continue;
             }
-            string? exact = ingredient.MatchingType == EnumRecipeMatchType.Exact && ingredient.Code is { } code
-                ? PageKey.Of(ingredient.Type == EnumItemClass.Block, code.ToString())
-                : null;
-            // An exact ingredient is compared by its item, whose code may accept others.
-            int number = exact is null ? NumberOf(ingredient) : 0;
-            if (exact is not null && unreviewedEquality.Contains(exact))
-            {
-                (exact, number) = (null, PageRecipes.UnknownIngredient);
-            }
+            // An exact ingredient is compared by its item: the one it names and, when a mod made that another, the one it stands for.
+            string[] exact = ingredient.MatchingType == EnumRecipeMatchType.Exact ? KeysOf(ingredient).ToArray() : Array.Empty<string>();
             foreach (string output in KeysOf(recipe.Output))
             {
-                formed.Add(new PageFormingRecipe(output, exact, number));
+                if (exact.Length == 0)
+                {
+                    formed.Add(new PageFormingRecipe(output, null, NumberOf(ingredient)));
+                }
+                foreach (string key in exact)
+                {
+                    // Its own code may accept others.
+                    formed.Add(unreviewedEquality.Contains(key) ? new PageFormingRecipe(output, null, PageRecipes.UnknownIngredient)
+                        : new PageFormingRecipe(output, key, 0));
+                }
             }
         }
-        foreach (LayeredVoxelRecipe recipe in smithing)
+        foreach (LayeredVoxelRecipe recipe in lists.Smithing)
         {
             smithed.UnionWith(KeysOf(recipe.Output));
         }
-        foreach (AlloyRecipe alloy in alloys)
+        foreach (AlloyRecipe alloy in lists.Alloys)
         {
             string[] into = (alloy.Ingredients ?? Array.Empty<MetalAlloyIngredient>()).SelectMany(KeysOf).Distinct(StringComparer.Ordinal).ToArray();
             foreach (string output in KeysOf(alloy.Output))
@@ -536,10 +581,19 @@ internal sealed class PageIndexBuild
         PageRecipes map = PageRecipes.Build(recipes);
         long recipesMs = Ms(started);
         started = Stopwatch.GetTimestamp();
+        // Other mods (A Culinary Artillery) take the hottest fuel from the item's own field, not from what the game's method gives for the stack.
+        int hottest = -1;
+        for (int i = 0; i < keys.Length; i++)
+        {
+            if (facts[i]!.BurnTemperature > 0 && FieldHeat(i) > (hottest < 0 ? 0 : FieldHeat(hottest)))
+            {
+                hottest = i;
+            }
+        }
         var items = new PageItem[keys.Length];
         for (int i = 0; i < items.Length; i++)
         {
-            items[i] = new PageItem(keys[i], facts[i]!, groupedItems[i], Always: stacksOf[i][0].Collectible.Tags.Overlaps(flux));
+            items[i] = new PageItem(keys[i], facts[i]!, groupedItems[i], Always: i == hottest || stacksOf[i][0].Collectible.Tags.Overlaps(flux));
         }
         var model = new PageIndexModel(new PageIndexInput
         {
@@ -556,8 +610,10 @@ internal sealed class PageIndexBuild
         MapsMs = (recipesMs, Ms(started));
         Counts = new HandbookPageIndexCounts(model.ItemCount, model.StackCount, model.ItemCount - missing.Count, missing.Count, model.UnknownStacks,
             model.AlwaysStacks, matches.Matches.Length, matches.Matches.Length - matches.Restored, matches.Tests, map.Count);
-        return new PageIndexResult(model, stacks, stacksOf, recipeList, gridRecipes, createdByUnknown, grouped);
+        return new PageIndexResult(model, stacks, stacksOf, lists, patches, createdByUnknown, grouped);
     }
+
+    private int FieldHeat(int item) => stacksOf[item][0].Collectible.CombustibleProps?.BurnTemperature ?? 0;
 
     /// <summary>Writes what changed. Worker; also after a cancelled <see cref="Ask"/>: what was asked is not asked again.</summary>
     public void Save()

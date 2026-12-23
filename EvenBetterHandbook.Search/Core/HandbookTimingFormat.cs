@@ -12,10 +12,14 @@ namespace EvenBetterHandbook.Core;
 /// [EBH-Timing] v=1 mode=vanilla|ebh ebh=&lt;version&gt; cache=cold|warm|off|pending metric=&lt;name&gt; ms=&lt;n&gt; sinceBuildMs=&lt;n|-&gt; pages=&lt;n|-&gt; [durMs=&lt;n&gt;] [src=&lt;token&gt;]
 /// [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=frames ms=&lt;window&gt; count=.. p50=.. p95=.. p99=.. max=.. over33=.. over50=.. first=.. end=ready|incomplete|cap|left
 /// </code>
+/// The page-open lines (config <c>LogPageTimings</c>, <see cref="PageOpen"/>) have a tag of their own, so the load-timing tool skips them:
+/// <code>
+/// [EBH-Page] v=1 mode=vanilla|ebh ebh=&lt;version&gt; page=&lt;code&gt; class=&lt;type&gt; ms=&lt;n&gt; build=&lt;n&gt; layout=&lt;n&gt; draw=&lt;n&gt; other=&lt;n&gt; components=&lt;n|-&gt; stacks=&lt;n|-&gt;
+/// </code>
 /// </summary>
 public static class HandbookTimingFormat
 {
-    /// <summary>The tag every line starts with.</summary>
+    /// <summary>The tag every load-timing line starts with.</summary>
     public const string Tag = "[EBH-Timing]";
 
     /// <summary>The line format version (<c>v=</c>); bump on any incompatible change.</summary>
@@ -60,6 +64,38 @@ public static class HandbookTimingFormat
         sb.Append(" over50=").Append(summary.Over50.ToString(CultureInfo.InvariantCulture));
         sb.Append(" first=").Append(Ms(firstMs));
         sb.Append(" end=").Append(Token(end));
+        return sb.ToString();
+    }
+
+    /// <summary>The tag every page-open line starts with.</summary>
+    public const string PageTag = "[EBH-Page]";
+
+    /// <summary>The page-open line format version (<c>v=</c>); bump on any incompatible change.</summary>
+    public const int PageVersion = 1;
+
+    /// <summary>
+    /// The line of one opened handbook page (times in ms, one decimal): <paramref name="buildMs"/> the page making its components
+    /// (<c>ComposePage</c>), then the window's compose, <paramref name="composeMs"/>, of which <paramref name="layoutMs"/> placing the
+    /// page's text (<c>layout=</c>) and <paramref name="drawMs"/> drawing it and uploading the texture (<c>draw=</c>); <c>other=</c> is
+    /// the rest of the compose (the window's own frame, buttons and tabs) and <c>ms=</c> the sum of build and compose.
+    /// <paramref name="components"/> and <paramref name="stacks"/> (the length of the stack list the page got): null gives <c>-</c>.
+    /// </summary>
+    public static string PageOpen(string mode, string ebhVersion, string? page, string? pageClass, double buildMs, double composeMs, double layoutMs,
+        double drawMs, int? components, int? stacks)
+    {
+        var sb = new StringBuilder(200);
+        sb.Append(PageTag).Append(" v=").Append(PageVersion.ToString(CultureInfo.InvariantCulture));
+        sb.Append(" mode=").Append(Token(mode));
+        sb.Append(" ebh=").Append(Token(ebhVersion));
+        sb.Append(" page=").Append(Token(page));
+        sb.Append(" class=").Append(Token(pageClass));
+        sb.Append(" ms=").Append(Ms(buildMs + composeMs));
+        sb.Append(" build=").Append(Ms(buildMs));
+        sb.Append(" layout=").Append(Ms(layoutMs));
+        sb.Append(" draw=").Append(Ms(drawMs));
+        sb.Append(" other=").Append(Ms(Math.Max(0, composeMs - layoutMs - drawMs)));
+        sb.Append(" components=").Append(components is { } c ? c.ToString(CultureInfo.InvariantCulture) : "-");
+        sb.Append(" stacks=").Append(stacks is { } s ? s.ToString(CultureInfo.InvariantCulture) : "-");
         return sb.ToString();
     }
 

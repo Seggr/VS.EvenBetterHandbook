@@ -15,7 +15,8 @@ namespace EvenBetterHandbook;
 /// Client entry point. Runs after vanilla's <c>ModSystemSurvivalHandbook</c> (ExecuteOrder 0.2 &gt; 0.1, so vanilla's StartClientSide
 /// already registered its hotkeys, link protocols and LevelFinalize handler) and, when <c>ModConfig/evenbetterhandbook.json</c> enables
 /// it (default), replaces the vanilla survival handbook for the game session (<see cref="HandbookRuntime"/>). Disabled: nothing is
-/// touched, except that <c>LogLoadTimings</c> still observes the vanilla load (<see cref="VanillaLoadObserver"/>). Skin mods use the public API <see cref="Api.HandbookApi"/>.
+/// touched, except that <c>LogLoadTimings</c> still observes the vanilla load (<see cref="VanillaLoadObserver"/>) and
+/// <c>LogPageTimings</c> vanilla's page opens (<see cref="PageOpenTimings"/>). Skin mods use the public API <see cref="Api.HandbookApi"/>.
 /// </summary>
 public sealed class EvenBetterHandbookModSystem : ModSystem
 {
@@ -55,9 +56,9 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         if (!config.Enabled)
         {
             logger.Notification("disabled in ModConfig/{0}; the vanilla handbook runs.", HandbookConfig.FileName);
-            if (config.LogLoadTimings)
+            if (config.LogLoadTimings || config.LogPageTimings)
             {
-                StartVanillaTimings(api, logger, version);
+                StartVanillaTimings(api, logger, config, version);
             }
             return;
         }
@@ -71,6 +72,10 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
         {
             harmony = new Harmony(HarmonyId);
             runtime = HandbookRuntime.TryStart(api, logger, config, harmony);
+            if (config.LogPageTimings)
+            {
+                PageOpenTimings.Start(harmony, logger, runtime is null ? HandbookLoadTimings.ModeVanilla : HandbookLoadTimings.ModeEbh, version);
+            }
         }
         catch (Exception ex)
         {
@@ -104,16 +109,24 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
     }
 
     /// <summary>
-    /// Disabled but measuring: only the load timings and the vanilla observer's two non-replacing patches
-    /// (<see cref="VanillaLoadObserver"/>); vanilla's handbook, hotkeys and links stay untouched. Never throws.
+    /// Disabled but measuring: only the load timings with the vanilla observer's two non-replacing patches
+    /// (<see cref="VanillaLoadObserver"/>) and the page timings' (<see cref="PageOpenTimings"/>), each when its switch is on; vanilla's
+    /// handbook, hotkeys and links stay untouched. Never throws.
     /// </summary>
-    private void StartVanillaTimings(ICoreClientAPI api, ILogger logger, string version)
+    private void StartVanillaTimings(ICoreClientAPI api, ILogger logger, HandbookConfig config, string version)
     {
         try
         {
-            HandbookLoadTimings.Start(api, logger, HandbookLoadTimings.ModeVanilla, version, HandbookLoadTimings.CacheOff);
             harmony = new Harmony(HarmonyId);
-            VanillaLoadObserver.Install(harmony, logger);
+            if (config.LogPageTimings)
+            {
+                PageOpenTimings.Start(harmony, logger, HandbookLoadTimings.ModeVanilla, version);
+            }
+            if (config.LogLoadTimings)
+            {
+                HandbookLoadTimings.Start(api, logger, HandbookLoadTimings.ModeVanilla, version, HandbookLoadTimings.CacheOff);
+                VanillaLoadObserver.Install(harmony, logger);
+            }
         }
         catch (Exception ex)
         {
@@ -183,6 +196,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
             ForeignPassProbe.OnUnpatched();
             HandbookSuppression.OnUnpatched();
             ItemStackPageHealPatch.OnUnpatched();
+            PageOpenTimings.OnUnpatched();
             harmony = null;
         }
         base.Dispose();

@@ -600,6 +600,10 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             if (HandbookBuildStatus.IsComplete(kind) && plan.Stage == HandbookBuildStage.Done && plan.BuildId != readyRaisedForBuild)
             {
                 readyRaisedForBuild = plan.BuildId;
+                if (PageOpenTimings.Active)
+                {
+                    PageOpenTimings.Cover(Pages.AllPages());
+                }
                 HandbookEvents.RaiseReady();
             }
             // What the status line shows (HandbookText.Status) without a content change, e.g. the component scan's progress: only the

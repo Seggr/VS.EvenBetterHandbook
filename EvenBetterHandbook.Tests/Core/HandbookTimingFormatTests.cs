@@ -190,6 +190,32 @@ public sealed class HandbookTimingFormatTests
         => UnderCulture("de-DE", () => Assert.EndsWith(" durMs=1234567",
             HandbookTimingFormat.Metric("ebh", "1", "cold", "m", 1, 2, 3, null, 1234567)));
 
+    // ---- PageOpen ----
+
+    [Fact]
+    public void PageOpenListsEveryPart()
+        => Assert.Equal("[EBH-Page] v=1 mode=ebh ebh=0.3.1 page=item-hammer-copper class=GuiHandbookItemStackPage ms=200.0 build=150.0 layout=20.0 draw=25.0"
+            + " other=5.0 components=42 stacks=16700",
+            HandbookTimingFormat.PageOpen("ebh", "0.3.1", "item-hammer-copper", "GuiHandbookItemStackPage", 150, 50, 20, 25, 42, 16700));
+
+    [Fact]
+    public void PageOpenWithUnknownsStaysParsable()
+    {
+        string line = HandbookTimingFormat.PageOpen("ebh", "1", "odd code=x", null, 1, 2, 3, 4, null, null);
+        Assert.Contains(" page=odd_code_x class=- ", line);
+        Assert.Contains(" other=0.0 ", line);
+        Assert.EndsWith(" components=- stacks=-", line);
+    }
+
+    [Fact]
+    public void PageOpenLinesAreNotLoadTimingLines()
+        // tools/Get-LoadTimings.ps1 takes every line with the load tag.
+        => Assert.DoesNotContain(HandbookTimingFormat.Tag, HandbookTimingFormat.PageOpen("ebh", "1", "p", "c", 1, 2, 3, 4, 5, 6));
+
+    [Fact]
+    public void PageOpenUsesTheInvariantCultureUnderGerman()
+        => UnderCulture("de-DE", () => Assert.Contains(" build=1.5 ", HandbookTimingFormat.PageOpen("ebh", "1", "p", "c", 1.5, 2, 0, 0, 1, 1)));
+
     // ---- MetricName ----
 
     [Theory]

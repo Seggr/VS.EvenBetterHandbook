@@ -190,4 +190,27 @@ public sealed class HandbookConfigTests
         Assert.True(HandbookConfig.NeedsNormalizing(bad));
         Assert.Equal(value, HandbookConfig.Normalized(bad).LogComponentKeyDump);
     }
+
+    // ---- the page index ------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void ThePageIndexIsOnAndItsKeyDumpOffByDefault()
+    {
+        foreach (HandbookConfig config in new[] { new HandbookConfig(), HandbookConfig.Normalized(null) })
+        {
+            Assert.True(config.UsePageIndex);
+            Assert.False(config.LogPageIndexKeyDump);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ThePageIndexFlagsAreCopiedEachOnItsOwn(bool use, bool dump)
+    {
+        var config = new HandbookConfig { UsePageIndex = use, LogPageIndexKeyDump = dump };
+        HandbookConfig n = HandbookConfig.Normalized(config);
+        Assert.Equal((use, dump), (n.UsePageIndex, n.LogPageIndexKeyDump));
+        Assert.False(HandbookConfig.NeedsNormalizing(config));
+    }
 }

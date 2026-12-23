@@ -241,4 +241,10 @@ public sealed class HandbookTimingFormatTests
         Assert.Equal(name, HandbookTimingFormat.Token(name));
         Assert.Contains(" metric=foreignPass.odd_id_x__y_ ms=", HandbookTimingFormat.Metric("ebh", "1", "cold", name, 1, 2, 3));
     }
+
+    [Fact]
+    public void ThePageIndexLineIsAMetricLineWithItsCounts()
+        => Assert.Equal("[EBH-Timing] v=1 mode=ebh ebh=0.3.0 cache=warm metric=pageIndex ms=1500 sinceBuildMs=1200 pages=2 stacks=3 restored=4 recomputed=5"
+            + " unknown=6 always=7 ingredients=8 matched=9 tests=10 recipes=11",
+            HandbookTimingFormat.PageIndex("ebh", "0.3.0", "warm", 1500, 1200, new HandbookPageIndexCounts(2, 3, 4, 5, 6, 7, 8, 9, 10, 11)));
 }

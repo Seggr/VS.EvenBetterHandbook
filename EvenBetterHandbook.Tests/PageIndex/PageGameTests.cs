@@ -1,0 +1,362 @@
+extern alias mod;
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using EvenBetterHandbook.PageIndex;
+using HarmonyLib;
+using Newtonsoft.Json.Linq;
+using Vintagestory.API.Client;
+using Vintagestory.API.Common;
+using Vintagestory.API.Datastructures;
+using Vintagestory.GameContent;
+using Xunit;
+using Game = mod::EvenBetterHandbook.PageIndex;
+using ModCore = mod::EvenBetterHandbook.Core;
+using ModRuntime = mod::EvenBetterHandbook.Runtime;
+
+namespace EvenBetterHandbook.Tests.PageIndex;
+
+/// <summary>Stands in for a game interface: answers the members the test names, everything else gives the default value.</summary>
+public class GameStub : DispatchProxy
+{
+    public Dictionary<string, System.Func<object?[], object?>> Answers { get; } = new();
+
+    public static T Make<T>(params (string Member, System.Func<object?[], object?> Answer)[] answers) where T : class
+    {
+        T proxy = Create<T, GameStub>();
+        foreach ((string member, System.Func<object?[], object?> answer) in answers)
+        {
+            ((GameStub)(object)proxy).Answers[member] = answer;
+        }
+        return proxy;
+    }
+
+    protected override object? Invoke(MethodInfo? method, object?[]? args)
+        => Answers.TryGetValue(method!.Name, out System.Func<object?[], object?>? answer) ? answer(args ?? Array.Empty<object?>())
+            : method.ReturnType.IsValueType && method.ReturnType != typeof(void) ? Activator.CreateInstance(method.ReturnType) : null;
+}
+
+/// <summary>An item of a mod nobody reviewed.</summary>
+public sealed class UnreviewedItem : Item
+{
+    public override GrindingProperties? GetGrindingProperties(IWorldAccessor world, ItemStack itemstack) => null;
+
+    public override bool Equals(ItemStack thisStack, ItemStack otherStack, params string[] ignoreAttributeSubTrees) => true;
+}
+
+/// <summary>
+/// The page index's game side on real items and blocks of the game's classes, without a running game: the fingerprint changes with every
+/// input of the facts (DES-0005 section 7) and with nothing else, the reader reads what the page builder reads, the review knows its own
+/// from other mods' code.
+/// </summary>
+public sealed class PageGameTests
+{
+    private readonly List<CollectibleObject> collectibles = new();
+    private readonly IWorldAccessor world;
+    private readonly ICoreClientAPI capi;
+
+    public PageGameTests()
+    {
+        world = GameStub.Make<IClientWorldAccessor>(
+            ("get_Collectibles", _ => collectibles),
+            ("GetBlock", a => a[0] is AssetLocation code ? collectibles.OfType<Block>().FirstOrDefault(b => b.Code.Equals(code)) : null));
+        ITagRegistry<TagSet> tags = Tags();
+        IClassRegistryAPI classes = GameStub.Make<IClassRegistryAPI>(
+            ("GetCollectibleBehaviorClass", _ => typeof(CollectibleBehaviorSqueezable)), ("GetBlockBehaviorClass", _ => typeof(BlockBehaviorDisplay)));
+        capi = GameStub.Make<ICoreClientAPI>(("get_World", _ => world), ("get_CollectibleTagRegistry", _ => tags), ("get_ClassRegistry", _ => classes));
+    }
+
+    /// <summary>The game's own registry, with a few tags in the given order.</summary>
+    internal static ITagRegistry<TagSet> Tags(params string[] names)
+    {
+        Type type = typeof(ITagRegistry<>).Assembly.GetTypes()
+            .Concat(AccessTools.GetTypesFromAssembly(typeof(Vintagestory.Client.NoObf.ClientMain).Assembly))
+            .First(t => !t.IsAbstract && !t.IsInterface && typeof(ITagRegistry<TagSet>).IsAssignableFrom(t));
+        ConstructorInfo constructor = type.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)[0];
+        var registry = (ITagRegistry<TagSet>)constructor.Invoke(constructor.GetParameters()
+            .Select(p => p.ParameterType == typeof(string) ? "test"
+                : p.ParameterType == typeof(ILogger) ? GameStub.Make<ILogger>()
+                : p.HasDefaultValue ? p.DefaultValue
+                : p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null).ToArray());
+        ((ITagRegistry<TagSet>)registry).TryRegister((IEnumerable<string>)(names.Length > 0 ? names : new[] { "flux", "hide", "leather" }));
+        return registry;
+    }
+
+    private static TagSet TagsOf(ITagRegistry<TagSet> registry, params string[] names)
+    {
+        registry.TryCreateTagSet(out TagSet set, (IEnumerable<string>)names);
+        return set;
+    }
+
+    private T Known<T>(T collectible, string code, string? attributes = null, int id = 0) where T : CollectibleObject
+    {
+        collectible.Code = new AssetLocation(code);
+        collectible.Attributes = attributes is null ? null : new JsonObject(JToken.Parse(attributes));
+        collectible.CollectibleBehaviors ??= Array.Empty<CollectibleBehavior>();
+        if (collectible is Item item)
+        {
+            item.ItemId = id == 0 ? collectibles.Count + 1 : id;
+        }
+        else if (collectible is Block block)
+        {
+            block.BlockId = id == 0 ? collectibles.Count + 1 : id;
+            block.BlockBehaviors ??= Array.Empty<BlockBehavior>();
+        }
+        AccessTools.Field(typeof(CollectibleObject), "api").SetValue(collectible, capi);
+        collectibles.Add(collectible);
+        return collectible;
+    }
+
+    private static JsonItemStack Output(string code, EnumItemClass type = EnumItemClass.Item) => new() { Type = type, Code = new AssetLocation(code) };
+
+    private Game.PageFactHasher Hasher(ITagRegistry<TagSet>? tags = null)
+        => new(world, Identity(), ModRuntime.HandbookTagTable.Create(tags ?? capi.CollectibleTagRegistry));
+
+    private static ModRuntime.HandbookCodeIdentity Identity()
+        => (ModRuntime.HandbookCodeIdentity)Activator.CreateInstance(typeof(ModRuntime.HandbookCodeIdentity), nonPublic: true)!;
+
+    private ulong Hash(CollectibleObject collectible, ITagRegistry<TagSet>? tags = null, params ItemStack[] stacks)
+    {
+        var fp = new ModCore.HandbookFingerprint();
+        IReadOnlyList<ItemStack> list = stacks.Length > 0 ? stacks : new[] { new ItemStack(collectible) };
+        string text = Game.PageFactHasher.Text(collectible);
+        Hasher(tags).Add(fp, collectible, list, new Game.PageCodeReview(Identity()).Review(collectible, list, text), text);
+        return fp.GetHash();
+    }
+
+    // ---------- the fingerprint ----------
+
+    private static readonly Dictionary<string, Action<Item>> Inputs = new()
+    {
+        { "attributes", i => i.Attributes = new JsonObject(JToken.Parse("{\"isFlux\":true}")) },
+        { "burn temperature", i => i.CombustibleProps = new CombustibleProperties { BurnTemperature = 700 } },
+        { "smelted stack", i => i.CombustibleProps = new CombustibleProperties { SmeltedStack = Output("game:ingot-iron") } },
+        { "ground stack", i => i.GrindingProps = new GrindingProperties { GroundStack = Output("game:flour-rye") } },
+        { "crushed stack", i => i.CrushingProps = new CrushingProperties { CrushedStack = Output("game:crushed-ilmenite") } },
+        { "transitioned stack", i => i.TransitionableProps = new[] { new TransitionableProperties { Type = EnumTransitionType.Perish, TransitionedStack = Output("game:rot") } } },
+        { "tool", i => i.Tool = EnumTool.Knife },
+        { "behaviour", i => i.CollectibleBehaviors = new CollectibleBehavior[] { new CollectibleBehaviorSqueezable(i) } },
+        { "behaviour properties", i => i.CollectibleBehaviors = new CollectibleBehavior[] { new CollectibleBehaviorSqueezable(i) { propertiesAtString = "{\"a\":1}" } } },
+    };
+
+    public static TheoryData<string> InputNames => new(Inputs.Keys);
+
+    [Theory]
+    [MemberData(nameof(InputNames))]
+    public void EveryInputOfAnItemsFactsChangesItsFingerprint(string what)
+    {
+        Item item = Known(new Item(), "game:thing");
+        ulong before = Hash(item);
+        Inputs[what](item);
+        Assert.NotEqual(before, Hash(item));
+    }
+
+    [Fact]
+    public void TheKindOfTransitionAndTheOutputsCodeChangeTheFingerprint()
+    {
+        Item item = Known(new Item(), "game:thing");
+        item.TransitionableProps = new[] { new TransitionableProperties { Type = EnumTransitionType.Perish, TransitionedStack = Output("game:rot") } };
+        ulong perish = Hash(item);
+        item.TransitionableProps[0].Type = EnumTransitionType.None;
+        ulong none = Hash(item);
+        item.TransitionableProps[0].TransitionedStack = Output("game:rot2");
+        Assert.Equal(3, new[] { perish, none, Hash(item) }.Distinct().Count());
+    }
+
+    [Fact]
+    public void TheClassTheCodeAndTheStacksChangeTheFingerprint()
+    {
+        Item item = Known(new Item(), "game:thing");
+        Item other = Known(new Item(), "game:thing2");
+        Item ore = Known(new ItemIngot(), "game:thing");
+        var red = new ItemStack(item);
+        red.Attributes.SetString("color", "red");
+        Assert.Equal(4, new[] { Hash(item), Hash(other), Hash(ore), Hash(item, null, red) }.Distinct().Count());
+    }
+
+    [Fact]
+    public void ABlocksDropsChangeItsFingerprint()
+    {
+        Block block = Known(new Block(), "game:rock");
+        ulong none = Hash(block);
+        block.Drops = new[] { new BlockDropItemStack { Type = EnumItemClass.Item, Code = new AssetLocation("game:stone") } };
+        ulong stone = Hash(block);
+        block.Drops[0].Type = EnumItemClass.Block;
+        Assert.Equal(3, new[] { none, stone, Hash(block) }.Distinct().Count());
+    }
+
+    [Fact]
+    public void TagsEnterByNameNotByNumber()
+    {
+        ITagRegistry<TagSet> one = Tags("hide", "leather", "flux"), two = Tags("other", "flux", "leather", "hide");
+        Item item = Known(new Item(), "game:thing");
+        ulong untagged = Hash(item, one);
+        item.Tags = TagsOf(one, "hide", "leather");
+        ulong first = Hash(item, one);
+        item.Tags = TagsOf(two, "leather", "hide");
+        Assert.Equal(first, Hash(item, two));
+        Assert.NotEqual(untagged, first);
+    }
+
+    [Fact]
+    public void WhatDiffersBetweenTwoStartsDoesNotChangeTheFingerprint()
+    {
+        Item item = Known(new Item(), "game:thing", "{\"a\":{\"b\":1}}", id: 5);
+        item.CombustibleProps = new CombustibleProperties { SmeltedStack = Output("game:ingot-iron") };
+        var a = new ItemStack(item);
+        a.Attributes.SetString("x", "1");
+        a.Attributes.SetString("y", "2");
+        var b = new ItemStack(item);
+        b.Attributes.SetString("y", "2");
+        b.Attributes.SetString("x", "1");
+        ulong before = Hash(item, null, new ItemStack(item), a);
+
+        // Another number, an output that is resolved by now, attributes and stacks in another order, a temperature.
+        item.ItemId = 77;
+        item.CombustibleProps.SmeltedStack.ResolvedItemstack = new ItemStack(Known(new Item(), "game:ingot-iron"));
+        b.Attributes.SetFloat("temperature", 20);
+        Assert.Equal(before, Hash(item, null, b, new ItemStack(item)));
+    }
+
+    [Fact]
+    public void TheFingerprintIsTheSameInEveryProcess()
+    {
+        // A fixed value: string.GetHashCode and the like would give another one in every process.
+        Item item = Known(new Item(), "game:thing", "{\"isFlux\":true}");
+        item.Tags = TagsOf(capi.CollectibleTagRegistry, "hide");
+        item.GrindingProps = new GrindingProperties { GroundStack = Output("game:flour-rye") };
+        Assert.Equal(GoldenItem, Hash(item).ToString("x16"));
+    }
+
+    private const string GoldenItem = "e756f68319b62fcc";
+
+    [Fact]
+    public void AVesselDependsOnWhichItemsTheGameHas()
+    {
+        Block vessel = Known(new BlockLootVessel(), "game:lootvessel");
+        ulong before = Hash(vessel);
+        Known(new Item(), "game:added");
+        ulong added = Hash(vessel);
+        Known(new Item(), "othermod:added");
+        Assert.NotEqual(before, added);
+        Assert.Equal(added, Hash(vessel));
+    }
+
+    // ---------- the review ----------
+
+    [Fact]
+    public void TheGamesOwnItemsAreKnown()
+    {
+        var review = new Game.PageCodeReview(Identity());
+        Assert.False(review.MatchingUnknown);
+        Assert.False(review.CreatedByUnknown);
+        foreach (CollectibleObject collectible in new CollectibleObject[]
+        {
+            Known(new Item(), "game:a"), Known(new ItemOre(), "game:b"), Known(new Block(), "game:c"), Known(new BlockStairs(), "game:d"),
+            Known(new BlockReeds(), "game:e"), Known(new ItemIngot(), "game:f"),
+        })
+        {
+            Assert.Equal(PageUnknown.None, (PageUnknown)(uint)review.Review(collectible, new[] { new ItemStack(collectible) }, "").Unknown);
+        }
+        Assert.Empty(review.UnreviewedPatches);
+    }
+
+    [Fact]
+    public void ABlockWhoseDropsAreRolledIsUnknown()
+    {
+        Block block = Known(new BlockVines(), "game:vines");
+        Assert.Equal(PageUnknown.Drops, (PageUnknown)(uint)new Game.PageCodeReview(Identity()).Review(block, new[] { new ItemStack(block) }, "").Unknown);
+    }
+
+    [Fact]
+    public void AnotherModsOverridesAreUnknown()
+    {
+        Item item = Known(new UnreviewedItem(), "game:thing");
+        var review = new Game.PageCodeReview(Identity());
+        Assert.Equal(PageUnknown.Ground | PageUnknown.Equality, (PageUnknown)(uint)review.Review(item, new[] { new ItemStack(item) }, "").Unknown);
+        Assert.True(review.EqualityUnknown(item));
+        Assert.Equal(2, review.UnreviewedOverrides.Count);
+    }
+
+    /// <summary>A patch like a mod's.</summary>
+    private static void SomePostfix()
+    {
+    }
+
+    [Fact]
+    public void AnotherModsPatchIsUnknownForEveryItemAndSeenAsAChange()
+    {
+        Item item = Known(new Item(), "game:thing");
+        MethodInfo method = AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.GetCrushingProperties));
+        string before = Game.PageCodeReview.PatchState();
+        var harmony = new Harmony("ebh-tests-page-index");
+        harmony.Patch(method, postfix: new HarmonyMethod(typeof(PageGameTests), nameof(SomePostfix)));
+        try
+        {
+            var review = new Game.PageCodeReview(Identity());
+            Assert.Equal(PageUnknown.Crushed, (PageUnknown)(uint)review.Review(item, new[] { new ItemStack(item) }, "").Unknown);
+            Assert.StartsWith("ebh-tests-page-index: ", Assert.Single(review.UnreviewedPatches));
+            Assert.NotEqual(before, Game.PageCodeReview.PatchState());
+        }
+        finally
+        {
+            harmony.Unpatch(method, HarmonyPatchType.Postfix, "ebh-tests-page-index");
+        }
+        Assert.Equal(before, Game.PageCodeReview.PatchState());
+    }
+
+    // ---------- the reader ----------
+
+    private PageFactsView Read(CollectibleObject collectible)
+    {
+        var errors = new List<string>();
+        var reader = new Game.PageFactReader(capi, (what, ex) => errors.Add(what + ": " + ex));
+        var found = new Game.PageFactReader.Collected(0);
+        reader.Read(found, new ItemStack(collectible));
+        Assert.True(found.Complete, string.Join("\n", errors));
+        Game.PageFacts facts = found.ToFacts();
+        return new PageFactsView((PageTraits)(uint)facts.Traits, (PageStorage)(uint)facts.Fits, facts.BurnTemperature,
+            facts.Outputs.Select(o => (PageRelation)(byte)o.Relation + " " + o.Target).ToArray());
+    }
+
+    private sealed record PageFactsView(PageTraits Traits, PageStorage Fits, int Burn, string[] Outputs);
+
+    [Fact]
+    public void TheReaderReadsAnItemsProperties()
+    {
+        Item item = Known(new Item(), "game:thing", "{\"isFlux\":true,\"rackable\":true,\"beehivekiln\":{\"0\":{\"type\":\"block\",\"code\":\"game:brick\"}}}");
+        item.CombustibleProps = new CombustibleProperties { BurnTemperature = 800, SmeltedStack = Output("game:ingot-iron") };
+        item.GrindingProps = new GrindingProperties { GroundStack = Output("game:flour-rye") };
+        item.CrushingProps = new CrushingProperties { CrushedStack = Output("game:crushed") };
+        item.TransitionableProps = new[]
+        {
+            new TransitionableProperties { Type = EnumTransitionType.Perish, TransitionedStack = Output("game:rot") },
+            new TransitionableProperties { Type = EnumTransitionType.None, TransitionedStack = Output("game:never") },
+        };
+        PageFactsView facts = Read(item);
+        Assert.Equal(PageTraits.Always, facts.Traits);
+        Assert.Equal(PageStorage.ToolRack, facts.Fits);
+        Assert.Equal(800, facts.Burn);
+        Assert.Equal(new[] { "Smelted i:game:ingot-iron", "KilnFired b:game:brick", "Ground i:game:flour-rye", "Crushed i:game:crushed", "Transitioned i:game:rot" },
+            facts.Outputs);
+    }
+
+    [Fact]
+    public void AFluxIsFoundByTheNameOfItsTag()
+    {
+        Item item = Known(new Item(), "game:thing");
+        Assert.Equal(PageTraits.None, Read(item).Traits);
+        item.Tags = TagsOf(capi.CollectibleTagRegistry, "flux");
+        Assert.Equal(PageTraits.Always, Read(item).Traits);
+    }
+
+    [Fact]
+    public void ABlocksDropsAreRead()
+    {
+        Block block = Known(new Block(), "game:rock");
+        block.Drops = new[] { new BlockDropItemStack { Type = EnumItemClass.Item, Code = new AssetLocation("game:stone"), ResolvedItemstack = new ItemStack(Known(new Item(), "game:stone")) } };
+        Assert.Contains("Drops i:game:stone", Read(block).Outputs);
+    }
+}

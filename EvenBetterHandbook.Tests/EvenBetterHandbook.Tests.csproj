@@ -22,8 +22,9 @@
   <ItemGroup>
     <!-- Handbook search: referenced normally, so the Lucene.NET packages are copied next to the tests and load without the resolver. -->
     <ProjectReference Include="../EvenBetterHandbook.Search/EvenBetterHandbook.Search.csproj" />
-    <!-- Build order only: EmbeddedAssembliesTests loads the built mod dll in a child process (not referenced: it compiles the Search sources too). -->
-    <ProjectReference Include="../EvenBetterHandbook/EvenBetterHandbook.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <!-- The mod itself, under the alias "mod" as it compiles the Search sources too: the page index's game side is tested on real items
+         (PageIndex/PageGameTests). EmbeddedAssembliesTests loads the built dll in a child process. -->
+    <ProjectReference Include="../EvenBetterHandbook/EvenBetterHandbook.csproj" Aliases="mod" />
   </ItemGroup>
 
   <ItemGroup>
@@ -34,6 +35,22 @@
   <ItemGroup>
     <Reference Include="VintagestoryAPI">
       <HintPath>$(VINTAGE_STORY)/VintagestoryAPI.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="VintagestoryLib">
+      <HintPath>$(VINTAGE_STORY)/VintagestoryLib.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="VSEssentials">
+      <HintPath>$(VINTAGE_STORY)/Mods/VSEssentials.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="VSSurvivalMod">
+      <HintPath>$(VINTAGE_STORY)/Mods/VSSurvivalMod.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(VINTAGE_STORY)/Lib/0Harmony.dll</HintPath>
       <Private>true</Private>
     </Reference>
     <Reference Include="cairo-sharp">

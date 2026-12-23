@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Threading;
 using System.Threading.Tasks;
 using HarmonyLib;
@@ -297,6 +298,90 @@ public sealed class HeavyItemRealPageTests : HandbookTestWorld
             Build(Of("game:hammer"), all);
             Assert.Equal(1, Outputs(service)!.Reused);
         }
+    }
+
+    // Another mod's code in "Ingredient for": hides recipes the player does not know yet, and looks at the pie recipes.
+    private static readonly HashSet<GridRecipe> Hidden = new(ReferenceEqualityComparer.Instance);
+    private static readonly List<int> Pies = new();
+
+    private static GridRecipe? Learned(GridRecipe? recipe) => recipe is not null && Hidden.Contains(recipe) ? null : recipe;
+
+    private static CookingRecipe[] SeePies(CookingRecipe[] pies)
+    {
+        Pies.Add(pies.Length);
+        return pies;
+    }
+
+    private static IEnumerable<CodeInstruction> Learning(IEnumerable<CodeInstruction> code)
+    {
+        foreach (CodeInstruction step in code)
+        {
+            yield return step;
+            if (step.opcode == OpCodes.Isinst && step.operand is Type type && type == typeof(GridRecipe))
+            {
+                yield return CodeInstruction.Call(typeof(HeavyItemRealPageTests), nameof(Learned));
+            }
+            else if (step.operand is MethodInfo method && method.ReturnType == typeof(CookingRecipe[]))
+            {
+                yield return CodeInstruction.Call(typeof(HeavyItemRealPageTests), nameof(SeePies));
+            }
+        }
+    }
+
+    private static void SeeFuels(List<ItemStack> fuels) => _ = fuels;
+
+    private static readonly MethodInfo IngredientFor = AccessTools.Method(typeof(CollectibleBehaviorHandbookTextAndExtraInfo), "addIngredientForInfo");
+
+    [Fact]
+    public void AnotherModsCodeInTheSectionDecidesAtEveryPage()
+    {
+        ItemStack[] all = MakeWorld(live: false);
+        using Game.PageIndexService service = LoadSaved(all);
+        // Remembered before the mod patches.
+        Build(Of("game:hammer"), all);
+        Build(Of("game:hammer"), all);
+        Assert.Equal(1, Outputs(service)!.Reused);
+        foreign.Patch(IngredientFor, transpiler: new HarmonyMethod(AccessTools.Method(typeof(HeavyItemRealPageTests), nameof(Learning))));
+        try
+        {
+            var pages = new HashSet<string>();
+            foreach (System.Range hidden in new[] { 0..20, 0..150, 0..0 })
+            {
+                Hidden.Clear();
+                Hidden.UnionWith(recipes.Take(hidden));
+                List<string> plain = Plain("game:hammer", all);
+                Pies.Clear();
+                Assert.Equal(plain, Build(Of("game:hammer"), all));
+                Assert.Equal(new[] { 3 }, Pies);
+                Assert.Equal(Game.PageFullListReason.UnreviewedPagePatch, Patches.Last!.StackReason);
+                pages.Add(string.Join("\n", plain));
+            }
+            Assert.Equal(3, pages.Count);
+            Assert.Equal(1, Outputs(service)!.Reused);
+        }
+        finally
+        {
+            Hidden.Clear();
+        }
+        Assert.Empty(log);
+    }
+
+    [Theory]
+    [InlineData("addIngredientForInfo", true, 0)]
+    [InlineData("addIngredientForInfo", false, 0)]
+    // Elsewhere it costs the whole page its short list, but what recipes make stays the same.
+    [InlineData("addAlloyForInfo", true, 1)]
+    public void OnlyCodeAroundTheSectionEndsRemembering(string section, bool prefix, int reused)
+    {
+        ItemStack[] all = MakeWorld();
+        using Game.PageIndexService service = LoadSaved(all);
+        var sees = new HarmonyMethod(AccessTools.Method(typeof(HeavyItemRealPageTests), nameof(SeeFuels)));
+        foreign.Patch(AccessTools.Method(typeof(CollectibleBehaviorHandbookTextAndExtraInfo), section), prefix ? sees : null, prefix ? null : sees);
+        Assert.Equal(Plain("game:hammer", all), Build(Of("game:hammer"), all));
+        Assert.Equal(Plain("game:hammer", all), Build(Of("game:hammer"), all));
+        Assert.Equal(Game.PageFullListReason.UnreviewedPagePatch, Patches.Last!.StackReason);
+        Assert.Equal(reused, Outputs(service)!.Reused);
+        Assert.Empty(log);
     }
 
     [Fact]

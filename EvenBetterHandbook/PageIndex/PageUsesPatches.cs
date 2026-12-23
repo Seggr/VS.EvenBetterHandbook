@@ -179,6 +179,13 @@ internal static partial class PageBuilderPatches
         }
     }
 
+    /// <summary>
+    /// Whether everything "Ingredient for" does with a recipe is known: another mod's code in or around it may treat each one differently, and
+    /// differently next time. Then every recipe is asked at every page. Main thread.
+    /// </summary>
+    private static bool IngredientForIsKnown()
+        => review is { } patches && !(current?.Limits ?? patches.Check()).Sections.Any(m => m.Name == IngredientFor) && Harmony.GetPatchInfo(AddToList) is null;
+
     // ---------- the grid recipes ----------
 
     /// <summary>The recipes "Ingredient for" has to go through for <paramref name="stack"/>, out of the game's search.</summary>
@@ -191,8 +198,7 @@ internal static partial class PageBuilderPatches
         run = null;
         try
         {
-            // Another mod's code in there may do something else for every recipe.
-            if (review is { } patches && !(current?.Limits ?? patches.Check()).Sections.Any(m => m.Name == IngredientFor) && Harmony.GetPatchInfo(AddToList) is null)
+            if (IngredientForIsKnown())
             {
                 run = FeedNow()?.Outputs?.Start(search, stack);
             }
@@ -236,10 +242,14 @@ internal static partial class PageBuilderPatches
     /// <summary>The pie recipes "Ingredient for" has to ask for <paramref name="stack"/>.</summary>
     private static CookingRecipe[] PiesFor(CookingRecipe[] all, ItemStack stack)
     {
+        if (Environment.CurrentManagedThreadId != thread)
+        {
+            return all;
+        }
         try
         {
-            return all is not null && stack?.Collectible is { } item && FeedNow() is { MayTake: { } mayTake } known && known.PlainEquality.Contains(item)
-                ? mayTake(all, stack) : all!;
+            return all is not null && stack?.Collectible is { } item && IngredientForIsKnown() && FeedNow() is { MayTake: { } mayTake } known
+                && known.PlainEquality.Contains(item) ? mayTake(all, stack) : all!;
         }
         catch (Exception ex)
         {

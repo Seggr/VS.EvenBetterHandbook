@@ -10,7 +10,8 @@ namespace EvenBetterHandbook.PageIndex;
 
 /// <summary>What other mods' patches on the page builder allow right now.</summary>
 /// <param name="WholePage">Every section needs the full stack list.</param>
-/// <param name="Sections">Sections that need it when the others do not.</param>
+/// <param name="Sections">Sections with code of another mod that nobody reviewed, in them or around them: they need it when the others do not, and
+/// nothing they come to may be remembered. With <paramref name="WholePage"/> too.</param>
 /// <param name="AllRecipes">"Created by" needs every grid recipe.</param>
 internal sealed record PagePatchLimits(bool WholePage, IReadOnlySet<MethodBase> Sections, bool AllRecipes);
 
@@ -109,14 +110,15 @@ internal sealed class PagePatchReview
                 bool usesFuels = fuels >= 0 && (inside || Uses(patch, FuelsParameter, fuels));
                 bool rewrites = inside || before;
                 bool costs = false;
-                if (renamed || usesFuels || (method == page && (rewrites || SeesShortList(patch, stacks))))
-                {
-                    wholePage = costs = true;
-                }
-                else if (stacks >= 0 && (rewrites || SeesShortList(patch, stacks)))
+                bool section = method != page && (renamed || usesFuels || (stacks >= 0 && (rewrites || SeesShortList(patch, stacks))));
+                if (section)
                 {
                     (full ??= new HashSet<MethodBase>()).Add(method);
                     costs = true;
+                }
+                if (renamed || usesFuels || (method == page && (rewrites || SeesShortList(patch, stacks))))
+                {
+                    wholePage = costs = true;
                 }
                 if (method == createdBy && rewrites)
                 {

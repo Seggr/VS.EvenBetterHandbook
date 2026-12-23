@@ -112,6 +112,14 @@ internal sealed class PageIndexStore
         return written;
     }
 
+    /// <summary>Reads the saved outputs of items used in many recipes.</summary>
+    public PageOutputsTable LoadOutputs()
+        => new(Read(PageOutputsTable.Owner, PageOutputsTable.Extension, PageOutputsTable.Read) ?? new List<PageOutputsEntry>(), PageFactsCache.Day(now));
+
+    /// <summary>Writes them.</summary>
+    public bool SaveOutputs(IReadOnlyCollection<PageOutputsEntry> entries)
+        => Write(PageOutputsTable.Owner, PageOutputsTable.Extension, w => PageOutputsTable.Write(w, entries));
+
     /// <summary>
     /// The key dump (config <c>LogPageIndexKeyDump</c>): writes it as <see cref="KeyDumpName"/>, the one before becomes
     /// <see cref="PreviousKeyDumpName"/>. Null: the switch is off, both are deleted, so a dump found later is of a load that wrote one.

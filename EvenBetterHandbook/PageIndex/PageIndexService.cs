@@ -91,7 +91,7 @@ internal sealed class PageIndexService : IDisposable
         this.logger = logger;
         this.once = once;
         this.config = config;
-        Feed = new PageFeed(StacksFor, RecipesFor) { MealStacks = StacksForMeal };
+        Feed = new PageFeed(StacksFor, RecipesFor) { MealStacks = StacksForMeal, Uses = UsesNow };
     }
 
     /// <summary>Whether <see cref="StacksFor"/> and <see cref="RecipesFor"/> can answer.</summary>
@@ -219,6 +219,43 @@ internal sealed class PageIndexService : IDisposable
         }
         Counts = current.Work.Counts;
         ready = current.Result;
+        if (ready is { PlainCrafting: { } plainCrafting })
+        {
+            ready.Outputs = ReadOutputs(current, ready.PlainEquality, plainCrafting);
+        }
+    }
+
+    /// <summary>The outputs of items used in many recipes: usable now, what was saved comes when a worker has read it.</summary>
+    private PageOutputs ReadOutputs(Run current, IReadOnlySet<CollectibleObject> plainEquality, IReadOnlySet<CollectibleObject> plainCrafting)
+    {
+        PageIndexBuild work = current.Work!;
+        void Quietly(string what, Action action) => Queue(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                logger.VerboseDebug("Page index: {0} the outputs of items used in many recipes failed: {1}", what, ex);
+            }
+        });
+        var outputs = new PageOutputs(capi, plainEquality, plainCrafting,
+            table =>
+            {
+                PageOutputsEntry[] entries = table.TakeChanges();
+                Quietly("Saving", () => work.SaveOutputs(entries));
+            },
+            item => logger.VerboseDebug("Page index: The recipes using {0} made other stacks than before; they are asked again.", item));
+        Quietly("Reading", () =>
+        {
+            outputs.Saved = work.ReadOutputs();
+            HandbookLoadTimings.Metric(current.Build, "pageIndexOutputs", current.SinceBuild, null, work.OutputsMs);
+        });
+        return outputs;
     }
 
     /// <summary>Queues <paramref name="work"/> after the workers queued before; a failure ends <paramref name="current"/>.</summary>
@@ -256,6 +293,7 @@ internal sealed class PageIndexService : IDisposable
     /// <summary>Ends a running load (what it asked already is saved) and forgets the index.</summary>
     private void Stop()
     {
+        ready?.Outputs?.SaveRest();
         ready = null;
         Counts = null;
         lists.Clear();
@@ -480,6 +518,9 @@ internal sealed class PageIndexService : IDisposable
             return (null, PageFullListReason.Failed);
         }
     }
+
+    private PageUsesFeed? UsesNow()
+        => Current(out _) is { } index ? new PageUsesFeed(index.PlainEquality, index.Outputs, index.Cooking is null ? null : PageCookingItems.MayTake) : null;
 
     private void AnswerFailed(Exception ex)
     {

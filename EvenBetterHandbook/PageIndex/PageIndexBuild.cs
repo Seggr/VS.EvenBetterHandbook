@@ -21,9 +21,17 @@ namespace EvenBetterHandbook.PageIndex;
 /// <param name="Patches">The other mods' patches it was made with (<see cref="PageCodeReview.PatchState"/>).</param>
 /// <param name="CreatedByUnknown">Whether another mod rewrote "Created by" in a way nobody reviewed.</param>
 /// <param name="Grouped">OverhaulLib's test for grouped pages.</param>
+/// <param name="PlainEquality">The items that compare stacks with code that was reviewed: a stack equals stacks of the same item only.</param>
+/// <param name="PlainCrafting">The items that come out of a recipe as it declares them (<see cref="PageCodeReview.CraftsPlainly(CollectibleObject)"/>);
+/// null: another mod decides which recipes take an item, or what they make, in a way nobody reviewed.</param>
 /// <param name="Cooking">Which items fit the ingredients of meals and pies; null: another mod decides that in a way nobody reviewed.</param>
 internal sealed record PageIndexResult(PageIndexModel Model, ItemStack[] Stacks, List<ItemStack>[] StacksOf, PageRecipeLists Lists,
-    string Patches, bool CreatedByUnknown, PageGroupedItems Grouped, PageCookingItems? Cooking);
+    string Patches, bool CreatedByUnknown, PageGroupedItems Grouped, IReadOnlySet<CollectibleObject> PlainEquality,
+    IReadOnlySet<CollectibleObject>? PlainCrafting, PageCookingItems? Cooking)
+{
+    /// <summary>The outputs of items used in many recipes.</summary>
+    public PageOutputs? Outputs { get; set; }
+}
 
 /// <summary>The recipes a page index was made from, to notice when a mod adds, removes or replaces some later. Main thread.</summary>
 internal sealed class PageRecipeLists
@@ -117,6 +125,10 @@ internal sealed class PageIndexBuild
     private readonly List<PageAlloy> alloyed = new();
     private readonly Dictionary<string, string> ingotMetals = new(StringComparer.Ordinal);
     private readonly HashSet<string> unreviewedEquality = new(StringComparer.Ordinal);
+    private readonly HashSet<CollectibleObject> plainEquality = new(ReferenceEqualityComparer.Instance);
+    private HashSet<CollectibleObject>? plainCrafting;
+    private ulong outputCode;
+    private PageFactHasher? hasher;
     private PageIngredientResult? matches;
     private string tableName = "";
     private bool createdByUnknown;
@@ -200,6 +212,17 @@ internal sealed class PageIndexBuild
         }
         ReadRecipes(review, hasher);
         createdByUnknown = review.CreatedByUnknown;
+        if (!review.MatchingUnknown && !review.CraftingUnknown)
+        {
+            plainCrafting = new HashSet<CollectibleObject>(capi.World.Collectibles.Where(c => c?.Code is not null && review.CraftsPlainly(c)), ReferenceEqualityComparer.Instance);
+            var fp = new HandbookFingerprint();
+            foreach (string code in review.OutputCodes())
+            {
+                fp.Add(code);
+            }
+            outputCode = fp.GetHash();
+        }
+        this.hasher = hasher;
         cookingUnknown = review.CookingUnknown;
         Report(review);
         RestoreMs = Ms(started);
@@ -281,6 +304,10 @@ internal sealed class PageIndexBuild
             if (review.EqualityUnknown(collectible))
             {
                 unreviewedEquality.Add(KeyOf(collectible));
+            }
+            else
+            {
+                plainEquality.Add(collectible);
             }
             if (collectible is ItemIngot && collectible.Variant?["metal"] is { } metal)
             {
@@ -613,7 +640,7 @@ internal sealed class PageIndexBuild
         MapsMs = (recipesMs, Ms(started));
         Counts = new HandbookPageIndexCounts(model.ItemCount, model.StackCount, model.ItemCount - missing.Count, missing.Count, model.UnknownStacks,
             model.AlwaysStacks, matches.Matches.Length, matches.Matches.Length - matches.Restored, matches.Tests, map.Count);
-        return new PageIndexResult(model, stacks, stacksOf, lists, patches, createdByUnknown, grouped,
+        return new PageIndexResult(model, stacks, stacksOf, lists, patches, createdByUnknown, grouped, plainEquality, plainCrafting,
             cookingUnknown ? null : new PageCookingItems(model, Array.ConvertAll(stacksOf, s => s[0].Collectible), unreviewedEquality));
     }
 
@@ -633,6 +660,62 @@ internal sealed class PageIndexBuild
         }
         SaveMs = Ms(started);
     }
+
+    /// <summary>
+    /// Reads the saved outputs of items used in many recipes, and hashes what tells whether they still hold. Worker, after
+    /// <see cref="Finish"/>: the index is used meanwhile. Null: nothing about outputs may be remembered.
+    /// </summary>
+    public PageOutputsSaved? ReadOutputs()
+    {
+        if (plainCrafting is null)
+        {
+            return null;
+        }
+        long started = Stopwatch.GetTimestamp();
+        var items = new Dictionary<CollectibleObject, ulong>(ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < keys.Length; i++)
+        {
+            if (fingerprints[i] is { } fingerprint)
+            {
+                items[stacksOf[i][0].Collectible] = fingerprint;
+            }
+        }
+        var made = new Dictionary<CollectibleObject, ulong>(ReferenceEqualityComparer.Instance);
+        ulong ItemHash(CollectibleObject item)
+        {
+            if (!made.TryGetValue(item, out ulong hash))
+            {
+                made[item] = hash = hasher!.ItemHash(item);
+            }
+            return hash;
+        }
+        var recipeHashes = new Dictionary<GridRecipe, ulong>(lists.Grid.Length, ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < lists.Grid.Length; i++)
+        {
+            CheckCancel(i);
+            // A page whose recipes are not all here is not saved.
+            if (lists.Grid[i] is { } recipe)
+            {
+                try
+                {
+                    recipeHashes[recipe] = hasher!.RecipeHash(recipe, ItemHash);
+                }
+                catch (Exception ex)
+                {
+                    logger.VerboseDebug("Page index: Reading the recipe {0} failed: {1}", recipe.Name, ex.Message);
+                }
+            }
+        }
+        PageOutputsTable table = store.LoadOutputs();
+        OutputsMs = Ms(started);
+        return new PageOutputsSaved(recipeHashes, items, outputCode, table);
+    }
+
+    /// <summary>Time <see cref="ReadOutputs"/> took.</summary>
+    public long OutputsMs { get; private set; }
+
+    /// <summary>Writes the outputs. Worker.</summary>
+    public void SaveOutputs(IReadOnlyCollection<PageOutputsEntry> entries) => store.SaveOutputs(entries);
 
     private void CheckCancel(int i)
     {

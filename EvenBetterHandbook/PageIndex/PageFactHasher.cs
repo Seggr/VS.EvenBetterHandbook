@@ -165,6 +165,55 @@ internal sealed class PageFactHasher
         return fp.Add(tags.Condition(ingredient.Tags)).GetHash();
     }
 
+    /// <summary>
+    /// The hash of everything a grid recipe's output and returned stacks come from: the recipe, and the items it makes with their code.
+    /// </summary>
+    /// <param name="recipe">The recipe.</param>
+    /// <param name="itemHash">The hash of an item (<see cref="ItemHash"/>).</param>
+    public ulong RecipeHash(GridRecipe recipe, System.Func<CollectibleObject, ulong> itemHash)
+    {
+        void AddStack(HandbookFingerprint fp, AssetLocation? code, EnumItemClass type, ItemStack? stack)
+        {
+            Add(fp, type, code, stack);
+            fp.Add(stack?.StackSize ?? -1);
+            if (stack?.Collectible is { } collectible)
+            {
+                fp.Add(itemHash(collectible)).Add(HandbookFingerprinter.Canonical(stack.Attributes));
+            }
+        }
+        var fp = new HandbookFingerprint().Add(recipe.GetType().FullName).Add(recipe.Name?.ToString()).Add(recipe.Width).Add(recipe.Height).Add(recipe.Shapeless)
+            .Add(recipe.AverageDurability).Add(recipe.CopyAttributesFrom).Add(string.Join('\n', recipe.MergeAttributesFrom ?? Array.Empty<string>()))
+            .Add(recipe.Attributes?.ToString());
+        AddStack(fp, recipe.Output?.Code, recipe.Output?.Type ?? EnumItemClass.Item, recipe.Output is { } output ? HandbookComponentScan.ResolvedField?.Invoke(output) : null);
+        fp.Add(recipe.Output?.RecipeAttributes?.ToString()).Add(recipe.ResolvedIngredients?.Length ?? -1);
+        foreach (CraftingRecipeIngredient? ingredient in recipe.ResolvedIngredients ?? Array.Empty<CraftingRecipeIngredient?>())
+        {
+            fp.Add(ingredient is not null);
+            if (ingredient is null)
+            {
+                continue;
+            }
+            fp.Add(ingredient.GetType().FullName).Add(IngredientHash(ingredient)).Add(ingredient.Quantity).Add(ingredient.Consume).Add(ingredient.IsTool).Add(ingredient.Id)
+                .Add(ingredient.RecipeAttributes?.ToString()).Add(HandbookFingerprinter.Canonical(ingredient.ResolvedAttributes)).Add(ingredient.ReturnedStack is not null);
+            if (ingredient.ReturnedStack is { } returned)
+            {
+                AddStack(fp, returned.Code, returned.Type, returned.ResolvedItemstack);
+            }
+        }
+        return fp.GetHash();
+    }
+
+    /// <summary>The hash of an item's code and JSON.</summary>
+    public ulong ItemHash(CollectibleObject collectible)
+    {
+        var fp = new HandbookFingerprint().Add(TypeHash(collectible.GetType())).Add(Text(collectible));
+        foreach (CollectibleBehavior behavior in Behaviors(collectible))
+        {
+            fp.Add(TypeHash(behavior.GetType()));
+        }
+        return fp.GetHash();
+    }
+
     /// <summary>The behaviours of an item, a block's own included, each once and in their order.</summary>
     private static IEnumerable<CollectibleBehavior> Behaviors(CollectibleObject collectible)
     {

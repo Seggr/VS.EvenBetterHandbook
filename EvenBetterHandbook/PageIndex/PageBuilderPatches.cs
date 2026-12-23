@@ -19,6 +19,9 @@ internal sealed record PageFeed(
 {
     /// <summary>What the page of a meal or pie recipe needs of the handbook's stacks.</summary>
     public System.Func<ItemStack[]?, CookingRecipe?, (ItemStack[]? Stacks, PageFullListReason Reason)>? MealStacks { get; init; }
+
+    /// <summary>What "Ingredient for" and "Stored in" use besides the lists; gives null while the index cannot answer.</summary>
+    public System.Func<PageUsesFeed?>? Uses { get; init; }
 }
 
 /// <summary>The vanilla methods <see cref="PageBuilderPatches"/> acts on.</summary>
@@ -97,13 +100,14 @@ internal sealed record PageBuildUse(int Stacks, PageFullListReason StackReason, 
 /// (<see cref="PagePatchReview"/>).</item>
 /// <item>A transpiler on <c>addCreatedByInfo</c> puts one call behind the one place that reads the game's grid recipes.</item>
 /// </list>
+/// "Ingredient for" and "Stored in" also get quicker ways to do what they do with long lists: see <c>PageUsesPatches.cs</c>.
 /// The game's meal and pie page (<c>GuiHandbookMealRecipePage.GetPageText</c>) gets the first three of these too, apart from the item
 /// pages': when one of the two cannot be patched the other still works.
 /// Lists are told apart by reference, so a call with any other list is left alone, and a page that was left by an exception cannot change
 /// the next one. Every doubt, failure or other thread means the full list. Vanilla's window, EvenBetterHandbook's, BetterUIX and
 /// OverhaulLib's grouped pages all end in <c>GetHandbookInfo</c>. Main thread.
 /// </summary>
-internal static class PageBuilderPatches
+internal static partial class PageBuilderPatches
 {
     /// <summary>The priority of a patch that runs before all others.</summary>
     public const int Outermost = int.MaxValue;
@@ -118,6 +122,9 @@ internal static class PageBuilderPatches
         public ItemStack[]? Full;
         public ItemStack[]? Short;
         public PagePatchLimits? Limits;
+
+        /// <summary>What the page around this one was collecting.</summary>
+        public (Uses? Uses, PageOutputs.Run? Run) Outer;
     }
 
     private static readonly MethodInfo ForMethod = AccessTools.Method(typeof(PageBuilderPatches), nameof(For));
@@ -182,6 +189,7 @@ internal static class PageBuilderPatches
             Remove(harmony);
             return;
         }
+        InstallUses(harmony, methods);
         int before = applied.Count;
         try
         {
@@ -206,12 +214,15 @@ internal static class PageBuilderPatches
     public static void OnUnpatched()
     {
         applied.Clear();
-        Installed = RecipesFed = MealsInstalled = false;
+        Installed = RecipesFed = MealsInstalled = UsesInstalled = false;
         logger = null;
         once = null;
         feed = null;
         review = mealReview = null;
         current = null;
+        uses = null;
+        run = null;
+        OutputsFed = PiesFed = false;
         Last = null;
         switchedOff = 0;
     }
@@ -287,7 +298,8 @@ internal static class PageBuilderPatches
         {
             return null;
         }
-        var frame = new Frame(current);
+        var frame = new Frame(current) { Outer = (uses, run) };
+        (uses, run) = (null, null);
         ItemStack[] full = allStacks;
         try
         {
@@ -349,6 +361,7 @@ internal static class PageBuilderPatches
         if (__state is not null)
         {
             current = __state.Parent;
+            (uses, run) = __state.Outer;
             if (__state.Short is not null)
             {
                 allStacks = __state.Full!;

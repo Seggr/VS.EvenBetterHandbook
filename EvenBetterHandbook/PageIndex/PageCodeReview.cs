@@ -67,6 +67,9 @@ internal sealed class PageCodeReview
         // The game's own test of a cooking ingredient, leaving out two more attributes: the same items fit.
         ["ACulinaryArtillery.CookingRecipeIngredientPatcher.IgnoreMadeWithAndExpandedSats"] = Effect.None,
         ["VintageStoryFoodOverhaul.Rustic.SeasoningFinish.CookedResult"] = Effect.DryAged,
+        // On what comes out of a recipe: they work from the stacks, the recipe and OverhaulLib's settings only.
+        ["CombatOverhaul.Integration.CraftedArmorQuenchStatePatch.Postfix"] = Effect.None,
+        ["CombatOverhaul.Integration.SplitMaterialWeaponCraftingPatch.Postfix"] = Effect.None,
     };
 
     /// <summary>
@@ -169,6 +172,25 @@ internal sealed class PageCodeReview
         AccessTools.Method(typeof(WildcardUtil), nameof(WildcardUtil.Match), new[] { typeof(AssetLocation), typeof(AssetLocation) }),
     };
 
+    /// <summary>What a grid recipe makes its output with.</summary>
+    private static readonly MethodInfo?[] Crafting =
+    {
+        AccessTools.Method(typeof(RecipeBase), nameof(RecipeBase.GenerateOutputStack)),
+        AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.OnCreatedByCrafting)),
+        AccessTools.Method(typeof(CollectibleBehavior), nameof(CollectibleBehavior.OnCreatedByCrafting)),
+    };
+
+    /// <summary>
+    /// The classes whose <c>OnCreatedByCrafting</c> leaves a declared output alone in the handbook (VS 1.22.7 and the mods in
+    /// <see cref="ReviewedPatches"/>), or whose effect <see cref="PageOutputs"/> looks for itself (buffs). The others make stacks of their own.
+    /// </summary>
+    private static readonly HashSet<string> PlainCrafting = new(StringComparer.Ordinal)
+    {
+        "Vintagestory.API.Common.CollectibleObject", "Vintagestory.API.Common.Block", "Vintagestory.API.Common.CollectibleBehavior",
+        "Vintagestory.API.Common.BlockBehavior", "Vintagestory.GameContent.CollectibleBehaviorWearable",
+        "Vintagestory.GameContent.CollectibleBehaviorBuffable", "AttributeRenderingLibrary.CollectibleBehaviorWearable",
+    };
+
     private sealed record Scoped(Effect Effect, PageUnknown Fact, string Code);
 
     private sealed record TypeReview(PageUnknown Unknown, List<Scoped> Patches, List<string> Overrides);
@@ -176,6 +198,7 @@ internal sealed class PageCodeReview
     private readonly HandbookCodeIdentity codes;
     private readonly Dictionary<Type, TypeReview> types = new();
     private readonly Dictionary<Type, bool> dressTypes = new();
+    private readonly Dictionary<Type, bool> plainCrafting = new();
     private readonly List<Scoped> helperPatches = new();
     private readonly PageUnknown helperUnknown;
     private readonly bool juiceUnknown;
@@ -187,7 +210,8 @@ internal sealed class PageCodeReview
     public PageCodeReview(HandbookCodeIdentity codes)
     {
         this.codes = codes;
-        if (Virtuals.Any(v => v.Base is null) || Helpers.Any(h => h.Method is null) || Matching.Any(m => m is null) || Cooking.Any(m => m is null) || CreatedBy is null)
+        if (Virtuals.Any(v => v.Base is null) || Helpers.Any(h => h.Method is null) || Matching.Any(m => m is null) || Cooking.Any(m => m is null)
+            || Crafting.Any(m => m is null) || CreatedBy is null)
         {
             throw new InvalidOperationException("the game's handbook is not the known one (methods the page index asks are missing)");
         }
@@ -201,6 +225,7 @@ internal sealed class PageCodeReview
         }
         MatchingUnknown = Matching.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
         CookingUnknown = Cooking.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
+        CraftingUnknown = Crafting.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
         CreatedByUnknown = Harmony.GetPatchInfo(CreatedBy!) is { } info
             && info.Transpilers.Concat(info.Prefixes).Concat(info.InnerPrefixes).Concat(info.InnerPostfixes).Where(IsForeign).Where(p => !ReviewedCreatedBy.Contains(NameOf(p)) && !ReviewedCreatedBy.Contains(TypeOf(p) + ".*"))
                 .Select(p => Note(p, CreatedBy!)).ToList().Count > 0;
@@ -211,6 +236,9 @@ internal sealed class PageCodeReview
 
     /// <summary>Whether another mod changed which stacks fit an ingredient of a meal or pie, in a way nobody reviewed.</summary>
     public bool CookingUnknown { get; }
+
+    /// <summary>Whether another mod changed what recipes make, in a way nobody reviewed.</summary>
+    public bool CraftingUnknown { get; }
 
     /// <summary>Whether another mod rewrote "Created by", in a way nobody reviewed.</summary>
     public bool CreatedByUnknown { get; }
@@ -246,7 +274,7 @@ internal sealed class PageCodeReview
     public static string PatchState()
     {
         var list = new List<string>();
-        foreach (MethodInfo method in Virtuals.Select(v => v.Base).Concat(Helpers.Select(h => h.Method)).Concat(Matching).Concat(Cooking).Append(CreatedBy).OfType<MethodInfo>())
+        foreach (MethodInfo method in Virtuals.Select(v => v.Base).Concat(Helpers.Select(h => h.Method)).Concat(Matching).Concat(Cooking).Concat(Crafting).Append(CreatedBy).OfType<MethodInfo>())
         {
             if (Harmony.GetPatchInfo(method) is { } info)
             {
@@ -317,6 +345,46 @@ internal sealed class PageCodeReview
 
     /// <summary>Whether <paramref name="collectible"/> compares stacks with code nobody reviewed.</summary>
     public bool EqualityUnknown(CollectibleObject collectible) => ((OfType(collectible.GetType()).Unknown | helperUnknown) & PageUnknown.Equality) != 0;
+
+    /// <summary>
+    /// Whether a recipe's output of this item comes out as the recipe declares it, or changed by nothing but the recipe and settings: then a
+    /// recipe that made the declared stack once makes it every time.
+    /// </summary>
+    public bool CraftsPlainly(CollectibleObject collectible)
+        => !CraftingUnknown && CraftsPlainly(collectible.GetType())
+            && (collectible.CollectibleBehaviors ?? Array.Empty<CollectibleBehavior>()).Concat((collectible as Block)?.BlockBehaviors ?? Array.Empty<BlockBehavior>())
+                .All(b => b is not null && CraftsPlainly(b.GetType()));
+
+    private bool CraftsPlainly(Type type)
+    {
+        if (!plainCrafting.TryGetValue(type, out bool plain))
+        {
+            plain = true;
+            for (Type? t = type; t is not null && plain; t = t.BaseType)
+            {
+                foreach (MethodInfo own in t.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                             .Where(m => m.Name == nameof(CollectibleObject.OnCreatedByCrafting)))
+                {
+                    plain &= PlainCrafting.Contains(t.FullName ?? "") && Patches(own, PageUnknown.Tags, new List<Scoped>()) == 0;
+                }
+            }
+            plainCrafting[type] = plain;
+        }
+        return plain;
+    }
+
+    /// <summary>The hash part for the code that makes outputs and tells them apart: other mods' patches on it, by identity.</summary>
+    public List<string> OutputCodes()
+    {
+        List<string> list = MatchingCodes();
+        foreach (MethodInfo method in Crafting.Concat(Helpers.Select(h => h.Method)).Concat(Virtuals.Select(v => v.Base))
+                     .Append(AccessTools.Method(typeof(Builder), "addIngredientForInfo")).OfType<MethodInfo>())
+        {
+            list.AddRange(codes.Patches(method).Select(code => method.DeclaringType!.FullName + "." + method.Name + "@" + code));
+        }
+        list.Sort(StringComparer.Ordinal);
+        return list;
+    }
 
     private TypeReview OfType(Type type)
     {

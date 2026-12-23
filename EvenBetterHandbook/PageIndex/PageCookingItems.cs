@@ -70,6 +70,20 @@ internal sealed class PageCookingItems
         return wanted;
     }
 
+    /// <summary>
+    /// The recipes of <paramref name="all"/> that may take <paramref name="stack"/>, in their order: every recipe with an ingredient that takes
+    /// its item. The game compares the whole stack with each of the hundreds of fillings of a pie. The item must compare its stacks with code
+    /// that was reviewed.
+    /// </summary>
+    public static CookingRecipe[] MayTake(CookingRecipe[] all, ItemStack stack)
+    {
+        bool Same(ItemStack? other) => other is not null && other.Id == stack.Id && other.Class == stack.Class;
+        // What the game's test throws for is left to it.
+        return Array.FindAll(all, r => r?.Ingredients is null || Array.Exists(r.Ingredients, i => i?.ValidStacks is null
+            || Array.Exists(i.ValidStacks, v => v?.Code is null || Same(v.CookedStack?.ResolvedItemstack)
+                || (v.Code.Path.Contains('*') ? stack.Collectible.WildCardMatch(v.Code) : Same(v.ResolvedItemstack)))));
+    }
+
     /// <summary>The items a wildcard takes, by the game's own test; blocks and items alike, as there.</summary>
     private int[] Fitting(AssetLocation wildcard)
     {

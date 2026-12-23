@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using EvenBetterHandbook.Core;
+using EvenBetterHandbook.PageIndex;
 using EvenBetterHandbook.Search;
 using EvenBetterHandbook.Ui;
 using EvenBetterHandbook.Vanilla;
@@ -44,6 +45,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     private (HandbookBuildStatusKind, HandbookBuildStage, int, int, int, int, int) statusSeen;
     private readonly HandbookShardStore? store;
     private readonly HandbookOnceLog once;
+    private readonly long frameBudgetTicks;
     private long cacheWrittenForBuild;
     private long readyRaisedForBuild;
     private bool timingCachePending; // load timings: the cache load of this session's first build has not ended yet
@@ -69,7 +71,12 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             Builder.ComponentsReader = shardStore.ReadComponents;
             Builder.ComponentsWriter = shardStore.BeginWriteComponents;
         }
+        frameBudgetTicks = (long)(config.FrameBudgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+        PageIndex = config.UsePageIndex ? new PageIndexService(capi, logger, once, config) : null;
     }
+
+    /// <summary>Knows which stacks and recipes an item's page needs (config <c>UsePageIndex</c>), or null when switched off.</summary>
+    public PageIndexService? PageIndex { get; }
 
     public HandbookIndexer Indexer { get; }
 
@@ -121,6 +128,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         rendererRegistered = true;
         timingCachePending = store is not null;
         BeginStoreLoad(stacks, preview: true);
+        PageIndex?.Begin(stacks, Builder.Plan.Builds, Builder.SinceBuildStartMs);
     }
 
     /// <summary>
@@ -141,6 +149,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         MaybeWriteHeals(capi.ElapsedMilliseconds, force: true);
         Builder.StartBuild(LoadCustomPages(), stacks, full);
         BeginStoreLoad(stacks, preview: false);
+        PageIndex?.Begin(stacks, Builder.Plan.Builds, Builder.SinceBuildStartMs);
         Revision++;
     }
 
@@ -523,7 +532,10 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             // The load failed (logged): the item pages need not wait for it.
             Builder.StoreMissed();
         }
+        long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         Builder.Step();
+        // What the build left of the frame's budget.
+        PageIndex?.Step(frameBudgetTicks - (System.Diagnostics.Stopwatch.GetTimestamp() - stepStarted), idle: Builder.Plan.Stage == HandbookBuildStage.Done);
         if (HandbookLoadTimings.Waiting)
         {
             ReportLoadTimings();
@@ -767,6 +779,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             logger.VerboseDebug("[EvenBetterHandbook] dialog cleanup: {0}", ex.Message);
         }
         store?.CancelLoad();
+        PageIndex?.Dispose();
         // Heals on open not written yet go now (background; the healed pages are gone with the session).
         MaybeWriteHeals(capi.ElapsedMilliseconds, force: true);
         if (Builder.HealChecks > 0)

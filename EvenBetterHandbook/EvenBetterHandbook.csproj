@@ -35,6 +35,12 @@
       <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/0Harmony.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/0Harmony.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <!-- JsonObject.AsObject has an overload with a Newtonsoft type, which the compiler must know (PageIndex/PageFactReader). -->
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(VINTAGE_STORY)/Lib/Newtonsoft.Json.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/Newtonsoft.Json.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="cairo-sharp">
       <HintPath>$(VINTAGE_STORY)/Lib/cairo-sharp.dll</HintPath>
       <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/cairo-sharp.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/cairo-sharp.dll</HintPath>

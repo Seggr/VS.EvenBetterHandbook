@@ -4,12 +4,27 @@ using System.Text;
 
 namespace EvenBetterHandbook.Core;
 
+/// <summary>What one load of the page index did (<see cref="HandbookTimingFormat.PageIndex"/>).</summary>
+/// <param name="Items">Items and blocks with handbook stacks.</param>
+/// <param name="Stacks">Handbook stacks.</param>
+/// <param name="Restored">Items whose facts came from disk.</param>
+/// <param name="Recomputed">Items whose facts were read from the game.</param>
+/// <param name="UnknownStacks">Stacks on every page because something about them is not known.</param>
+/// <param name="AlwaysStacks">Stacks on every page, those included.</param>
+/// <param name="Ingredients">Wildcard and tag ingredients.</param>
+/// <param name="Matched">Of those, the ones matched against every item (the others came from disk).</param>
+/// <param name="Tests">How often an item was asked whether it fits an ingredient.</param>
+/// <param name="Recipes">Grid recipes.</param>
+public sealed record HandbookPageIndexCounts(int Items, int Stacks, int Restored, int Recomputed, int UnknownStacks, int AlwaysStacks,
+    int Ingredients, int Matched, int Tests, int Recipes);
+
 /// <summary>
 /// The structured load-timing log lines (config <c>LogLoadTimings</c>), one metric per line, stable and grep-able, parsed by
 /// <c>tools/Get-LoadTimings.ps1</c>. Format version <see cref="Version"/>; every value is a single token (no spaces, no <c>=</c>),
 /// numbers use the invariant culture, a missing value is <c>-</c>. Pure.
 /// <code>
 /// [EBH-Timing] v=1 mode=vanilla|ebh ebh=&lt;version&gt; cache=cold|warm|off|pending metric=&lt;name&gt; ms=&lt;n&gt; sinceBuildMs=&lt;n|-&gt; pages=&lt;n|-&gt; [durMs=&lt;n&gt;] [src=&lt;token&gt;]
+/// [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=pageIndex ms=.. sinceBuildMs=.. pages=&lt;items&gt; stacks=.. restored=.. recomputed=.. unknown=.. always=.. ingredients=.. matched=.. tests=.. recipes=..
 /// [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=frames ms=&lt;window&gt; count=.. p50=.. p95=.. p99=.. max=.. over33=.. over50=.. first=.. end=ready|incomplete|cap|left
 /// </code>
 /// The page-open lines (config <c>LogPageTimings</c>, <see cref="PageOpen"/>) have a tag of their own, so the load-timing tool skips them:
@@ -44,6 +59,26 @@ public static class HandbookTimingFormat
         if (source is not null)
         {
             sb.Append(" src=").Append(Token(source));
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The page index's line, once it is ready: the metric fields (<c>pages=</c>: the items and blocks it knows), then
+    /// <paramref name="counts"/>. An optional line of format 1: readers ignore fields they do not know.
+    /// </summary>
+    public static string PageIndex(string mode, string ebhVersion, string cache, long ms, long? sinceBuildMs, HandbookPageIndexCounts counts)
+    {
+        ArgumentNullException.ThrowIfNull(counts);
+        var sb = new StringBuilder(Metric(mode, ebhVersion, cache, "pageIndex", ms, sinceBuildMs, counts.Items), 320);
+        foreach ((string name, int value) in new[]
+        {
+            ("stacks", counts.Stacks), ("restored", counts.Restored), ("recomputed", counts.Recomputed), ("unknown", counts.UnknownStacks),
+            ("always", counts.AlwaysStacks), ("ingredients", counts.Ingredients), ("matched", counts.Matched), ("tests", counts.Tests),
+            ("recipes", counts.Recipes),
+        })
+        {
+            sb.Append(' ').Append(name).Append('=').Append(value.ToString(CultureInfo.InvariantCulture));
         }
         return sb.ToString();
     }

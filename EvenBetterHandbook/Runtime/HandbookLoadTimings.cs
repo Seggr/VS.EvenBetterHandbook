@@ -137,6 +137,10 @@ internal sealed class HandbookLoadTimings : IRenderer
     public static void Metric(int build, string metric, long? sinceBuildMs, int? pages, long? durationMs = null)
         => current?.Log(build, metric, sinceBuildMs, pages, end: null, durationMs);
 
+    /// <summary>Logs the page index's counts (<c>metric=pageIndex</c>) of build <paramref name="build"/> once. Any thread. Never throws.</summary>
+    public static void PageIndex(int build, long? sinceBuildMs, HandbookPageIndexCounts counts)
+        => current?.Log(build, "pageIndex", sinceBuildMs, null, end: null, null, counts);
+
     /// <summary>Whether load timings are measured in this game session (config <c>LogLoadTimings</c>). Cheap.</summary>
     public static bool Active => current is not null;
 
@@ -181,7 +185,7 @@ internal sealed class HandbookLoadTimings : IRenderer
         }
     }
 
-    private void Log(int build, string metric, long? sinceBuildMs, int? pages, string? end, long? durationMs = null)
+    private void Log(int build, string metric, long? sinceBuildMs, int? pages, string? end, long? durationMs = null, HandbookPageIndexCounts? counts = null)
     {
         try
         {
@@ -212,7 +216,9 @@ internal sealed class HandbookLoadTimings : IRenderer
                     return;
                 }
                 long now = Stopwatch.GetTimestamp();
-                Write(HandbookTimingFormat.Metric(mode, version, cache, metric, ToMs(now - startTicks), sinceBuildMs, pages, durationMs: durationMs));
+                Write(counts is null
+                    ? HandbookTimingFormat.Metric(mode, version, cache, metric, ToMs(now - startTicks), sinceBuildMs, pages, durationMs: durationMs)
+                    : HandbookTimingFormat.PageIndex(mode, version, cache, ToMs(now - startTicks), sinceBuildMs, counts));
                 if (end is not null)
                 {
                     done = true;

@@ -100,6 +100,20 @@ public sealed class HandbookConfig
     public bool LogComponentKeyDump { get; set; }
 
     /// <summary>
+    /// The page index: what every item turns into, fits into and is crafted from, made once and kept on disk
+    /// (<c>Cache/evenbetterhandbook/page-index/</c>), so opening an item's page need not ask every item in the game. False: nothing is made,
+    /// loaded or written and every page is built from the full lists, as in vanilla. Default true.
+    /// </summary>
+    public bool UsePageIndex { get; set; } = true;
+
+    /// <summary>
+    /// Diagnostics of the page index: write what every item's fingerprint was made from to <c>page-index-key.txt</c> in its cache folder
+    /// (the one before kept as <c>page-index-key.prev.txt</c>), so an item whose facts are read again at every load can be traced to the
+    /// input that differs. Default false: nothing is written and earlier dumps are deleted.
+    /// </summary>
+    public bool LogPageIndexKeyDump { get; set; }
+
+    /// <summary>
     /// A copy with every value in range: a non-finite or out-of-range <see cref="FrameBudgetMs"/> / <see cref="IndexBatchSize"/>
     /// becomes the default (non-finite) or the nearest bound (out of range). Never throws; null gives the defaults.
     /// </summary>
@@ -119,6 +133,8 @@ public sealed class HandbookConfig
         result.LogPageTimings = config.LogPageTimings;
         result.RegisterDebugCommands = config.RegisterDebugCommands;
         result.LogComponentKeyDump = config.LogComponentKeyDump;
+        result.UsePageIndex = config.UsePageIndex;
+        result.LogPageIndexKeyDump = config.LogPageIndexKeyDump;
         double budget = config.FrameBudgetMs;
         result.FrameBudgetMs = double.IsFinite(budget) ? Math.Clamp(budget, MinFrameBudgetMs, MaxFrameBudgetMs) : DefaultFrameBudgetMs;
         result.IndexBatchSize = Math.Clamp(config.IndexBatchSize, MinIndexBatchSize, MaxIndexBatchSize);

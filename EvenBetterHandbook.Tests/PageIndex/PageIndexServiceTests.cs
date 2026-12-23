@@ -318,6 +318,33 @@ public sealed class PageIndexServiceTests : IDisposable
     }
 
     [Fact]
+    public void AModThatPatchesAnOverrideLaterIsNoticed()
+    {
+        World world = MakeWorld(more: w => w.Take(new DampItem(), "othermod:damp"));
+        using Game.PageIndexService service = Load(world);
+        ItemStack flour = world.Stack("game:flour");
+        Codes(service.StacksFor(world.Stacks, flour));
+        var harmony = new Harmony("ebh-tests-late");
+        try
+        {
+            // An override of a class no item has does not matter.
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(UnreviewedItem), nameof(CollectibleObject.GetGrindingProperties)),
+                postfix: new HarmonyMethod(typeof(PageIndexServiceTests), nameof(SomePostfix)));
+            Codes(service.StacksFor(world.Stacks, flour));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(DampItem), nameof(CollectibleObject.GetCombustibleProperties)),
+                postfix: new HarmonyMethod(typeof(PageIndexServiceTests), nameof(SomePostfix)));
+            Assert.Equal(Game.PageFullListReason.NotReady, service.StacksFor(world.Stacks, flour).Reason);
+            WaitFor(service);
+            Codes(service.StacksFor(world.Stacks, flour));
+        }
+        finally
+        {
+            harmony.UnpatchAll("ebh-tests-late");
+        }
+        Assert.Equal(Game.PageFullListReason.NotReady, service.StacksFor(world.Stacks, flour).Reason);
+    }
+
+    [Fact]
     public void TheHottestFuelByTheItemsOwnFieldIsOnEveryPage()
     {
         // A Culinary Artillery reads the item's field and keeps what it finds for the whole session; the game asks the method.

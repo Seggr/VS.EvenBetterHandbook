@@ -359,7 +359,7 @@ internal sealed class PageIndexService : IDisposable
     /// </summary>
     private PageIndexResult? Current(out PageFullListReason reason)
     {
-        if (ready is { } index && (index.Patches != PageCodeReview.PatchState() || !index.Lists.IsCurrent(capi)))
+        if (ready is { } index && (index.Patches != PageCodeReview.PatchState() || !PageCodeReview.AreCurrent(index.OverridePatches) || !index.Lists.IsCurrent(capi)))
         {
             if (++renewals > MaxRenewals)
             {

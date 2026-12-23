@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using EvenBetterHandbook.Core;
 using EvenBetterHandbook.Runtime;
@@ -19,6 +20,7 @@ namespace EvenBetterHandbook.PageIndex;
 /// <param name="StacksOf">For every item of the model its handbook stacks.</param>
 /// <param name="Lists">The game's recipes.</param>
 /// <param name="Patches">The other mods' patches it was made with (<see cref="PageCodeReview.PatchState"/>).</param>
+/// <param name="OverridePatches">The same for the overrides its items have (<see cref="PageCodeReview.OverridePatches"/>).</param>
 /// <param name="CreatedByUnknown">Whether another mod rewrote "Created by" in a way nobody reviewed.</param>
 /// <param name="Grouped">OverhaulLib's test for grouped pages.</param>
 /// <param name="PlainEquality">The items that compare stacks with code that was reviewed: a stack equals stacks of the same item only.</param>
@@ -26,7 +28,7 @@ namespace EvenBetterHandbook.PageIndex;
 /// null: another mod decides which recipes take an item, or what they make, in a way nobody reviewed.</param>
 /// <param name="Cooking">Which items fit the ingredients of meals and pies; null: another mod decides that in a way nobody reviewed.</param>
 internal sealed record PageIndexResult(PageIndexModel Model, ItemStack[] Stacks, List<ItemStack>[] StacksOf, PageRecipeLists Lists,
-    string Patches, bool CreatedByUnknown, PageGroupedItems Grouped, IReadOnlySet<CollectibleObject> PlainEquality,
+    string Patches, IReadOnlyDictionary<MethodInfo, string> OverridePatches, bool CreatedByUnknown, PageGroupedItems Grouped, IReadOnlySet<CollectibleObject> PlainEquality,
     IReadOnlySet<CollectibleObject>? PlainCrafting, PageCookingItems? Cooking)
 {
     /// <summary>The outputs of items used in many recipes.</summary>
@@ -132,6 +134,7 @@ internal sealed class PageIndexBuild
     private HashSet<CollectibleObject>? plainCrafting;
     private ulong outputCode;
     private PageFactHasher? hasher;
+    private IReadOnlyDictionary<MethodInfo, string> overridePatches = new Dictionary<MethodInfo, string>();
     private PageIngredientResult? matches;
     private string tableName = "";
     private bool createdByUnknown;
@@ -163,7 +166,7 @@ internal sealed class PageIndexBuild
     }
 
     /// <summary>Whether another mod patched something the index relies on, or changed the recipes, since it was started: make it again.</summary>
-    public bool IsStale => patches != PageCodeReview.PatchState() || !lists.IsCurrent(capi);
+    public bool IsStale => patches != PageCodeReview.PatchState() || !PageCodeReview.AreCurrent(overridePatches) || !lists.IsCurrent(capi);
 
     /// <summary>Whether <see cref="Ask"/> has something to do.</summary>
     public bool HasQuestions => missing.Count > 0 || grouped.Active;
@@ -232,6 +235,7 @@ internal sealed class PageIndexBuild
         }
         this.hasher = hasher;
         cookingUnknown = review.CookingUnknown;
+        overridePatches = review.OverridePatches;
         Report(review);
         RestoreMs = Ms(started);
     }
@@ -648,7 +652,7 @@ internal sealed class PageIndexBuild
         MapsMs = (recipesMs, Ms(started));
         Counts = new HandbookPageIndexCounts(model.ItemCount, model.StackCount, model.ItemCount - missing.Count, missing.Count, model.UnknownStacks,
             model.AlwaysStacks, matches.Matches.Length, matches.Matches.Length - matches.Restored, matches.Tests, map.Count);
-        return new PageIndexResult(model, stacks, stacksOf, lists, patches, createdByUnknown, grouped, plainEquality, plainCrafting,
+        return new PageIndexResult(model, stacks, stacksOf, lists, patches, overridePatches, createdByUnknown, grouped, plainEquality, plainCrafting,
             cookingUnknown ? null : new PageCookingItems(model, Array.ConvertAll(stacksOf, s => s[0].Collectible), unreviewedEquality));
     }
 

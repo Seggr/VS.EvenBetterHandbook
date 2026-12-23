@@ -191,6 +191,10 @@ internal sealed class PageCodeReview
         "Vintagestory.GameContent.CollectibleBehaviorBuffable", "AttributeRenderingLibrary.CollectibleBehaviorWearable",
     };
 
+    /// <summary>All of the above that every item's facts depend on.</summary>
+    private static readonly MethodInfo[] Watched = Virtuals.Select(v => v.Base).Concat(Helpers.Select(h => h.Method)).Concat(Matching).Concat(Cooking)
+        .Concat(Crafting).Append(CreatedBy).OfType<MethodInfo>().ToArray();
+
     private sealed record Scoped(Effect Effect, PageUnknown Fact, string Code);
 
     private sealed record TypeReview(PageUnknown Unknown, List<Scoped> Patches, List<string> Overrides);
@@ -199,6 +203,7 @@ internal sealed class PageCodeReview
     private readonly Dictionary<Type, TypeReview> types = new();
     private readonly Dictionary<Type, bool> dressTypes = new();
     private readonly Dictionary<Type, bool> plainCrafting = new();
+    private readonly Dictionary<MethodInfo, string> overridePatches = new();
     private readonly List<Scoped> helperPatches = new();
     private readonly PageUnknown helperUnknown;
     private readonly bool juiceUnknown;
@@ -268,22 +273,46 @@ internal sealed class PageCodeReview
     }
 
     /// <summary>
-    /// Every other mod's patch on the methods the facts come from, as one text: when it changed while the index was made, a mod patched late
-    /// and the index is not to be believed.
+    /// The overrides of those methods that the items' classes have, each with other mods' patches on it when it was read (see
+    /// <see cref="PatchState"/>). Complete when every item was reviewed.
     /// </summary>
-    public static string PatchState()
+    public IReadOnlyDictionary<MethodInfo, string> OverridePatches => overridePatches;
+
+    /// <summary>Whether nobody patched one of these overrides since. Main thread.</summary>
+    public static bool AreCurrent(IReadOnlyDictionary<MethodInfo, string> overridePatches)
     {
-        var list = new List<string>();
-        foreach (MethodInfo method in Virtuals.Select(v => v.Base).Concat(Helpers.Select(h => h.Method)).Concat(Matching).Concat(Cooking).Concat(Crafting).Append(CreatedBy).OfType<MethodInfo>())
+        foreach ((MethodInfo method, string then) in overridePatches)
+        {
+            if (!string.Equals(PatchState(new[] { method }), then, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Every other mod's patch on the methods the facts come from, as one text: when it changed while the index was made, a mod patched late
+    /// and the index is not to be believed. For the overrides of these methods see <see cref="OverridePatches"/>.
+    /// </summary>
+    public static string PatchState() => PatchState(Watched);
+
+    private static string PatchState(IEnumerable<MethodInfo> methods)
+    {
+        List<string>? list = null;
+        foreach (MethodInfo method in methods)
         {
             if (Harmony.GetPatchInfo(method) is { } info)
             {
-                list.AddRange(All(info).Where(IsForeign).Select(p => method.Name + "@" + p.owner + ":" + NameOf(p)));
+                (list ??= new List<string>()).AddRange(All(info).Where(IsForeign).Select(p => method.Name + "@" + p.owner + ":" + NameOf(p)));
             }
         }
-        list.Sort(StringComparer.Ordinal);
-        return string.Join("\n", list);
+        list?.Sort(StringComparer.Ordinal);
+        return list is null ? "" : string.Join("\n", list);
     }
+
+    /// <summary>Notes an override before its patches are read, so one that comes in between is noticed.</summary>
+    private void Watch(MethodInfo method) => overridePatches.TryAdd(method, PatchState(new[] { method }));
 
     /// <summary>What is known about <paramref name="collectible"/>, whose handbook stacks are <paramref name="stacks"/>.</summary>
     /// <param name="text">The item's JSON (attributes and the properties of its behaviours).</param>
@@ -365,7 +394,13 @@ internal sealed class PageCodeReview
                 foreach (MethodInfo own in t.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
                              .Where(m => m.Name == nameof(CollectibleObject.OnCreatedByCrafting)))
                 {
-                    plain &= PlainCrafting.Contains(t.FullName ?? "") && Patches(own, PageUnknown.Tags, new List<Scoped>()) == 0;
+                    if (!PlainCrafting.Contains(t.FullName ?? ""))
+                    {
+                        plain = false;
+                        break;
+                    }
+                    Watch(own);
+                    plain &= Patches(own, PageUnknown.Tags, new List<Scoped>()) == 0;
                 }
             }
             plainCrafting[type] = plain;
@@ -420,6 +455,10 @@ internal sealed class PageCodeReview
                 {
                     overrides.Add(own.Name);
                 }
+                if (t != method.DeclaringType)
+                {
+                    Watch(own);
+                }
                 unknown |= Patches(own, fact, patches);
             }
         }
@@ -451,6 +490,10 @@ internal sealed class PageCodeReview
         if (!dressTypes.TryGetValue(type, out bool known))
         {
             MethodInfo? method = AccessTools.Method(type, nameof(IWearableStatsSupplier.GetDressType));
+            if (method is not null)
+            {
+                Watch(method);
+            }
             known = method?.DeclaringType is { } declaring && IsGame(declaring.Assembly) && Patches(method, PageUnknown.Dress, new List<Scoped>()) == 0;
             if (!known)
             {

@@ -52,6 +52,7 @@ internal sealed class PageIndexBuild
     private readonly PageFactReader reader;
     private readonly PageGroupedItems grouped;
     private readonly string patches;
+    private readonly TagSet flux;
 
     // Made by Restore; one entry per item.
     private string[] keys = Array.Empty<string>();
@@ -98,6 +99,7 @@ internal sealed class PageIndexBuild
         reader = new PageFactReader(capi, Failed);
         grouped = PageGroupedItems.Bind();
         patches = PageCodeReview.PatchState();
+        flux = PageFactReader.FluxNow;
     }
 
     /// <summary>Whether another mod patched something the index relies on since it was started: make it again.</summary>
@@ -537,7 +539,7 @@ internal sealed class PageIndexBuild
         var items = new PageItem[keys.Length];
         for (int i = 0; i < items.Length; i++)
         {
-            items[i] = new PageItem(keys[i], facts[i]!, groupedItems[i]);
+            items[i] = new PageItem(keys[i], facts[i]!, groupedItems[i], Always: stacksOf[i][0].Collectible.Tags.Overlaps(flux));
         }
         var model = new PageIndexModel(new PageIndexInput
         {

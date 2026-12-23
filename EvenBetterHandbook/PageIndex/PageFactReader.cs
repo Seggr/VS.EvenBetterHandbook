@@ -19,7 +19,7 @@ namespace EvenBetterHandbook.PageIndex;
 /// </summary>
 internal sealed class PageFactReader
 {
-    private static readonly FieldInfo? FluxTag = AccessTools.Field(typeof(Builder), "fluxTag");
+    private static readonly FieldInfo? VanillaFluxTag = AccessTools.Field(typeof(Builder), "fluxTag");
 
     private readonly ICoreClientAPI capi;
     private readonly PageAttributes attributes = new();
@@ -32,8 +32,15 @@ internal sealed class PageFactReader
     {
         this.capi = capi;
         this.fail = fail;
-        flux = FluxTag?.GetValue(null) is TagSet tag ? tag : throw new InvalidOperationException("the handbook's flux tag was not found");
+        // By name, as the answer is saved. Not registered: no item has it.
+        flux = capi.CollectibleTagRegistry.TryCreateTagSet(out TagSet tag, (IEnumerable<string>)new[] { "flux" }) == TagRegistryError.None ? tag : TagSet.Empty;
     }
+
+    /// <summary>
+    /// The tag the page builder takes for "flux" right now. It is kept in a static field and never renewed, so in the second world of a
+    /// game session it can be the number of another tag: what has it is on every page then, and that is never saved.
+    /// </summary>
+    public static TagSet FluxNow => VanillaFluxTag?.GetValue(null) is TagSet tag ? tag : throw new InvalidOperationException("the handbook's flux tag was not found");
 
     /// <summary>What one item's stacks do, collected.</summary>
     /// <param name="unknown">What the review found (<see cref="PageCodeReview"/>); it is not asked for.</param>

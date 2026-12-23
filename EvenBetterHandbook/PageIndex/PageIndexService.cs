@@ -35,6 +35,7 @@ internal sealed class PageIndexService : IDisposable
     private readonly HandbookConfig config;
     private readonly Dictionary<int, ItemStack[]> lists = new();
     private readonly Dictionary<PageFullListReason, int> fullLists = new();
+    private readonly string root;
     private int asked;
     private Run? run;
     private PageIndexResult? ready;
@@ -77,19 +78,21 @@ internal sealed class PageIndexService : IDisposable
         Failed,
     }
 
-    public PageIndexService(ICoreClientAPI capi, ILogger logger, HandbookOnceLog once, HandbookConfig config)
+    /// <param name="root">The folder of every page index; null: the one in the game's cache folder.</param>
+    public PageIndexService(ICoreClientAPI capi, ILogger logger, HandbookOnceLog once, HandbookConfig config, string? root = null)
     {
+        this.root = root ?? Path.Combine(GamePaths.Cache, EvenBetterHandbookModSystem.ModId, "page-index");
         this.capi = capi;
         this.logger = logger;
         this.once = once;
         this.config = config;
     }
 
-    /// <summary>The folder of every page index.</summary>
-    private static string Root => Path.Combine(GamePaths.Cache, EvenBetterHandbookModSystem.ModId, "page-index");
-
     /// <summary>Whether <see cref="StacksFor"/> and <see cref="RecipesFor"/> can answer.</summary>
     public bool IsReady => ready is not null;
+
+    /// <summary>What the load that made the index did; null before.</summary>
+    public HandbookPageIndexCounts? Counts { get; private set; }
 
     // ---------- loading ----------
 
@@ -109,7 +112,7 @@ internal sealed class PageIndexService : IDisposable
         try
         {
             var next = new Run { Stacks = stacks, Build = build, SinceBuildMs = sinceBuildMs, Again = again };
-            var store = new PageIndexStore(Root, PageFactHasher.FolderKey(), DateTime.UtcNow, StoreFailed);
+            var store = new PageIndexStore(root, PageFactHasher.FolderKey(), DateTime.UtcNow, StoreFailed);
             PageIndexBuild work = next.Work = new PageIndexBuild(capi, logger, once, store, stacks, config.LogPageIndexKeyDump, next.Cancel.Token);
             run = next;
             Work(next, () =>
@@ -200,6 +203,7 @@ internal sealed class PageIndexService : IDisposable
             Begin(current.Stacks, current.Build, current.SinceBuild, again: true);
             return;
         }
+        Counts = current.Work.Counts;
         ready = current.Result;
     }
 
@@ -239,6 +243,7 @@ internal sealed class PageIndexService : IDisposable
     private void Stop()
     {
         ready = null;
+        Counts = null;
         lists.Clear();
         if (run is not { } current)
         {

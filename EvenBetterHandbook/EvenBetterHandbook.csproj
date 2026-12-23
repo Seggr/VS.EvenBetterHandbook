@@ -59,6 +59,7 @@
   -->
   <Import Project="../EvenBetterHandbook.Search/EvenBetterHandbook.Search.Packages.props" />
   <ItemGroup>
+    <InternalsVisibleTo Include="EvenBetterHandbook.Tests" />
     <Compile Include="../EvenBetterHandbook.Search/**/*.cs" Exclude="../EvenBetterHandbook.Search/obj/**;../EvenBetterHandbook.Search/bin/**" LinkBase="EvenBetterHandbook.Search" />
   </ItemGroup>
   <!-- Before AssignTargetPaths, so the resources go through the normal naming / culture split like any EmbeddedResource. -->

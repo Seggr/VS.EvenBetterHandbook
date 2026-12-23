@@ -59,7 +59,8 @@ internal sealed record PageSelection(PageFullListReason Reason, int[] Positions)
 /// <param name="Key">Its <see cref="PageKey"/>.</param>
 /// <param name="Facts">What is known about it.</param>
 /// <param name="Grouped">Whether its pages stand for a group of items (OverhaulLib; asked at every load, never saved).</param>
-internal readonly record struct PageItem(string Key, PageFacts Facts, bool Grouped = false);
+/// <param name="Always">Whether every page needs it for a reason that only holds in this session.</param>
+internal readonly record struct PageItem(string Key, PageFacts Facts, bool Grouped = false, bool Always = false);
 
 /// <summary>A knapping or clay forming recipe.</summary>
 /// <param name="Output">The key of what it makes.</param>
@@ -186,7 +187,7 @@ internal sealed class PageIndexModel
         for (int i = 0; i < items.Length; i++)
         {
             PageFacts facts = items[i].Facts;
-            if (i == hottest || (facts.Traits & PageTraits.Always) != 0 || (facts.Unknown & PageUnknown.OnEveryPage) != 0
+            if (i == hottest || items[i].Always || (facts.Traits & PageTraits.Always) != 0 || (facts.Unknown & PageUnknown.OnEveryPage) != 0
                 || (unreviewed.Count > 0 && facts.Outputs.Any(o => unreviewed.Contains(o.Target))))
             {
                 everywhere.Add(i);

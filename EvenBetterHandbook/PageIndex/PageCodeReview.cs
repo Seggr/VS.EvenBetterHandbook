@@ -259,6 +259,11 @@ internal sealed class PageCodeReview
             // Its page lists whatever that code says it takes, whether the item says so itself or not.
             unknown |= PageUnknown.Role;
         }
+        if ((collectible as Block)?.Drops?.Any(d => d?.ResolvedItemstack?.Collectible is IResolvableCollectible random && !IsGame(random.GetType().Assembly)) == true)
+        {
+            // What a random item can become is asked from its own class.
+            unknown |= PageUnknown.Drops;
+        }
         SortedSet<string>? used = null;
         bool? rendering = null;
         object? supplier = null;

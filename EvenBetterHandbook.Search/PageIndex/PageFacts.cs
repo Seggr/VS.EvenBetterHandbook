@@ -195,6 +195,9 @@ internal sealed class PageFacts
     /// <summary>What is not known about it.</summary>
     public PageUnknown Unknown { get; init; }
 
+    /// <summary>What of <see cref="Unknown"/> is unknown because the question failed: it is asked again some days later.</summary>
+    public PageUnknown Failed { get; init; }
+
     /// <summary>The places it fits into.</summary>
     public PageStorage Fits { get; init; }
 

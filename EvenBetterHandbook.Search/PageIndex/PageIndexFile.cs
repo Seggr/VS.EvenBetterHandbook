@@ -36,7 +36,7 @@ internal sealed record PageIndexReadResult<T>(PageIndexReadStatus Status, T? Con
 internal static class PageIndexFile
 {
     /// <summary>The version of the envelope and of every content in it. Bump on any change of the layout.</summary>
-    public const int FormatVersion = 1;
+    public const int FormatVersion = 2;
 
     /// <summary>The header size in bytes: magic, format version, key.</summary>
     public const int HeaderSize = 16;

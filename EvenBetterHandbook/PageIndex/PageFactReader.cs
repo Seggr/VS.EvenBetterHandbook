@@ -49,8 +49,8 @@ internal sealed class PageFactReader
         public PageTraits Traits;
         public PageUnknown Unknown = unknown;
 
-        /// <summary>Whether every question was answered. If not, do not save the facts: the next load asks again.</summary>
-        public bool Complete = true;
+        /// <summary>The questions that failed, for one stack at least; all of them are unknown.</summary>
+        public PageUnknown Failed;
 
         public PageStorage Fits;
         public PageStorage Stores;
@@ -98,7 +98,8 @@ internal sealed class PageFactReader
         public PageFacts ToFacts() => new()
         {
             Traits = Traits,
-            Unknown = Unknown,
+            Unknown = Unknown | Failed,
+            Failed = Failed,
             Fits = Fits,
             Stores = Stores,
             BurnTemperature = Burn,
@@ -128,7 +129,7 @@ internal sealed class PageFactReader
             catch (Exception ex)
             {
                 found.Unknown |= fact;
-                found.Complete = false;
+                found.Failed |= fact;
                 fail(stack.Collectible.Code + " (" + fact + ")", ex);
             }
         }

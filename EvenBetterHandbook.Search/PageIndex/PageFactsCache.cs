@@ -44,6 +44,7 @@ internal static class PageFactsFormat
                 w.Write7BitEncodedInt(strings[entry.Key]);
                 w.Write((uint)facts.Traits);
                 w.Write((uint)facts.Unknown);
+                w.Write((uint)facts.Failed);
                 w.Write((uint)facts.Fits);
                 w.Write((uint)facts.Stores);
                 w.Write(facts.BurnTemperature);
@@ -82,7 +83,7 @@ internal static class PageFactsFormat
             }
             return list;
         }
-        int count = PageIndexFile.ReadCount(reader, 30);
+        int count = PageIndexFile.ReadCount(reader, 34);
         var entries = new List<PageFactsEntry>(count);
         for (int e = 0; e < count; e++)
         {
@@ -91,6 +92,11 @@ internal static class PageFactsFormat
             string key = PageIndexFile.StringTable.Next(reader, strings);
             var traits = (PageTraits)reader.ReadUInt32();
             var unknown = (PageUnknown)reader.ReadUInt32();
+            var failed = (PageUnknown)reader.ReadUInt32();
+            if ((failed & ~unknown) != 0)
+            {
+                throw new InvalidDataException("a failed question with an answer");
+            }
             var fits = (PageStorage)reader.ReadUInt32();
             var stores = (PageStorage)reader.ReadUInt32();
             int burn = reader.ReadInt32();
@@ -109,6 +115,7 @@ internal static class PageFactsFormat
             {
                 Traits = traits,
                 Unknown = unknown,
+                Failed = failed,
                 Fits = fits,
                 Stores = stores,
                 BurnTemperature = burn,
@@ -168,7 +175,8 @@ internal sealed class PageFactsCache
         }
     }
 
-    /// <summary>The saved facts of <paramref name="key"/> made from exactly <paramref name="fingerprint"/>, or null.</summary>
+    /// <summary>The saved facts of <paramref name="key"/> made from exactly <paramref name="fingerprint"/>, or null. Facts with a question
+    /// that failed (then unknown) hold for <see cref="RefreshDays"/>: one item that always fails must not make every load wait for it.</summary>
     public PageFacts? Find(string key, ulong fingerprint)
     {
         Domain domain = Of(PageKey.Owner(key));
@@ -178,6 +186,11 @@ internal sealed class PageFactsCache
         }
         if (Math.Abs(today - entry.LastSeenDay) >= RefreshDays)
         {
+            if (entry.Facts.Failed != 0)
+            {
+                // What failed may work by now.
+                return null;
+            }
             domain.Changed = true;
             domain.Entries[fingerprint] = entry with { LastSeenDay = today };
         }
@@ -188,6 +201,10 @@ internal sealed class PageFactsCache
     public void Add(string key, ulong fingerprint, PageFacts facts)
     {
         ArgumentNullException.ThrowIfNull(facts);
+        if ((facts.Failed & ~facts.Unknown) != 0)
+        {
+            throw new ArgumentException("a failed question must be unknown", nameof(facts));
+        }
         Domain domain = Of(PageKey.Owner(key));
         domain.Changed = true;
         domain.Entries[fingerprint] = new PageFactsEntry(fingerprint, key, today, facts);

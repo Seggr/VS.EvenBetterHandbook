@@ -45,8 +45,8 @@ public sealed class PageIndexStoreTests : IDisposable
     private static void Same(PageFacts expected, PageFacts? actual)
     {
         Assert.NotNull(actual);
-        Assert.Equal((expected.Traits, expected.Unknown, expected.Fits, expected.Stores, expected.BurnTemperature),
-            (actual.Traits, actual.Unknown, actual.Fits, actual.Stores, actual.BurnTemperature));
+        Assert.Equal((expected.Traits, expected.Unknown, expected.Failed, expected.Fits, expected.Stores, expected.BurnTemperature),
+            (actual.Traits, actual.Unknown, actual.Failed, actual.Fits, actual.Stores, actual.BurnTemperature));
         Assert.Equal(expected.Outputs, actual.Outputs);
         Assert.Equal(expected.Displays, actual.Displays);
         Assert.Equal(expected.Surfaces, actual.Surfaces);
@@ -74,6 +74,27 @@ public sealed class PageIndexStoreTests : IDisposable
         Assert.Equal(new[] { (7ul, "i:game:a", 20_000), (8ul, "b:game:b", 20_001) }, result.Content!.Select(e => (e.Fingerprint, e.Key, e.LastSeenDay)));
         Same(Facts(), result.Content![0].Facts);
         Same(new PageFacts(), result.Content[1].Facts);
+    }
+
+    [Fact]
+    public void AFailedQuestionIsSavedAsUnknownAndAskedAgainAfterAWeek()
+    {
+        var failed = new PageFacts { Unknown = PageUnknown.Drops | PageUnknown.Tags, Failed = PageUnknown.Drops };
+        Same(failed, Assert.Single(Read(File_(new PageFactsEntry(7, "i:game:a", 20_000, failed))).Content!).Facts);
+        // A failure that looks like an answer is neither saved nor read.
+        var answer = new PageFacts { Unknown = PageUnknown.Tags, Failed = PageUnknown.Drops };
+        Assert.Throws<ArgumentException>(() => new PageFactsCache(20_000).Add("i:game:a", 7, answer));
+        Assert.Equal(PageIndexReadStatus.Unusable, Read(File_(new PageFactsEntry(7, "i:game:a", 20_000, answer))).Status);
+
+        PageFacts? After(int days)
+        {
+            var cache = new PageFactsCache(20_000 + days);
+            cache.Load("game", new[] { new PageFactsEntry(7, "i:game:a", 20_000, failed) });
+            return cache.Find("i:game:a", 7);
+        }
+        Assert.Same(failed, After(0));
+        Assert.Same(failed, After(PageFactsCache.RefreshDays - 1));
+        Assert.Null(After(PageFactsCache.RefreshDays));
     }
 
     [Fact]
@@ -130,7 +151,7 @@ public sealed class PageIndexStoreTests : IDisposable
         Assert.Equal("ingredients-9da3aca4fa24bdf5", PageIngredientTable.NameFor(5, items));
         Assert.Equal(PageIngredientTable.NameFor(5, items), PageIngredientTable.NameFor(5, items.Reverse()));
         Assert.NotEqual(PageIngredientTable.NameFor(5, items), PageIngredientTable.NameFor(6, items));
-        Assert.Equal("2C7EBD22656ECB0B", Convert.ToHexString(SHA256.HashData(Content()))[..16]);
+        Assert.Equal("5B64AF6A1D53219C", Convert.ToHexString(SHA256.HashData(Content()))[..16]);
 
         static byte[] Content()
         {

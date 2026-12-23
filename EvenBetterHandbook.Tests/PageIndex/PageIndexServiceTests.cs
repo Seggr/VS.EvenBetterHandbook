@@ -365,6 +365,40 @@ public sealed class PageIndexServiceTests : IDisposable
     }
 
     [Fact]
+    public void AnItemWhoseQuestionAlwaysFailsDoesNotMakeEveryLoadWait()
+    {
+        // The game takes the ore from the variant, and this one has none.
+        World Broken() => MakeWorld(more: w => w.Take(new ItemOre(), "othermod:badore"));
+        World world = Broken();
+        using (var service = new Game.PageIndexService(world.Api, logger, new ModCore.HandbookOnceLog(), new ModCore.HandbookConfig(), root))
+        {
+            service.Begin(world.Stacks, 1, 0);
+            for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000; Thread.Sleep(1))
+            {
+                service.Step(Stopwatch.Frequency / 1000, idle: true);
+            }
+            Assert.Contains("othermod:badore (Smashed)", Assert.Single(warnings));
+            // Unknown, so it is on every page.
+            Assert.Contains("othermod:badore", Codes(service.StacksFor(world.Stacks, world.Stack("game:flour"))));
+        }
+        warnings.Clear();
+        world = Broken();
+        using (var service = new Game.PageIndexService(world.Api, logger, new ModCore.HandbookOnceLog(), new ModCore.HandbookConfig(), root))
+        {
+            service.Begin(world.Stacks, 1, 0);
+            // The handbook's pages are not built yet.
+            for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000; Thread.Sleep(1))
+            {
+                service.Step(Stopwatch.Frequency / 1000, idle: false);
+            }
+            Assert.True(service.IsReady);
+            Assert.Equal(0, service.Counts!.Recomputed);
+            Assert.Contains("othermod:badore", Codes(service.StacksFor(world.Stacks, world.Stack("game:flour"))));
+        }
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
     public void LeavingWhileItAsksKeepsWhatWasAsked()
     {
         World world = MakeWorld();

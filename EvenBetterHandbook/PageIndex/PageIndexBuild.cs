@@ -94,6 +94,9 @@ internal sealed class PageIndexBuild
     /// <summary>How many of the items whose facts were not saved are named in the debug log.</summary>
     private const int NamedItems = 20;
 
+    /// <summary>Of an item that cannot be read at all: nothing is known.</summary>
+    private const PageUnknown Nothing = (PageUnknown)uint.MaxValue;
+
     private readonly ICoreClientAPI capi;
     private readonly ILogger logger;
     private readonly HandbookOnceLog once;
@@ -200,7 +203,12 @@ internal sealed class PageIndexBuild
         for (int i = 0; i < keys.Length; i++)
         {
             facts[i] = fingerprints[i] is { } fingerprint ? cache.Find(keys[i], fingerprint) : null;
-            if (facts[i] is null)
+            if (facts[i] is null && unknown[i] == Nothing)
+            {
+                // There is nothing to ask, and nothing to save it with.
+                facts[i] = new PageFacts { Unknown = Nothing };
+            }
+            else if (facts[i] is null)
             {
                 missing.Add(i);
             }
@@ -290,7 +298,7 @@ internal sealed class PageIndexBuild
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // Its page needs the full list and it is on every page.
-                unknown[i] = (PageUnknown)uint.MaxValue;
+                unknown[i] = Nothing;
                 fingerprints[i] = null;
                 Failed(keys[i] + " (fingerprint)", ex);
             }
@@ -556,7 +564,7 @@ internal sealed class PageIndexBuild
             if (nextStack == stacksOf[item].Count)
             {
                 facts[item] = collected.ToFacts();
-                if (collected.Complete && fingerprints[item] is { } fingerprint)
+                if (fingerprints[item] is { } fingerprint)
                 {
                     cache!.Add(keys[item], fingerprint, facts[item]!);
                 }

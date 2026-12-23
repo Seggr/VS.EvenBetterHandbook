@@ -387,7 +387,7 @@ public sealed class PageGameTests
         var reader = new Game.PageFactReader(capi, (what, ex) => errors.Add(what + ": " + ex));
         var found = new Game.PageFactReader.Collected(0);
         reader.Read(found, new ItemStack(collectible));
-        Assert.True(found.Complete, string.Join("\n", errors));
+        Assert.True(found.Failed == 0, string.Join("\n", errors));
         Game.PageFacts facts = found.ToFacts();
         return new PageFactsView((PageTraits)(uint)facts.Traits, (PageStorage)(uint)facts.Fits, facts.BurnTemperature,
             facts.Outputs.Select(o => (PageRelation)(byte)o.Relation + " " + o.Target).ToArray());

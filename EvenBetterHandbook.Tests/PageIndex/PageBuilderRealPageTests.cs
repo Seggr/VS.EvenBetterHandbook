@@ -29,105 +29,8 @@ namespace EvenBetterHandbook.Tests.PageIndex;
 /// is compared, and the relations of the world must really show.
 /// </summary>
 [Collection(HarmonyPatchCollection.Name)]
-public sealed class PageBuilderRealPageTests : IDisposable
+public sealed class PageBuilderRealPageTests : HandbookTestWorld
 {
-    private readonly string root = Path.Combine(Path.GetTempPath(), "ebh-pagebuild-" + Guid.NewGuid().ToString("N"));
-    private readonly Harmony harmony = new("evenbetterhandbook");
-    private readonly List<string> log = new();
-    private readonly ILogger logger;
-    private readonly List<CollectibleObject> collectibles = new();
-    private readonly List<ItemStack> stacks = new();
-    private readonly List<GridRecipe> recipes = new();
-    private readonly RecipeRegistrySystem registry = new();
-    private readonly ICoreClientAPI capi;
-    private readonly object? fluxTag = FluxTag.GetValue(null);
-
-    private static readonly System.Reflection.FieldInfo FluxTag = AccessTools.Field(typeof(CollectibleBehaviorHandbookTextAndExtraInfo), "fluxTag");
-
-    public PageBuilderRealPageTests()
-    {
-        System.Func<object?[], object?> note = a =>
-        {
-            lock (log)
-            {
-                log.Add((string)a[0]! + " " + string.Join(" ", a.Skip(1).Select(v => v is object[] list ? string.Join(" ", list) : v)));
-            }
-            return null;
-        };
-        logger = GameStub.Make<ILogger>(("Warning", note), ("Error", note));
-        // Fonts measure with the game's cairo.
-        NativeLibrary.Load(Path.Combine(ModAssembly.GameDir, "Lib", "libcairo-2.dll"));
-        // The components read the language's line breaks while they are made.
-        if (Lang.CurrentLocale is null)
-        {
-            Lang.AvailableLanguages["en"] = GameStub.Make<ITranslationService>(("Get", a => a[0]), ("GetMatching", a => a[0]), ("GetUnformatted", a => a[0]));
-            Lang.ChangeLanguage("en");
-        }
-        ITagRegistry<TagSet> tags = PageGameTests.Tags();
-        IModLoader mods = GameStub.Make<IModLoader>(("get_Mods", _ => Array.Empty<Mod>()), ("GetModSystem", _ => registry));
-        IClassRegistryAPI classes = GameStub.Make<IClassRegistryAPI>(("GetCollectibleBehaviorClass", _ => typeof(CollectibleBehaviorSqueezable)),
-            ("GetBlockBehaviorClass", _ => typeof(BlockBehaviorDisplay)));
-        var profiler = new FrameProfilerUtil(_ => { });
-        var cache = new Dictionary<string, object> { ["handbookpierecipes"] = Array.Empty<CookingRecipe>() };
-        ISettingsClass<bool> flags = GameStub.Make<ISettingsClass<bool>>();
-        ISettings settings = GameStub.Make<ISettings>(("get_Bool", _ => flags));
-        var random = new Random(1);
-        IClientGameCalendar calendar = GameStub.Make<IClientGameCalendar>(("get_HoursPerDay", _ => 24f));
-        IGuiAPI gui = GameStub.Make<IGuiAPI>();
-        ICoreClientAPI? api = null;
-        object byIngredient = Activator.CreateInstance(typeof(IWorldAccessor).GetProperty("FastSearchRecipesByIngredient")!.PropertyType)!;
-        IClientWorldAccessor world = GameStub.Make<IClientWorldAccessor>(("get_Collectibles", _ => collectibles), ("get_GridRecipes", _ => recipes),
-            ("get_FastSearchRecipesByIngredient", _ => byIngredient), ("get_FrameProfiler", _ => profiler), ("get_Api", _ => api), ("get_Rand", _ => random), ("get_Calendar", _ => calendar), ("get_EntityTypes", _ => new List<EntityProperties>()), ("get_Logger", _ => logger),
-            ("get_Items", _ => collectibles.OfType<Item>().ToList()), ("get_Blocks", _ => collectibles.OfType<Block>().ToList()),
-            ("GetItem", a => a[0] is AssetLocation code ? collectibles.OfType<Item>().FirstOrDefault(i => i.Code.Equals(code)) : null),
-            ("GetBlock", a => a[0] is AssetLocation code ? collectibles.OfType<Block>().FirstOrDefault(b => b.Code.Equals(code)) : null));
-        capi = api = GameStub.Make<ICoreClientAPI>(("get_World", _ => world), ("get_ModLoader", _ => mods), ("get_ObjectCache", _ => cache),
-            ("get_CollectibleTagRegistry", _ => tags), ("get_ClassRegistry", _ => classes), ("get_Settings", _ => settings), ("get_Gui", _ => gui), ("get_Logger", _ => logger));
-    }
-
-    public void Dispose()
-    {
-        harmony.UnpatchAll("evenbetterhandbook");
-        Patches.OnUnpatched();
-        FluxTag.SetValue(null, fluxTag);
-        if (Directory.Exists(root))
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
-
-    private void Add(string code, CollectibleObject collectible, string? attributes = null)
-    {
-        collectible.Code = new AssetLocation(code);
-        collectible.Attributes = attributes is null ? null : new JsonObject(JToken.Parse(attributes));
-        collectible.CollectibleBehaviors ??= Array.Empty<CollectibleBehavior>();
-        if (collectible is Item item)
-        {
-            item.ItemId = collectibles.Count + 1;
-        }
-        else if (collectible is Block block)
-        {
-            block.BlockId = collectibles.Count + 1;
-            block.BlockBehaviors ??= Array.Empty<BlockBehavior>();
-        }
-        AccessTools.Field(typeof(CollectibleObject), "api").SetValue(collectible, capi);
-        collectibles.Add(collectible);
-        stacks.Add(new ItemStack(collectible));
-    }
-
-    private ItemStack Of(string code) => new(collectibles.First(c => c.Code.ToString() == code));
-
-    private JsonItemStack Out(string code) => new() { Type = EnumItemClass.Item, Code = new AssetLocation(code), ResolvedItemstack = Of(code) };
-
-    private CraftingRecipeIngredient Exact(string code) => new() { Type = EnumItemClass.Item, Code = new AssetLocation(code), ResolvedItemStack = Of(code) };
-
-    private static CraftingRecipeIngredient Any(string code) => new() { Type = EnumItemClass.Item, Code = new AssetLocation(code), MatchingType = EnumRecipeMatchType.Wildcard };
-
-    private void Recipe(string output, params CraftingRecipeIngredient[] ingredients) => recipes.Add(new GridRecipe
-    {
-        Name = new AssetLocation("game:" + recipes.Count), Output = Exact(output), Width = ingredients.Length, Height = 1, ResolvedIngredients = ingredients,
-    });
-
     /// <summary>A pot that melts anything.</summary>
     private sealed class Crucible : Block
     {
@@ -211,39 +114,6 @@ public sealed class PageBuilderRealPageTests : IDisposable
         registry.KnappingRecipes.Add(new KnappingRecipe { Output = Out("game:arrowhead"), Ingredient = Exact("game:flint") });
         registry.ClayFormingRecipes.Add(new ClayFormingRecipe { Output = Out("game:bowl"), Ingredient = Any("game:cla*") });
     }
-
-    private Game.PageIndexService Load(ItemStack[] all)
-    {
-        var service = new Game.PageIndexService(capi, logger, new ModCore.HandbookOnceLog(), new ModCore.HandbookConfig(), root);
-        service.Begin(all, 1, 0);
-        for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000 && log.Count == 0;)
-        {
-            service.Step(Stopwatch.Frequency / 1000, idle: true);
-            Thread.Sleep(1);
-        }
-        Assert.Empty(log);
-        Assert.True(service.IsReady);
-        return service;
-    }
-
-    private List<string> Build(ItemStack stack, ItemStack[] all)
-    {
-        var builder = new CollectibleBehaviorHandbookTextAndExtraInfo(stack.Collectible);
-        builder.OnLoaded(capi);
-        return builder.GetHandbookInfo(new DummySlot(stack), capi, all, _ => true).Select(Describe).ToList();
-    }
-
-    private static string Describe(RichTextComponentBase component) => component switch
-    {
-        SlideshowItemstackTextComponent c => "stacks " + Paths(c.Itemstacks),
-        SlideshowGridRecipeTextComponent c => "grid " + string.Join(" ", c.GridRecipesAndUnnamedIngredients.Select(r => r.Recipe!.Name!.Path + ":"
-            + string.Join(";", (r.UnnamedIngredients ?? new Dictionary<int, ItemStack[]>()).OrderBy(p => p.Key).Select(p => p.Key + "=" + Paths(p.Value))))),
-        ItemstackTextComponent c => "stack " + ((ItemSlot?)AccessTools.Field(typeof(ItemstackTextComponent), "slot").GetValue(c))!.Itemstack!.Collectible.Code.Path,
-        RichTextComponent c => "text " + c.DisplayText,
-        _ => component.GetType().Name,
-    };
-
-    private static string Paths(IEnumerable<ItemStack?> list) => string.Join(",", list.Select(s => s?.Collectible.Code.Path ?? "none"));
 
     [Fact]
     public void EveryPageShowsTheSame()

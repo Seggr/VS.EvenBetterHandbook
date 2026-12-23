@@ -619,11 +619,13 @@ public sealed class PageBuilderPatchesOnTheGameTests : IDisposable
         CheckCreatedBy(PatchProcessor.GetCurrentInstructions(CreatedBy));
         string[] patched = Harmony.GetAllPatchedMethods().Where(m => Harmony.GetPatchInfo(m).Postfixes.Any(p => p.owner == "evenbetterhandbook")).Select(m => m.Name).ToArray();
         foreach (string name in new[] { "GetHandbookInfo", "addObtainedThroughInfo", "addAlloyedFromInfo", "addProcessorForInfo", "addIngredientForInfo", "addCreatedByInfo",
-                     "addStorableInfo", "addStoredInInfo", "OnHandbookPageComposed" })
+                     "addStorableInfo", "addStoredInInfo", "OnHandbookPageComposed",
+                     "GetPageText", "addGeneralInfo", "addIngredientLists", "getNutritionFacts", "getIngredientStacks" })
         {
             Assert.Contains(name, patched);
         }
-        Assert.Equal(9, patched.Length);
+        Assert.Equal(14, patched.Length);
+        Assert.True(Patches.MealsInstalled);
     }
 
     [Theory]

@@ -106,10 +106,10 @@ internal sealed class PageCompareCommand : IDisposable
         {
             return TextCommandResult.Error(HandbookText.L("command-ebh-comparepages-notready"));
         }
-        // A page code, or the item's or block's own code.
-        foreach (string known in new[] { code, "item-" + code, "block-" + code })
+        // A page code, or the code of the item, block or cooking recipe (with "-pie" for its pie page).
+        foreach (string known in new[] { code, "item-" + code, "block-" + code, "handbook-mealrecipe-" + code })
         {
-            if (session!.Pages.Get(known) is { } page && PageCompareRun.PageStack(page) is not null)
+            if (session!.Pages.Get(known) is { } page && (PageCompareRun.PageStack(page) is not null || PageCompareRun.MealCopy(capi, page) is not null))
             {
                 return Start(new PageCompareRequest(0, false, known));
             }

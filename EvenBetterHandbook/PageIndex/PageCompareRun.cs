@@ -23,9 +23,9 @@ namespace EvenBetterHandbook.PageIndex;
 internal sealed record PageCompareRequest(int Spread, bool WithAlways, string? Code);
 
 /// <summary>
-/// One page comparison (<c>.ebh debug comparepages</c>): builds item pages with <see cref="FullListPageBuild"/> and with the build under
-/// test, compares what they show and writes a report file. Changes nothing in the handbook session: every page is a copy made from a
-/// cloned stack, never shown and disposed at once; the Harmony patches it needs are gone when it ends. At most one page build per frame,
+/// One page comparison (<c>.ebh debug comparepages</c>): builds item, meal and pie pages with <see cref="FullListPageBuild"/> and with the build under
+/// test, compares what they show and writes a report file. Changes nothing in the handbook session: every page is a copy (of
+/// a cloned stack, or of the recipe), never shown and disposed at once; the Harmony patches it needs are gone when it ends. At most one page build per frame,
 /// with a rest as long as the build before the next one; it waits while a handbook is open. Main thread.
 /// </summary>
 internal sealed class PageCompareRun
@@ -38,6 +38,10 @@ internal sealed class PageCompareRun
 
     private const double MaxRestMs = 250;
     private const long ProgressIntervalMs = 15000;
+
+    // Private in 1.22.7. Null when a game update renamed them: meal pages are then left out.
+    private static readonly FieldInfo? MealSlots = AccessTools.Field(typeof(GuiHandbookMealRecipePage), "slots");
+    private static readonly FieldInfo? MealIsPie = AccessTools.Field(typeof(GuiHandbookMealRecipePage), "isPie");
 
     private readonly ICoreClientAPI capi;
     private readonly ILogger logger;
@@ -58,6 +62,14 @@ internal sealed class PageCompareRun
     private int sampled;
     private double restUntilMs;
     private long lastProgressMs;
+
+    /// <summary>A page that can be compared.</summary>
+    /// <param name="Copy">Makes a copy nobody shows.</param>
+    /// <param name="CopyPerRead">The page keeps what it found the first time: every build needs a copy of its own. Otherwise both sides
+    /// get the same copy, so that what a page's own stack gets at random is the same.</param>
+    /// <param name="Item">What the sampler has to know.</param>
+    /// <param name="Groups">Why it is in the report's groups.</param>
+    private sealed record Source(System.Func<GuiHandbookPage> Copy, bool CopyPerRead, PageSampleItem Item, List<string> Groups);
 
     /// <summary>Starts comparing <paramref name="candidate"/> with the full list; the caller stops it when the world is left.</summary>
     public PageCompareRun(HandbookRuntime runtime, HandbookSession session, PageCompareRequest request, IHandbookPageBuild candidate)
@@ -141,7 +153,8 @@ internal sealed class PageCompareRun
     private IEnumerator Steps()
     {
         List<GuiHandbookPage> pages = session.Pages.AllPages();
-        var found = new List<(ItemStack Stack, PageSampleItem Item, List<string> Groups)>();
+        var found = new List<Source>();
+        var meals = new List<Source>();
         for (int i = 0; i < pages.Count; i++)
         {
             GuiHandbookPage page = pages[i];
@@ -152,7 +165,13 @@ internal sealed class PageCompareRun
                 {
                     "class " + stack.Collectible.GetType().Name, "mod " + stack.Collectible.Code?.Domain,
                 };
-                found.Add((stack, new PageSampleItem(found.Count, page.PageCode, facets, groups.Count > 0), groups));
+                found.Add(new Source(() => new GuiHandbookItemStackPage(capi, stack.Clone()), false,
+                    new PageSampleItem(found.Count, page.PageCode, facets, groups.Count > 0), groups));
+            }
+            else if (MealCopy(capi, page) is { } copy)
+            {
+                string kind = page.PageCode.EndsWith("-pie", StringComparison.Ordinal) ? "pie" : "meal";
+                meals.Add(new Source(copy, true, new PageSampleItem(meals.Count, page.PageCode, [kind], false), [kind]));
             }
             else if (IsForeign(page.GetType()))
             {
@@ -163,29 +182,31 @@ internal sealed class PageCompareRun
                 yield return null;
             }
         }
-        List<PageSampleItem> sample = request.Code is { } code
-            ? found.Where(f => f.Item.Code == code).Select(f => f.Item).Take(1).ToList()
-            : PageSampler.Select(found.Select(f => f.Item), request.Spread, request.WithAlways);
+        List<Source> sample = request.Code is { } code
+            ? found.Concat(meals).Where(f => f.Item.Code == code).Take(1).ToList()
+            : PageSampler.Select(found.Select(f => f.Item), request.Spread, request.WithAlways).Select(i => found[i.Index])
+                .Concat(PageSampler.Select(meals.Select(f => f.Item), MealSpread(request.Spread), false).Select(i => meals[i.Index])).ToList();
         sampled = sample.Count;
         report.Header.Add(("itemPages", Number(found.Count)));
+        report.Header.Add(("mealPages", Number(meals.Count)));
         report.Header.Add(("sampled", Number(sampled)));
-        foreach (IGrouping<string, string> group in found.SelectMany(f => f.Groups).GroupBy(g => g, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
+        foreach (IGrouping<string, string> group in found.Concat(meals).SelectMany(f => f.Groups).GroupBy(g => g, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
-            report.Header.Add(("itemPages." + group.Key, Number(group.Count())));
+            report.Header.Add(("pages." + group.Key, Number(group.Count())));
         }
         yield return null;
 
         bool candidateFirst = false;
-        foreach (PageSampleItem item in sample)
+        foreach (Source source in sample)
         {
-            GuiHandbookItemStackPage? copy = null;
+            GuiHandbookPage? copy = null;
+            PageSampleItem item = source.Item;
             try
             {
                 string? failure = null;
                 try
                 {
-                    // One copy for both sides: what a page's own stack gets at random is then the same.
-                    copy = new GuiHandbookItemStackPage(capi, found[item.Index].Stack.Clone());
+                    copy = source.Copy();
                 }
                 catch (Exception ex)
                 {
@@ -196,10 +217,21 @@ internal sealed class PageCompareRun
                     report.Skipped.Add((item.Code, "The page could not be copied: " + failure));
                     continue;
                 }
+                bool used = false;
+                (PageContent Content, PageSideCost Cost) Read(IHandbookPageBuild build)
+                {
+                    if (used && source.CopyPerRead)
+                    {
+                        copy.Dispose();
+                        copy = source.Copy();
+                    }
+                    used = true;
+                    return reader.Read(build, copy, stacks);
+                }
                 // Who goes first alternates: the second build finds the game's own caches filled.
-                (PageContent Content, PageSideCost Cost) first = reader.Read(candidateFirst ? candidate : full, copy, stacks);
+                (PageContent Content, PageSideCost Cost) first = Read(candidateFirst ? candidate : full);
                 yield return null;
-                (PageContent Content, PageSideCost Cost) second = reader.Read(candidateFirst ? full : candidate, copy, stacks);
+                (PageContent Content, PageSideCost Cost) second = Read(candidateFirst ? full : candidate);
                 yield return null;
                 var (a, b) = candidateFirst ? (second, first) : (first, second);
                 candidateFirst = !candidateFirst;
@@ -207,11 +239,11 @@ internal sealed class PageCompareRun
                 PageComparison comparison = PageComparer.Classify(a.Content, b.Content, rereads);
                 while (comparison.Different.Count > 0 && rereads.Count < Rereads)
                 {
-                    rereads.Add(reader.Read(full, copy, stacks).Content);
+                    rereads.Add(Read(full).Content);
                     yield return null;
                     comparison = PageComparer.Classify(a.Content, b.Content, rereads);
                 }
-                report.Add(new PageCompareResult(item.Code, request.Code is null ? found[item.Index].Groups : ["named"], a.Cost, b.Cost,
+                report.Add(new PageCompareResult(item.Code, request.Code is null ? source.Groups : ["named"], a.Cost, b.Cost,
                     a.Content.Components.Count, comparison, a.Content.Error));
             }
             finally
@@ -234,6 +266,21 @@ internal sealed class PageCompareRun
         GuiHandbookItemStackPage item => item.Stack,
         _ => IsForeign(page.GetType()) ? ForeignStacks(page)?.FirstOrDefault() : null,
     };
+
+    /// <summary>Makes copies of a meal or pie page of the game's own class; null for any other page. Another mod's class derived from it may
+    /// need more than the recipe.</summary>
+    internal static System.Func<GuiHandbookPage>? MealCopy(ICoreClientAPI capi, GuiHandbookPage page)
+    {
+        if (page.GetType() != typeof(GuiHandbookMealRecipePage) || MealSlots?.GetValue(page) is not int slots || MealIsPie?.GetValue(page) is not bool isPie)
+        {
+            return null;
+        }
+        CookingRecipe recipe = ((GuiHandbookMealRecipePage)page).Recipe;
+        return () => new GuiHandbookMealRecipePage(capi, recipe, slots, isPie);
+    }
+
+    /// <summary>How many meal and pie pages come on top of <paramref name="spread"/> item pages: each takes longer.</summary>
+    private static int MealSpread(int spread) => (spread + 3) / 4;
 
     private static IEnumerable<ItemStack>? ForeignStacks(GuiHandbookPage page)
     {
@@ -365,7 +412,8 @@ internal sealed class PageCompareRun
     /// <summary>Other mods' patches on the page builder, which decide what a candidate list may leave out.</summary>
     private static IEnumerable<(string Name, string Value)> ForeignPatches()
     {
-        foreach (MethodInfo method in AccessTools.GetDeclaredMethods(typeof(CollectibleBehaviorHandbookTextAndExtraInfo)))
+        foreach (MethodInfo method in AccessTools.GetDeclaredMethods(typeof(CollectibleBehaviorHandbookTextAndExtraInfo))
+                     .Concat(AccessTools.GetDeclaredMethods(typeof(GuiHandbookMealRecipePage))))
         {
             if (Harmony.GetPatchInfo(method) is not { } info)
             {
@@ -379,7 +427,7 @@ internal sealed class PageCompareRun
                     .Select(p => k.Item1 + " " + p.PatchMethod?.DeclaringType?.FullName + "." + p.PatchMethod?.Name)).ToList();
             if (owners.Count > 0)
             {
-                yield return ("patches." + method.Name, string.Join(", ", owners));
+                yield return ("patches." + PageSectionProbe.NameOf(method), string.Join(", ", owners));
             }
         }
     }

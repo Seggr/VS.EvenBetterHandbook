@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Vintagestory.API.Client;
@@ -10,8 +11,8 @@ using Vintagestory.GameContent;
 namespace EvenBetterHandbook.PageIndex;
 
 /// <summary>
-/// Tells which section method of vanilla's item page builder (<c>CollectibleBehaviorHandbookTextAndExtraInfo</c>) added a component, and
-/// how long each section took, whatever the language. Non-replacing Harmony patches (<see cref="EvenBetterHandbookModSystem.HarmonyId"/>)
+/// Tells which section method of vanilla's item page builder (<c>CollectibleBehaviorHandbookTextAndExtraInfo</c>) or meal page
+/// (<c>GuiHandbookMealRecipePage</c>) added a component, and how long each section took, whatever the language. Non-replacing Harmony patches (<see cref="EvenBetterHandbookModSystem.HarmonyId"/>)
 /// around every section method, outermost, so what other mods' patches add counts to the section they patched. Only there while a page
 /// comparison runs: <see cref="Install"/> and <see cref="Dispose"/> put them on and take exactly them off again. Main thread.
 /// </summary>
@@ -23,6 +24,9 @@ internal sealed class PageSectionProbe : IDisposable
         FirstSection, SecondSection, "addObtainedThroughInfo", "addFoundInInfo", "addAlloyForInfo", "addAlloyedFromInfo", "addProcessesIntoInfo",
         "addProcessorForInfo", "addIngredientForInfo", "addCreatedByInfo", "addExtraSections", "addEatenByInfo", "addStorableInfo", "addStoredInInfo",
     ];
+
+    /// <summary>The section methods of meal and pie pages (VS 1.22.7).</summary>
+    public static readonly string[] MealSectionMethods = [FirstSection, "addIngredientLists", "addCookingDirections", "addRecipeNotes"];
 
     // Between these two the builder itself walks every stack (fuels, molds, what drops from blocks).
     private const string FirstSection = "addGeneralInfo";
@@ -53,13 +57,15 @@ internal sealed class PageSectionProbe : IDisposable
     public static PageSectionProbe Install(ILogger logger)
     {
         var probe = new PageSectionProbe(new Harmony(EvenBetterHandbookModSystem.HarmonyId));
-        foreach (string name in SectionMethods)
+        foreach ((Type builder, string name) in SectionMethods.Select(m => (typeof(CollectibleBehaviorHandbookTextAndExtraInfo), m))
+                     .Concat(MealSectionMethods.Select(m => (typeof(GuiHandbookMealRecipePage), m))))
         {
+            string told = NameOf(builder, name);
             try
             {
-                if (AccessTools.DeclaredMethod(typeof(CollectibleBehaviorHandbookTextAndExtraInfo), name) is not { } method)
+                if (AccessTools.DeclaredMethod(builder, name) is not { } method)
                 {
-                    probe.Missing.Add(name);
+                    probe.Missing.Add(told);
                     continue;
                 }
                 probe.harmony.Patch(method, new HarmonyMethod(Prefix) { priority = Priority.First }, new HarmonyMethod(Postfix) { priority = Priority.Last });
@@ -67,12 +73,17 @@ internal sealed class PageSectionProbe : IDisposable
             }
             catch (Exception ex)
             {
-                probe.Missing.Add(name);
-                logger.Debug("Page comparison: Watching {0} failed; what it adds is not told apart: {1}", name, ex.Message);
+                probe.Missing.Add(told);
+                logger.Debug("Page comparison: Watching {0} failed; what it adds is not told apart: {1}", told, ex.Message);
             }
         }
         return probe;
     }
+
+    /// <summary>What a builder's method is called in the report: both builders have an <c>addGeneralInfo</c>.</summary>
+    public static string NameOf(MethodBase method) => NameOf(method.DeclaringType, method.Name);
+
+    private static string NameOf(Type? builder, string name) => builder == typeof(GuiHandbookMealRecipePage) ? "meal." + name : name;
 
     /// <summary>Starts watching one page.</summary>
     public void Begin()
@@ -139,16 +150,18 @@ internal sealed class PageSectionProbe : IDisposable
             return;
         }
         probe.Claim(PageSections.Other, components);
-        probe.Spend(probe.previous == FirstSection && __originalMethod.Name == SecondSection ? PageSections.StackLoop : PageSections.Other);
-        probe.previous = __originalMethod.Name;
+        string name = NameOf(__originalMethod);
+        probe.Spend(probe.previous == FirstSection && name == SecondSection ? PageSections.StackLoop : PageSections.Other);
+        probe.previous = name;
     }
 
     private static void LeavePostfix(MethodBase __originalMethod, List<RichTextComponentBase> components)
     {
         if (active is { } probe)
         {
-            probe.Claim(__originalMethod.Name, components);
-            probe.Spend(__originalMethod.Name);
+            string name = NameOf(__originalMethod);
+            probe.Claim(name, components);
+            probe.Spend(name);
         }
     }
 }

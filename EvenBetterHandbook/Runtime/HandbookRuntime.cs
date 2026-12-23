@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using EvenBetterHandbook.Core;
 using EvenBetterHandbook.Deps;
+using EvenBetterHandbook.PageIndex;
 using EvenBetterHandbook.Ui;
 using EvenBetterHandbook.Vanilla;
 using HarmonyLib;
@@ -98,6 +99,7 @@ internal sealed class HandbookRuntime : IDisposable
     private ActionConsumable<KeyCombination>[] foreignSelectionHotkeys = Array.Empty<ActionConsumable<KeyCombination>>();
     private HandbookModOwners? modOwners;
     private HandbookStandInDialog? standIn;
+    private PageCompareCommand? compareCommand;
     private bool commandRegistered;
     private bool rebuildQueued;
     private bool fellBack;
@@ -214,6 +216,10 @@ internal sealed class HandbookRuntime : IDisposable
             return null;
         }
         Current = runtime;
+        if (config.RegisterDebugCommands)
+        {
+            runtime.compareCommand = new PageCompareCommand(runtime);
+        }
         return runtime;
     }
 
@@ -1221,6 +1227,7 @@ internal sealed class HandbookRuntime : IDisposable
         disposed = true;
         try
         {
+            compareCommand?.Dispose();
             capi.Event.LevelFinalize -= OnLevelFinalize;
             capi.Event.LeftWorld -= OnLeftWorld;
             capi.Event.HotkeysChanged -= OnHotkeysChanged;

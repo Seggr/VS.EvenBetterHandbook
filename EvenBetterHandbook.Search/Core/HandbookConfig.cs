@@ -85,6 +85,12 @@ public sealed class HandbookConfig
     public bool LogPageTimings { get; set; }
 
     /// <summary>
+    /// Register the diagnostics commands <c>.ebh debug ...</c> (<c>comparepages</c>: builds a sample of item pages in two ways and reports
+    /// what differs; it runs only when called). Default true.
+    /// </summary>
+    public bool RegisterDebugCommands { get; set; } = true;
+
+    /// <summary>
     /// Diagnostics of the recipe component cache (TODO-0036): with <see cref="UseIndexCache"/> on, write the per-section and per-entry
     /// trace of the component cache key to <c>components-key.txt</c> in the context's cache folder (the one before kept as
     /// <c>components-key.prev.txt</c>), so a cache miss's log line names the sections that differ and the two files can be diffed.
@@ -111,6 +117,7 @@ public sealed class HandbookConfig
         result.ReuseUnchangedPages = config.ReuseUnchangedPages;
         result.LogLoadTimings = config.LogLoadTimings;
         result.LogPageTimings = config.LogPageTimings;
+        result.RegisterDebugCommands = config.RegisterDebugCommands;
         result.LogComponentKeyDump = config.LogComponentKeyDump;
         double budget = config.FrameBudgetMs;
         result.FrameBudgetMs = double.IsFinite(budget) ? Math.Clamp(budget, MinFrameBudgetMs, MaxFrameBudgetMs) : DefaultFrameBudgetMs;

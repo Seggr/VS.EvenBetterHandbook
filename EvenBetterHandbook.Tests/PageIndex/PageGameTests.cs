@@ -343,6 +343,15 @@ public sealed class PageGameTests
     }
 
     [Fact]
+    public void OnlyAnotherVersionOfAReviewedModIsSaid()
+    {
+        Assert.Null(Game.PageReviewedMods.Others([]));
+        Assert.Null(Game.PageReviewedMods.Others(Game.PageReviewedMods.Versions.Select(m => ((string?)m.Key, (string?)m.Value)).Append(("game", "1.22.7")).Append((null, null))));
+        Assert.Equal("attributerenderinglibrary 3.3.0 (reviewed: 3.2.0), dairyplus ? (reviewed: 2.0.0)",
+            Game.PageReviewedMods.Others([("dairyplus", null), ("someothermod", "9.9.9"), ("attributerenderinglibrary", "3.3.0"), ("ltocookingplus", "0.0.10")]));
+    }
+
+    [Fact]
     public void AnotherModsOverridesAreUnknown()
     {
         Item item = Known(new UnreviewedItem(), "game:thing");

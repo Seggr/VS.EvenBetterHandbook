@@ -43,8 +43,7 @@ internal sealed class PageCodeReview
 
     /// <summary>
     /// Reviewed patches on the methods the facts come from: <c>type.method</c> of the patch, or <c>type.*</c>. Read in
-    /// AttributeRenderingLibrary 3.2.0, VintageStoryFoodOverhaul 0.4.34, OverhaulLib (legacy compat) 1.2.18 and A Culinary Artillery
-    /// 2.0.0-dev.33.
+    /// the versions in <see cref="PageReviewedMods"/>.
     /// </summary>
     private static readonly Dictionary<string, Effect> ReviewedPatches = new(StringComparer.Ordinal)
     {

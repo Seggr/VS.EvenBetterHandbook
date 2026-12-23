@@ -32,8 +32,7 @@ internal sealed class PagePatchReview
 
     /// <summary>
     /// Reviewed patches: <c>type.method</c>, or <c>type.*</c>. They do not look at the stack list before the section is done, and take only
-    /// the highest temperature from the fuels. Read in AttributeRenderingLibrary 3.2.0, A Culinary Artillery 2.0.0-dev.33, Dairy Plus 2.0.0,
-    /// LTO Cooking Plus 0.0.10 and OverhaulLib (legacy compat) 1.2.18.
+    /// the highest temperature from the fuels. Read in the versions in <see cref="PageReviewedMods"/>.
     /// </summary>
     private static readonly HashSet<string> Reviewed = new(StringComparer.Ordinal)
     {

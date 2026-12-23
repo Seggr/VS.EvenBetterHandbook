@@ -114,6 +114,7 @@ internal sealed class PageIndexBuild
     private readonly PageGroupedItems grouped;
     private readonly string patches;
     private readonly TagSet flux;
+    private readonly string? otherVersions;
 
     // Made by Restore; one entry per item.
     private string[] keys = Array.Empty<string>();
@@ -163,6 +164,7 @@ internal sealed class PageIndexBuild
         grouped = PageGroupedItems.Bind();
         patches = PageCodeReview.PatchState();
         flux = PageFactReader.FluxNow;
+        otherVersions = PageReviewedMods.Others(capi.ModLoader.Mods.Select(m => (m?.Info?.ModID, m?.Info?.Version)));
     }
 
     /// <summary>Whether another mod patched something the index relies on, or changed the recipes, since it was started: make it again.</summary>
@@ -514,6 +516,10 @@ internal sealed class PageIndexBuild
     /// <summary>Tells, once per game session, which mods' code makes pages slower because nobody reviewed it. Not an error.</summary>
     private void Report(PageCodeReview review)
     {
+        if (otherVersions is not null && once.First("page-index-versions"))
+        {
+            logger.Notification("Page index: These mods have another version than the one that was reviewed; the index is used all the same (this is not an error): {0}. If an item page misses something with them, please report it.", otherVersions);
+        }
         foreach (string patch in review.UnreviewedPatches)
         {
             if (once.First("page-index-patch:" + patch))

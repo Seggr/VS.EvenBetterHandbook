@@ -239,7 +239,7 @@ public sealed class HeavyItemRealPageTests : HandbookTestWorld
         }
 
         // A damaged file.
-        await (Task)AccessTools.Field(typeof(Game.PageIndexService), "tail").GetValue(null)!;
+        await Written();
         string file = Assert.Single(Directory.GetFiles(root, "*.ebhuses", SearchOption.AllDirectories));
         byte[] bytes = File.ReadAllBytes(file);
         bytes[bytes.Length / 2] ^= 0x55;
@@ -258,6 +258,70 @@ public sealed class HeavyItemRealPageTests : HandbookTestWorld
             Assert.Equal(plain, Build(Of("game:hammer"), all));
             Assert.Equal(1, Outputs(service)!.Reused);
         }
+    }
+
+    private static Task Written() => (Task)AccessTools.Field(typeof(Game.PageIndexService), "tail").GetValue(null)!;
+
+    /// <summary>Without leaving this thread, which is the game's main thread here.</summary>
+    private static void WaitWritten() => Assert.True(SpinWait.SpinUntil(() => Written().IsCompleted, 30_000));
+
+    [Fact]
+    public void WhatIsUsedStaysSavedWithoutAWriteForEveryPage()
+    {
+        MakeWorld(live: false);
+        string[] tools = ["game:hammer", "game:chisel", "game:saw", "game:unused"];
+        foreach (string tool in tools.Skip(1))
+        {
+            Add(tool, new Item());
+            for (int i = 0; i < 120; i++)
+            {
+                Recipe("game:out-" + i % 90 / 10 + "-" + i % 10, Exact(tool), Exact("game:in-" + i));
+            }
+        }
+        ItemStack[] all = stacks.ToArray();
+        cache["handbookallstacks"] = all;
+        using (LoadSaved(all))
+        {
+            Array.ForEach(tools, t => Build(Of(t), all));
+        }
+        WaitWritten();
+
+        // Nobody was there for a while.
+        int today = Game.PageFactsCache.Day(DateTime.UtcNow);
+        Game.PageIndexStore Store() => new(root, Game.PageFactHasher.FolderKey(), DateTime.UtcNow, (path, what) => Assert.Fail(path + ": " + what));
+        // (Of the entries; reading them does not change the file.)
+        Dictionary<string, int> Days() => Store().LoadOutputs().TakeChanges().ToDictionary(e => e.Key[7..], e => e.LastSeenDay - today);
+        Assert.Equal(tools.Select(t => (t[5..], 0)).Order(), Days().Select(d => (d.Key, d.Value)).Order());
+        Assert.True(Store().SaveOutputs(Store().LoadOutputs().TakeChanges().Select(e => e with { LastSeenDay = today - 29 }).ToArray()));
+
+        string file = Assert.Single(Directory.GetFiles(root, "*.ebhuses", SearchOption.AllDirectories));
+        using (Game.PageIndexService service = LoadSaved(all))
+        {
+            Build(Of("game:hammer"), all);
+            WaitWritten();
+            Assert.Equal((0, -29, -29), (Days()["hammer"], Days()["chisel"], Days()["saw"]));
+            byte[] first = File.ReadAllBytes(file);
+            File.SetLastWriteTimeUtc(file, DateTime.UnixEpoch);
+            for (int round = 0; round < 3; round++)
+            {
+                Array.ForEach(tools[..3], t => Build(Of(t), all));
+            }
+            WaitWritten();
+            Assert.Equal(DateTime.UnixEpoch, File.GetLastWriteTimeUtc(file));
+            Assert.Equal(first, File.ReadAllBytes(file));
+            Assert.Equal(10, Outputs(service)!.Reused);
+        }
+        WaitWritten();
+        Assert.Equal(new[] { ("chisel", 0), ("hammer", 0), ("saw", 0), ("unused", -29) }, Days().Select(d => (d.Key, d.Value)).Order());
+
+        // Days later there is nothing to write.
+        File.SetLastWriteTimeUtc(file, DateTime.UnixEpoch);
+        using (LoadSaved(all))
+        {
+            Array.ForEach(tools[..3], t => Build(Of(t), all));
+        }
+        WaitWritten();
+        Assert.Equal(DateTime.UnixEpoch, File.GetLastWriteTimeUtc(file));
     }
 
     private List<string> PlainWithoutPatches(ItemStack[] all)

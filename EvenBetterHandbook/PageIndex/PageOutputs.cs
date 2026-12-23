@@ -39,6 +39,7 @@ internal sealed class PageOutputs(ICoreClientAPI capi, IReadOnlySet<CollectibleO
     // Items whose recipes were changed in place: no hash tells.
     private readonly HashSet<CollectibleObject> changing = new(ReferenceEqualityComparer.Instance);
     private volatile PageOutputsSaved? saved;
+    private bool refreshed;
 
     /// <summary>What the last load saved and what it takes to use it; null until a worker has read it.</summary>
     public PageOutputsSaved? Saved
@@ -175,12 +176,29 @@ internal sealed class PageOutputs(ICoreClientAPI capi, IReadOnlySet<CollectibleO
             known.Remove(item);
             entry = null;
         }
-        SaveRest();
-        return new Run(this, item, entry ?? Restore(search, page), search);
+        SaveNew();
+        entry ??= Restore(search, page);
+        if (!refreshed && saved is { Table.Changed: true } now)
+        {
+            // An entry that was used again, or was wrong. Once at once, in case the game never gets to the end; the others are written together.
+            refreshed = true;
+            Save(now.Table);
+        }
+        return new Run(this, item, entry, search);
     }
 
-    /// <summary>Hands over what was made before the saved table was read.</summary>
+    /// <summary>Hands over everything that is not written yet; for the end of the world. Between, a page writes only what is new.</summary>
     public void SaveRest()
+    {
+        SaveNew();
+        if (saved is { } now)
+        {
+            Save(now.Table);
+        }
+    }
+
+    /// <summary>Hands over what was made, also before the saved table was read.</summary>
+    private void SaveNew()
     {
         if (saved is not { } now || unsaved.Count == 0)
         {
@@ -254,7 +272,7 @@ internal sealed class PageOutputs(ICoreClientAPI capi, IReadOnlySet<CollectibleO
             if (!changing.Contains(item))
             {
                 unsaved.Add((item, result, visits));
-                SaveRest();
+                SaveNew();
             }
         }
     }

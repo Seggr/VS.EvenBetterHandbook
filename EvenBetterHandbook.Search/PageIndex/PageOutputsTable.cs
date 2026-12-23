@@ -58,7 +58,7 @@ internal sealed class PageOutputsTable
         Changed = false;
     }
 
-    /// <summary>Whether there is something to write.</summary>
+    /// <summary>Whether there is something to write: a new entry, a removed one, or a used one with a new day.</summary>
     public bool Changed { get; private set; }
 
     /// <summary>Whether something is saved for <paramref name="key"/>, whatever its hash.</summary>

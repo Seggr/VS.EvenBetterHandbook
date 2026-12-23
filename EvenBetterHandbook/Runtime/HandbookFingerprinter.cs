@@ -720,7 +720,8 @@ internal sealed class HandbookFingerprinter
         AddStack(fp, props.EatenStack, domains);
     }
 
-    private static void AddTransition(HandbookFingerprint fp, TransitionableProperties? props, SortedSet<string> domains)
+    /// <summary>Everything of <paramref name="props"/>; the domain of what it turns into is noted.</summary>
+    internal static void AddTransition(HandbookFingerprint fp, TransitionableProperties? props, SortedSet<string> domains)
     {
         fp.Add(props is not null);
         if (props is null)

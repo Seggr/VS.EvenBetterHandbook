@@ -62,6 +62,7 @@ public sealed class PageGameTests
     public PageGameTests()
     {
         world = GameStub.Make<IClientWorldAccessor>(
+            ("GetItem", a => a[0] is AssetLocation code ? collectibles.OfType<Item>().FirstOrDefault(i => i.Code.Equals(code)) : null),
             ("get_Collectibles", _ => collectibles),
             ("GetBlock", a => a[0] is AssetLocation code ? collectibles.OfType<Block>().FirstOrDefault(b => b.Code.Equals(code)) : null));
         ITagRegistry<TagSet> tags = Tags();
@@ -266,6 +267,61 @@ public sealed class PageGameTests
     }
 
     private const string GoldenItem = "e756f68319b62fcc";
+
+    /// <summary>What crafting reads of an output, a returned stack or an ingredient: durability, spoiling, tags.</summary>
+    public static readonly TheoryData<string, string> CraftingInputs = new()
+    {
+        { "game:made", "durability" }, { "game:made", "transition" }, { "game:made", "hours" }, { "game:made", "tags" }, { "game:made", "json" },
+        { "game:back", "durability" }, { "game:back", "transition" }, { "game:back", "hours" }, { "game:back", "tags" },
+        { "game:tool", "durability" }, { "game:tool", "transition" }, { "game:tool", "hours" }, { "game:tool", "tags" },
+    };
+
+    [Theory]
+    [MemberData(nameof(CraftingInputs))]
+    public void WhatCraftingReadsOfAnItemChangesTheHashOfItsRecipes(string code, string what)
+    {
+        foreach (string item in new[] { "game:made", "game:back", "game:tool", "game:other" })
+        {
+            Known(new Item(), item).TransitionableProps = new[] { new TransitionableProperties { Type = EnumTransitionType.Dry, TransitionedStack = Output("game:dust") } };
+        }
+        Item Of(string wanted) => collectibles.OfType<Item>().First(i => i.Code.ToString() == wanted);
+        CraftingRecipeIngredient Exact(string wanted) => new()
+        {
+            Type = EnumItemClass.Item, Code = new AssetLocation(wanted), MatchingType = EnumRecipeMatchType.Exact, ResolvedItemStack = new ItemStack(Of(wanted)),
+        };
+        var ingredient = new CraftingRecipeIngredient
+        {
+            // Without its stack, as it is before a page asked for it.
+            Type = EnumItemClass.Item, Code = new AssetLocation("game:tool"), MatchingType = EnumRecipeMatchType.Exact,
+            ReturnedStack = new JsonItemStack { Type = EnumItemClass.Item, Code = new AssetLocation("game:back"), ResolvedItemstack = new ItemStack(Of("game:back")) },
+        };
+        var recipe = new GridRecipe { Output = Exact("game:made"), ResolvedIngredients = new[] { ingredient } };
+        ulong Hash()
+        {
+            Game.PageFactHasher hasher = Hasher();
+            return hasher.RecipeHash(recipe, hasher.ItemHash);
+        }
+
+        ulong before = Hash();
+        Change(Of("game:other"));
+        Assert.Equal(before, Hash());
+        ulong alone = Hasher().ItemHash(Of(code));
+        Change(Of(code));
+        Assert.NotEqual(before, Hash());
+        Assert.NotEqual(alone, Hasher().ItemHash(Of(code)));
+
+        void Change(Item item)
+        {
+            switch (what)
+            {
+                case "durability": item.Durability = 77; break;
+                case "transition": item.TransitionableProps![0].Type = EnumTransitionType.Perish; break;
+                case "hours": item.TransitionableProps![0].FreshHours = Vintagestory.API.MathTools.NatFloat.createUniform(7, 0); break;
+                case "tags": item.Tags = TagsOf(capi.CollectibleTagRegistry, "hide"); break;
+                default: item.Attributes = new JsonObject(JToken.Parse("{\"a\":1}")); break;
+            }
+        }
+    }
 
     [Fact]
     public void AVesselDependsOnWhichItemsTheGameHas()

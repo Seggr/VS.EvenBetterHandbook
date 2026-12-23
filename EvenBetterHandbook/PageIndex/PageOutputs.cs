@@ -11,7 +11,7 @@ namespace EvenBetterHandbook.PageIndex;
 
 /// <summary>What the outputs of items used in many recipes were saved with.</summary>
 /// <param name="Recipes">The hash of every grid recipe, by the recipe itself.</param>
-/// <param name="Items">The fingerprint of every handbook item.</param>
+/// <param name="Items">The hash of every handbook item: its fingerprint, and what crafting looks at.</param>
 /// <param name="Code">The hash of the code that makes outputs (other mods' patches).</param>
 /// <param name="Table">What was saved.</param>
 internal sealed record PageOutputsSaved(IReadOnlyDictionary<GridRecipe, ulong> Recipes, IReadOnlyDictionary<CollectibleObject, ulong> Items, ulong Code,
@@ -334,7 +334,7 @@ internal sealed class PageOutputs(ICoreClientAPI capi, IReadOnlySet<CollectibleO
         {
             return null;
         }
-        var fp = new HandbookFingerprint().Add("ebh-page-outputs").Add(now.Code).Add(fingerprint).Add(visits.Count);
+        var fp = new HandbookFingerprint().Add("ebh-page-outputs").Add(PageFactHasher.OutputsVersion).Add(now.Code).Add(fingerprint).Add(visits.Count);
         IRecipeIngredientBase? by = null;
         foreach (Visit visit in visits)
         {

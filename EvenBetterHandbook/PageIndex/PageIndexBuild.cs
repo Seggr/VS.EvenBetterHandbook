@@ -695,7 +695,8 @@ internal sealed class PageIndexBuild
         {
             if (fingerprints[i] is { } fingerprint)
             {
-                items[stacksOf[i][0].Collectible] = fingerprint;
+                CollectibleObject item = stacksOf[i][0].Collectible;
+                items[item] = new HandbookFingerprint().Add(fingerprint).Add(hasher!.CraftingHash(item)).GetHash();
             }
         }
         var made = new Dictionary<CollectibleObject, ulong>(ReferenceEqualityComparer.Instance);

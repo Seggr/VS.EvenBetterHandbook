@@ -21,6 +21,10 @@ internal sealed class PageFactHasher
     /// <summary>Raise when <see cref="PageFactReader"/> or this class reads something else: every saved fact is then made anew.</summary>
     public const int LogicVersion = 2;
 
+    /// <summary>Raise when the hashes of the saved outputs (<see cref="RecipeHash"/>, <see cref="CraftingHash"/>) are made from something else, or
+    /// <see cref="PageOutputs"/> remembers them by another rule: only they are made anew.</summary>
+    public const int OutputsVersion = 2;
+
     private readonly IWorldAccessor world;
     private readonly HandbookCodeIdentity codes;
     private readonly HandbookTagTable tags;
@@ -167,7 +171,8 @@ internal sealed class PageFactHasher
     }
 
     /// <summary>
-    /// The hash of everything a grid recipe's output and returned stacks come from: the recipe, and the items it makes with their code.
+    /// The hash of everything a grid recipe's output and returned stacks come from: the recipe, the items it makes with their code, and the items it
+    /// names as ingredients (how long those last may go over to the output).
     /// </summary>
     /// <param name="recipe">The recipe.</param>
     /// <param name="itemHash">The hash of an item (<see cref="ItemHash"/>).</param>
@@ -196,6 +201,12 @@ internal sealed class PageFactHasher
             }
             fp.Add(ingredient.GetType().FullName).Add(IngredientHash(ingredient)).Add(ingredient.Quantity).Add(ingredient.Consume).Add(ingredient.IsTool).Add(ingredient.Id)
                 .Add(ingredient.RecipeAttributes?.ToString()).Add(HandbookFingerprinter.Canonical(ingredient.ResolvedAttributes)).Add(ingredient.ReturnedStack is not null);
+            // By code: the ingredient's own stack may not be there yet.
+            if (ingredient is { MatchingType: EnumRecipeMatchType.Exact, Code: { } code })
+            {
+                CollectibleObject? named = ingredient.Type == EnumItemClass.Block ? world.GetBlock(code) : world.GetItem(code);
+                fp.Add(named is null ? 0ul : itemHash(named));
+            }
             if (ingredient.ReturnedStack is { } returned)
             {
                 AddStack(fp, returned.Code, returned.Type, returned.ResolvedItemstack);
@@ -204,13 +215,28 @@ internal sealed class PageFactHasher
         return fp.GetHash();
     }
 
-    /// <summary>The hash of an item's code and JSON.</summary>
+    /// <summary>The hash of an item's code, JSON and what else crafting looks at (<see cref="CraftingHash"/>).</summary>
     public ulong ItemHash(CollectibleObject collectible)
     {
-        var fp = new HandbookFingerprint().Add(TypeHash(collectible.GetType())).Add(Text(collectible));
+        var fp = new HandbookFingerprint().Add(TypeHash(collectible.GetType())).Add(Text(collectible)).Add(CraftingHash(collectible));
         foreach (CollectibleBehavior behavior in Behaviors(collectible))
         {
             fp.Add(TypeHash(behavior.GetType()));
+        }
+        return fp.GetHash();
+    }
+
+    /// <summary>
+    /// The hash of the properties crafting looks at besides an item's code and JSON (VS 1.22.7 <c>CollectibleObject.OnCreatedByCrafting</c>): an output
+    /// that spoils gets a state of its own, one may get the durability of what it is made from, and ingredients are matched by tags.
+    /// </summary>
+    public ulong CraftingHash(CollectibleObject collectible)
+    {
+        var fp = new HandbookFingerprint().Add(collectible.Durability).Add(tags.Set(collectible.Tags)).Add(collectible.TransitionableProps?.Length ?? -1);
+        var domains = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (TransitionableProperties? change in collectible.TransitionableProps ?? Array.Empty<TransitionableProperties>())
+        {
+            HandbookFingerprinter.AddTransition(fp, change, domains);
         }
         return fp.GetHash();
     }

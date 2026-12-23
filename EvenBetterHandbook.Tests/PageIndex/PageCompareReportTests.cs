@@ -19,7 +19,10 @@ public sealed class PageCompareReportTests
     private static PageCompareResult Result(string code, double full, double candidate, PageComparison comparison, string? error = null, int candidateStacks = 500,
         params string[] groups)
         => new(code, groups, new PageSideCost(full, 20000, new Dictionary<string, double> { ["addCreatedByInfo"] = full / 2, ["(other)"] = 1 }),
-            new PageSideCost(candidate, candidateStacks, new Dictionary<string, double> { ["addCreatedByInfo"] = candidate / 2 }), 7, comparison, error);
+            new PageSideCost(candidate, candidateStacks, new Dictionary<string, double> { ["addCreatedByInfo"] = candidate / 2 })
+            {
+                StackReason = candidateStacks == 20000 ? PageFullListReason.NotListed : PageFullListReason.None, Recipes = error is null ? 12 : null,
+            }, 7, comparison, error);
 
     private static PageCompareReport Filled()
     {
@@ -70,8 +73,10 @@ public sealed class PageCompareReportTests
         Assert.Contains("\nside=full group=mixed pages=2 median=5.0", text);
         Assert.Contains("\nsection=addCreatedByInfo side=full pages=4 median=50.0", text);
         Assert.Contains("\nsection=(other) side=candidate pages=4 median=0.0", text);
-        Assert.Contains("\nside=candidate median=500 p95=20000 max=20000\npagesWithFullList=1\n", text);
-        Assert.Contains("\npage=item-b outcome=different fullMs=300.0 candidateMs=30.0 fullStacks=20000 candidateStacks=500 components=7 groups=tool,container\n", text);
+        Assert.Contains("\nside=candidate median=500 p95=20000 max=20000\npagesWithFullList=1\npagesWithFullSections=0\n", text);
+        Assert.Contains("looked through ==\nside=full median=0 p95=0 max=0\nside=candidate median=12 p95=12 max=12\n", text);
+        Assert.Contains("\nlist=stacks reason=None pages=3\nlist=stacks reason=NotListed pages=1\nlist=recipes reason=None pages=3\n", text);
+        Assert.Contains("\npage=item-b outcome=different fullMs=300.0 candidateMs=30.0 fullStacks=20000 candidateStacks=500 fullRecipes=- candidateRecipes=12 stackReason=None recipeReason=None components=7 groups=tool,container\n", text);
         Assert.Contains("\npage=item-d error=NullReferenceException: x\n", text);
         Assert.Contains("\npage=item-e reason=no copy\n", text);
         Assert.True(text.IndexOf("page=item-b outcome", StringComparison.Ordinal) < text.IndexOf("page=item-a outcome", StringComparison.Ordinal));

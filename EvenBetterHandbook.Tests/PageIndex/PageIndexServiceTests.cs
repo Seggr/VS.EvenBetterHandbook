@@ -22,6 +22,7 @@ namespace EvenBetterHandbook.Tests.PageIndex;
 /// The whole page index over a small game world of real items and recipes: load, ask, save, and what the next load does with the files. The
 /// user's requirement is here: with nothing changed the second load asks no item anything.
 /// </summary>
+[Collection(HarmonyPatchCollection.Name)]
 public sealed class PageIndexServiceTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "ebh-pageindex-" + Guid.NewGuid().ToString("N"));
@@ -48,6 +49,13 @@ public sealed class PageIndexServiceTests : IDisposable
         }
     }
 
+    /// <summary>A fuel whose stacks burn cooler than the item itself says.</summary>
+    private sealed class DampItem : Item
+    {
+        public override CombustibleProperties GetCombustibleProperties(IWorldAccessor world, ItemStack itemstack, Vintagestory.API.MathTools.BlockPos? pos)
+            => new() { BurnTemperature = 100 };
+    }
+
     /// <summary>One start of the game: new objects, other numbers, everything else as the mods' assets say.</summary>
     private sealed class World
     {
@@ -59,13 +67,14 @@ public sealed class PageIndexServiceTests : IDisposable
         /// <summary>How often the main thread asked for the world: a few times for every item whose facts are read.</summary>
         public int Questions;
 
+        public readonly RecipeRegistrySystem Registry = new();
+
         public World(int firstId)
         {
             nextId = firstId;
             IClientWorldAccessor world = GameStub.Make<IClientWorldAccessor>(("get_Collectibles", _ => Collectibles), ("get_GridRecipes", _ => Recipes));
             ITagRegistry<TagSet> tags = PageGameTests.Tags();
-            var registry = new RecipeRegistrySystem();
-            IModLoader mods = GameStub.Make<IModLoader>(("get_Mods", _ => Array.Empty<Mod>()), ("GetModSystem", _ => registry));
+            IModLoader mods = GameStub.Make<IModLoader>(("get_Mods", _ => Array.Empty<Mod>()), ("GetModSystem", _ => Registry));
             IClassRegistryAPI classes = GameStub.Make<IClassRegistryAPI>(
                 ("GetCollectibleBehaviorClass", _ => typeof(CollectibleBehaviorSqueezable)), ("GetBlockBehaviorClass", _ => typeof(BlockBehaviorDisplay)));
             int mainThread = Environment.CurrentManagedThreadId;
@@ -79,15 +88,14 @@ public sealed class PageIndexServiceTests : IDisposable
 
         private int nextId;
 
-        public Item Add(string code, string? attributes = null, Action<Item>? with = null)
+        public Item Add(string code, string? attributes = null, Action<Item>? with = null) => Take(new Item(), code, attributes, with);
+
+        public Item Take(Item item, string code, string? attributes = null, Action<Item>? with = null)
         {
-            var item = new Item
-            {
-                ItemId = nextId++,
-                Code = new AssetLocation(code),
-                Attributes = attributes is null ? null : new JsonObject(JToken.Parse(attributes)),
-                CollectibleBehaviors = Array.Empty<CollectibleBehavior>(),
-            };
+            item.ItemId = nextId++;
+            item.Code = new AssetLocation(code);
+            item.Attributes = attributes is null ? null : new JsonObject(JToken.Parse(attributes));
+            item.CollectibleBehaviors = Array.Empty<CollectibleBehavior>();
             AccessTools.Field(typeof(CollectibleObject), "api").SetValue(item, Api);
             with?.Invoke(item);
             Collectibles.Add(item);
@@ -222,8 +230,110 @@ public sealed class PageIndexServiceTests : IDisposable
         ItemStack variant = pot.Clone();
         variant.Attributes.SetString("type", "red");
         Assert.Equal(Game.PageFullListReason.NotListed, service.StacksFor(world.Stacks, variant).Reason);
-        world.Recipes.Add(world.Recipes[0]);
-        Assert.Equal(Game.PageFullListReason.OtherList, service.RecipesFor(world.Recipes, pot).Reason);
+    }
+
+    private static void WaitFor(Game.PageIndexService service)
+    {
+        for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000; Thread.Sleep(1))
+        {
+            service.Step(Stopwatch.Frequency / 1000, idle: true);
+        }
+        Assert.True(service.IsReady);
+    }
+
+    [Fact]
+    public void RecipesAModAddsLaterAreNoticedByWhicheverIsAskedFirst()
+    {
+        World world = MakeWorld();
+        using Game.PageIndexService service = Load(world);
+        ItemStack thing = world.Stack("othermod:thing");
+        Assert.DoesNotContain("game:stone-basalt", Codes(service.StacksFor(world.Stacks, thing)));
+        // Without the new recipe's stones its slideshow would show every item of the game.
+        world.AddRecipe((Item)thing.Collectible, ("game:stone-*", EnumRecipeMatchType.Wildcard));
+        Assert.Equal(Game.PageFullListReason.NotReady, service.StacksFor(world.Stacks, thing).Reason);
+        WaitFor(service);
+        Assert.Contains("game:stone-basalt", Codes(service.StacksFor(world.Stacks, thing)));
+        Assert.Same(world.Recipes[^1], Assert.Single(service.RecipesFor(world.Recipes, thing).Recipes!));
+        // The same number of recipes, but another one.
+        world.Recipes[^1] = new GridRecipe { Output = world.Recipes[0].Output, ResolvedIngredients = Array.Empty<CraftingRecipeIngredient>() };
+        Assert.Equal(Game.PageFullListReason.NotReady, service.RecipesFor(world.Recipes, thing).Reason);
+        WaitFor(service);
+        Assert.Empty(service.RecipesFor(world.Recipes, thing).Recipes!);
+    }
+
+    [Fact]
+    public void KnappingRecipesAModAddsLaterAreNoticed()
+    {
+        World world = MakeWorld();
+        using Game.PageIndexService service = Load(world);
+        ItemStack knife = world.Stack("game:knife");
+        Assert.DoesNotContain("othermod:thing", Codes(service.StacksFor(world.Stacks, knife)));
+        world.Registry.KnappingRecipes.Add(new KnappingRecipe
+        {
+            Output = new JsonItemStack { Type = EnumItemClass.Item, Code = knife.Collectible.Code, ResolvedItemstack = knife },
+            // A mod made the ingredient another item than it names: both count.
+            Ingredient = new CraftingRecipeIngredient { Type = EnumItemClass.Item, Code = new AssetLocation("game:grain"), ResolvedItemStack = world.Stack("othermod:thing") },
+        });
+        Assert.Equal(Game.PageFullListReason.NotReady, service.StacksFor(world.Stacks, knife).Reason);
+        WaitFor(service);
+        string[] codes = Codes(service.StacksFor(world.Stacks, knife));
+        Assert.Contains("othermod:thing", codes);
+        Assert.Contains("game:grain", codes);
+    }
+
+    private static void SomePostfix()
+    {
+    }
+
+    [Fact]
+    public void AModThatPatchesTheFactsLaterIsNoticedAndOneThatNeverStopsEndsIt()
+    {
+        World world = MakeWorld();
+        using Game.PageIndexService service = Load(world);
+        ItemStack flour = world.Stack("game:flour");
+        string[] before = Codes(service.StacksFor(world.Stacks, flour));
+        var harmony = new Harmony("ebh-tests-late");
+        var method = AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.GetGrindingProperties));
+        try
+        {
+            harmony.Patch(method, postfix: new HarmonyMethod(typeof(PageIndexServiceTests), nameof(SomePostfix)));
+            Assert.Equal(Game.PageFullListReason.NotReady, service.StacksFor(world.Stacks, flour).Reason);
+            WaitFor(service);
+            // Now anything may be ground to anything.
+            Assert.Equal(world.Stacks.Length, Codes(service.StacksFor(world.Stacks, flour)).Length);
+        }
+        finally
+        {
+            harmony.UnpatchAll("ebh-tests-late");
+        }
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.Equal(Game.PageFullListReason.NotReady, service.StacksFor(world.Stacks, flour).Reason);
+            WaitFor(service);
+            Assert.Equal(before, Codes(service.StacksFor(world.Stacks, flour)));
+            world.Recipes.Add(new GridRecipe { Output = world.Recipes[0].Output, ResolvedIngredients = Array.Empty<CraftingRecipeIngredient>() });
+        }
+        Assert.Equal(Game.PageFullListReason.Unavailable, service.StacksFor(world.Stacks, flour).Reason);
+        Assert.Equal(Game.PageFullListReason.Unavailable, service.RecipesFor(world.Recipes, flour).Reason);
+    }
+
+    [Fact]
+    public void TheHottestFuelByTheItemsOwnFieldIsOnEveryPage()
+    {
+        // A Culinary Artillery reads the item's field and keeps what it finds for the whole session; the game asks the method.
+        World world = MakeWorld(more: w =>
+        {
+            w.Add("game:peat", with: i => i.CombustibleProps = new CombustibleProperties { BurnTemperature = 900 });
+            w.Add("game:coke", with: i => i.CombustibleProps = new CombustibleProperties { BurnTemperature = 1300 });
+            w.Take(new DampItem(), "game:coal", with: i => i.CombustibleProps = new CombustibleProperties { BurnTemperature = 1500 });
+        });
+        var stacks = new List<ItemStack>(world.Stacks);
+        using Game.PageIndexService service = Load(world);
+        string[] codes = Codes(service.StacksFor(world.Stacks, world.Stack("othermod:thing")));
+        Assert.Contains("game:coke", codes);
+        Assert.Contains("game:coal", codes);
+        Assert.DoesNotContain("game:peat", codes);
+        Assert.Equal(stacks, world.Stacks);
     }
 
     [Fact]

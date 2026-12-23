@@ -51,6 +51,7 @@ public sealed class UnreviewedItem : Item
 /// input of the facts (DES-0005 section 7) and with nothing else, the reader reads what the page builder reads, the review knows its own
 /// from other mods' code.
 /// </summary>
+[Collection(HarmonyPatchCollection.Name)]
 public sealed class PageGameTests
 {
     private readonly List<CollectibleObject> collectibles = new();

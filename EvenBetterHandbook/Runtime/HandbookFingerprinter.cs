@@ -99,6 +99,7 @@ internal sealed class HandbookFingerprinter
     private readonly Dictionary<string, string?> modNames = new(StringComparer.Ordinal);
     private readonly HandbookCodeIdentity codeIdentity;
     private readonly IBlockAccessor? blockAccessor;
+    private readonly Dictionary<int, AssetLocation> blockCodes;
 
     // Memos (main thread during Capture/ContextKey, then the one background thread of Compute).
     private readonly Dictionary<Type, ulong> typeIdentity = new();
@@ -108,13 +109,14 @@ internal sealed class HandbookFingerprinter
     private IReadOnlyDictionary<string, ulong>? langDefaultHashes;
 
     private HandbookFingerprinter(ILogger logger, HandbookOnceLog once, List<KeyValuePair<string, string>> langCurrent,
-        List<KeyValuePair<string, string>>? langDefault, IBlockAccessor? blockAccessor, HandbookCodeIdentity codeIdentity)
+        List<KeyValuePair<string, string>>? langDefault, IBlockAccessor? blockAccessor, Dictionary<int, AssetLocation> blockCodes, HandbookCodeIdentity codeIdentity)
     {
         this.logger = logger;
         this.once = once;
         this.langCurrent = langCurrent;
         this.langDefault = langDefault;
         this.blockAccessor = blockAccessor;
+        this.blockCodes = blockCodes;
         this.codeIdentity = codeIdentity;
     }
 
@@ -126,7 +128,7 @@ internal sealed class HandbookFingerprinter
     /// <summary>
     /// Snapshots what the fingerprints need from the game (main thread): the current language's entries (exact, wildcard and regex ones;
     /// the default language's too when it is another, as <c>Lang.Get</c> falls back to it), the mods (names by domain, source paths by
-    /// assembly) and the block accessor. Throws what the game throws.
+    /// assembly), the block accessor and the codes of the blocks. Throws what the game throws.
     /// </summary>
     public static HandbookFingerprinter Capture(ICoreClientAPI capi, ILogger logger, HandbookOnceLog once)
     {
@@ -149,7 +151,15 @@ internal sealed class HandbookFingerprinter
         {
             // Without it the block material is the plain field.
         }
-        var result = new HandbookFingerprinter(logger, once, langCurrent, langDefault, accessor, HandbookCodeIdentity.Capture(capi));
+        var blockCodes = new Dictionary<int, AssetLocation>();
+        foreach (Block? block in capi.World?.Blocks ?? Array.Empty<Block>())
+        {
+            if (block?.Code is { } code)
+            {
+                blockCodes[block.BlockId] = code;
+            }
+        }
+        var result = new HandbookFingerprinter(logger, once, langCurrent, langDefault, accessor, blockCodes, HandbookCodeIdentity.Capture(capi));
         result.modNames[HandbookLangHashes.DefaultDomain] = null;
         foreach (Mod mod in capi.ModLoader.Mods)
         {
@@ -555,7 +565,8 @@ internal sealed class HandbookFingerprinter
             .Add(collectible.Code?.ToString())
             .Add(collectible.GetType().FullName);
         parts?.Part("attrs");
-        fp.Add(collectible.Attributes?.ToString());
+        // "Host rock for" is on the page: the blocks by code, their numbers differ between worlds.
+        fp.Add(HandbookAttributeText.Of(collectible.Attributes, id => blockCodes.GetValueOrDefault(id)?.ToString()));
         parts?.Part("props");
         ThreeBytes light = collectible.LightHsv;
         fp.Add((int)light[0]).Add((int)light[1]).Add((int)light[2]);

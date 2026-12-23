@@ -223,6 +223,39 @@ public sealed class PageGameTests
     }
 
     [Fact]
+    public void TheBlockNumbersWorldgenWritesDoNotChangeTheFingerprint()
+    {
+        Block ore = Known(new Block(), "game:ore", "{\"a\":1}"), rock = Known(new Block(), "game:rock");
+        ulong oreBefore = Hash(ore), rockBefore = Hash(rock);
+        // As the game's DiscGenerator does, in two worlds.
+        foreach (int[] ids in new[] { new[] { 5, 6 }, new[] { 105, 107 } })
+        {
+            ore.Attributes!.Token!["hostRock"] = JToken.FromObject(ids);
+            rock.Attributes = new JsonObject(JToken.Parse("{}"));
+            rock.Attributes.Token!["hostRockFor"] = JToken.FromObject(ids);
+            Assert.Equal(oreBefore, Hash(ore));
+            Assert.Equal(rockBefore, Hash(rock));
+        }
+        ore.Attributes!.Token!["a"] = 2;
+        Assert.NotEqual(oreBefore, Hash(ore));
+    }
+
+    [Fact]
+    public void BlockNumbersThatShowOnAPageBecomeCodes()
+    {
+        static string? Text(string json, int first) => ModRuntime.HandbookAttributeText.Of(new JsonObject(JToken.Parse(json)), id => id < first ? null : "game:rock-" + (id - first));
+        string one = Text("{\"hostRock\":[10,12],\"b\":{\"c\":[10]},\"hostRockFor\":[11]}", 10)!;
+        Assert.Equal(one, Text("{\"hostRock\":[500,502],\"b\":{\"c\":[10]},\"hostRockFor\":[501]}", 500));
+        Assert.All(new[] { "game:rock-0", "game:rock-1", "game:rock-2", "10" }, t => Assert.Contains(t, one));
+        Assert.NotEqual(one, Text("{\"hostRock\":[10,13],\"b\":{\"c\":[10]},\"hostRockFor\":[11]}", 10));
+        Assert.Contains("?", Text("{\"hostRock\":[3]}", 10));
+        // Others read as before, so what is saved for them still holds.
+        var plain = new JsonObject(JToken.Parse("{\"b\":{\"c\":[10]}}"));
+        Assert.Equal(plain.ToString(), ModRuntime.HandbookAttributeText.Of(plain, _ => "x"));
+        Assert.Null(ModRuntime.HandbookAttributeText.Of(null, _ => "x"));
+    }
+
+    [Fact]
     public void TheFingerprintIsTheSameInEveryProcess()
     {
         // A fixed value: string.GetHashCode and the like would give another one in every process.

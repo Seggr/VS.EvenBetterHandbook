@@ -14,12 +14,12 @@ namespace EvenBetterHandbook.PageIndex;
 /// <summary>
 /// The fingerprint of everything an item's facts are made from (DES-0005 section 7): when it is the one of the last load, the saved facts
 /// are used and the item is not asked at all. Reads plain fields only, on ONE worker thread. Nothing that differs after a restart may enter
-/// it: tags go in by name, items by code, code by module id, sets sorted.
+/// it, nor anything that differs between worlds: tags go in by name, items by code, code by module id, sets sorted.
 /// </summary>
 internal sealed class PageFactHasher
 {
     /// <summary>Raise when <see cref="PageFactReader"/> or this class reads something else: every saved fact is then made anew.</summary>
-    public const int LogicVersion = 1;
+    public const int LogicVersion = 2;
 
     private readonly IWorldAccessor world;
     private readonly HandbookCodeIdentity codes;
@@ -58,10 +58,11 @@ internal sealed class PageFactHasher
         return fp.GetHash();
     }
 
-    /// <summary>The item's JSON: its attributes, then the properties of its behaviours.</summary>
+    /// <summary>The item's JSON: its attributes, then the properties of its behaviours. Without the block numbers worldgen writes into the
+    /// attributes: they differ between worlds, and no fact is made from them.</summary>
     public static string Text(CollectibleObject collectible)
     {
-        var text = new StringBuilder(collectible.Attributes?.ToString());
+        var text = new StringBuilder(HandbookAttributeText.Of(collectible.Attributes, codeOf: null));
         foreach (CollectibleBehavior behavior in Behaviors(collectible))
         {
             text.Append('\n').Append(behavior.propertiesAtString);

@@ -8,7 +8,7 @@ using Vintagestory.GameContent;
 namespace EvenBetterHandbook.PageIndex;
 
 /// <summary>
-/// Which items may fit the ingredients of a meal or pie recipe (DES-0005 section 9). The game's test (<c>GetMatchingStack</c>, VS 1.22.7) takes
+/// Which items may fit the ingredients of a meal or pie recipe (DES-0005 section 8). The game's test (<c>GetMatchingStack</c>, VS 1.22.7) takes
 /// a stack whose code fits a wildcard, or one of the same item as an exact or cooked stack; so asking by item gives every stack that fits
 /// and some that do not, and the page still asks each. The recipe is read at every page: nothing about it is kept. Main thread once made.
 /// </summary>

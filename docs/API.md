@@ -743,14 +743,18 @@ A second cache, `Cache/evenbetterhandbook/page-index/<key>` (`UsePageIndex`, def
 what it drops, smelts, grinds or turns into, where it can be stored, and which items fit the wildcards of recipes. Its key is only the
 game version and the version of the code that reads these facts, so installing or updating a mod reads that mod's items again and nothing
 else, and an unchanged setup reads none. Items whose facts come from code nobody has reviewed (another mod's override or patch) count as
-related to every page; the log names them once per session. Damaged or foreign files are made again. `LogPageIndexKeyDump` (default false)
+related to every page; the log names them once per session. So does an item whose code throws when asked; it is asked again after a week.
+If a mod whose code was reviewed is installed in another version, the log says so once and the index is used all the same. Damaged or
+foreign files are made again. `LogPageIndexKeyDump` (default false)
 writes what every fingerprint was made from to `page-index-key.txt` in that folder, the previous one to `page-index-key.prev.txt`.
 Vanilla's page builder (`CollectibleBehaviorHandbookTextAndExtraInfo.GetHandbookInfo`) then gets only the items and grid recipes the
 page needs, in the same order, also when another dialog calls it with the handbook's own array (`HandbookApi.GetAllStacks`). Any other
 array, an index that is not ready and every doubt mean the full list. A Harmony postfix of another mod on that method or its sections
 still sees the full `allStacks`. A prefix, finalizer or transpiler nobody has reviewed, or a postfix that takes `fuels` or `__args`,
 makes its section or the whole page use the full list, and the log names its owner once per session. With `UsePageIndex` off nothing is
-patched.
+patched. The same holds for meal and pie pages (`GuiHandbookMealRecipePage`). For items used in many recipes, what those recipes make is
+remembered and saved in the same folder; a page always gets its own copies of the stacks. A recipe object that is changed in place after
+the world has loaded is not noticed: replace it, or add and remove recipes, instead.
 
 ## Not part of the contract
 

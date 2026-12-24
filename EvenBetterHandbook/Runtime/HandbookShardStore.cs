@@ -97,9 +97,12 @@ internal sealed class HandbookStoreLoad
     /// <summary>How far the last build that saved anything in this context came.</summary>
     public HandbookBuildState State { get; init; }
 
-    /// <summary>Whether this build goes on from what an unfinished one saved: names, item pages or recipe ingredients.</summary>
-    public bool GoesOn => Resumed.Names.Count > 0 || Resumed.Pages.Count > 0
-        || (PartialValstacks is { } matches && matches.MatchingKey == ValstacksKey) || (PartialAcaValstacks is { } aca && aca.MatchingKey == AcaValstacksKey);
+    /// <summary>
+    /// Whether this build goes on from what an unfinished one saved: names, item pages or recipe ingredients. Not after a complete one: partial
+    /// matches can stay behind it (a recipe that fails at every load keeps the finished file from being written).
+    /// </summary>
+    public bool GoesOn => State == HandbookBuildState.Unfinished && (Resumed.Names.Count > 0 || Resumed.Pages.Count > 0
+        || (PartialValstacks is { } matches && matches.MatchingKey == ValstacksKey) || (PartialAcaValstacks is { } aca && aca.MatchingKey == AcaValstacksKey));
 
     /// <summary>What an unfinished build left of its item pages, as far as it still holds; <see cref="Plan"/> has the pages already.</summary>
     public HandbookResumed Resumed { get; init; } = HandbookResumed.None;

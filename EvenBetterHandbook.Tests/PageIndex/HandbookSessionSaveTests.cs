@@ -106,6 +106,16 @@ public sealed class HandbookSessionSaveTests : HandbookTestWorld
         Written();
     }
 
+    /// <summary>The build ends and is written, as the session does when the search is ready; then the player leaves.</summary>
+    private void Finish(ModRuntime.HandbookSession session, ModRuntime.HandbookStoreLoad load)
+    {
+        Until(session, () => session.Builder.Plan.Stage == ModCore.HandbookBuildStage.Done, "the build does not end");
+        Assert.True(SpinWait.SpinUntil(() => session.Indexer.Status.PendingWork == 0, 30_000));
+        Store(session).BeginWrite(load, session.Builder.WriteSnapshot(session.Indexer.Index.GetEntries()));
+        session.Builder.ReleaseStoreLoad();
+        End(session);
+    }
+
     private static IEnumerable<string> Saved(ModRuntime.HandbookStoreLoad load) => load.Resumed.Pages.Order(StringComparer.Ordinal);
 
     private IEnumerable<string> Codes(params int[] without) => codes.Where((_, i) => !without.Contains(i)).Order(StringComparer.Ordinal);
@@ -220,13 +230,8 @@ public sealed class HandbookSessionSaveTests : HandbookTestWorld
         ModRuntime.HandbookSession second = Begin();
         ModRuntime.HandbookStoreLoad load = Loaded(second);
         Assert.Equal(Count, load.Resumed.Pages.Count);
-        Until(second, () => second.Builder.Plan.Stage == ModCore.HandbookBuildStage.Done, "the build does not end");
+        Finish(second, load);
         Assert.Equal(Count, Of<int>(second, "resumedPages"));
-        Assert.True(SpinWait.SpinUntil(() => second.Indexer.Status.PendingWork == 0, 30_000));
-        // As the session does when the search is ready.
-        Store(second).BeginWrite(load, second.Builder.WriteSnapshot(second.Indexer.Index.GetEntries()));
-        second.Builder.ReleaseStoreLoad();
-        End(second);
 
         ModRuntime.HandbookSession third = Begin();
         load = Loaded(third);
@@ -330,6 +335,44 @@ public sealed class HandbookSessionSaveTests : HandbookTestWorld
         Until(left, () => Of<int>(left, pages ? "constructedCount" : "titled") > 0, "nothing is made");
         End(left);
         Assert.Equal("resumed", CacheState());
+    }
+
+    private static ModCore.HandbookValstacksCache Matches(ModRuntime.HandbookStoreLoad load)
+        => new(load.ValstacksKey!.Value, [1, 2], [new ModCore.HandbookValstacksRecipe("meal", [])]);
+
+    [Fact]
+    public void WithOnlyRecipeIngredientsOfAnUnfinishedBuildItIsAResumedOne()
+    {
+        ModRuntime.HandbookSession left = Begin();
+        left.Builder.HoldRecipes = () => true;
+        ModRuntime.HandbookStoreLoad load = Loaded(left);
+        Store(left).BeginSaveMatches(load.Directory, load.Context.Hash, ModCore.HandbookValstacksFormat.FileName, () => Matches(load));
+        left.Builder.TakeUnsaved();
+        End(left);
+        Assert.Empty(Directory.GetFiles(load.Directory, "*" + ModCore.HandbookPartialFormat.Extension));
+        Assert.Equal("resumed", CacheState());
+    }
+
+    [Fact]
+    public void PartialMatchesLeftBehindAFinishedBuildDoNotMakeTheNextOneAResumedOne()
+    {
+        ModRuntime.HandbookSession whole = Begin();
+        ModRuntime.HandbookStoreLoad load = Loaded(whole);
+        Finish(whole, load);
+        string left = Path.Combine(load.Directory, ModCore.HandbookValstacksFormat.PartialFileName(ModCore.HandbookValstacksFormat.FileName));
+        using (FileStream stream = File.Create(left))
+        {
+            ModCore.HandbookValstacksFormat.Write(stream, load.Context.Hash, Matches(load), partial: true);
+        }
+        var store = new ModRuntime.HandbookShardStore(logger, new ModCore.HandbookOnceLog(), Path.GetDirectoryName(load.Directory)!);
+        store.BeginLoad(99, 99, all, ModRuntime.HandbookFingerprinter.Capture(capi, logger, new ModCore.HandbookOnceLog()), load.Context, preview: true);
+        ModRuntime.HandbookStoreLoad? next = null;
+        Assert.True(SpinWait.SpinUntil(() => (next = store.TakeLoaded()) is not null, 30_000));
+        // They are there and still hold.
+        Assert.Equal(ModCore.HandbookBuildState.Complete, next!.State);
+        Assert.Equal(next.ValstacksKey, next.PartialValstacks?.MatchingKey);
+        Assert.False(next.GoesOn);
+        Assert.Equal("warm", CacheState());
     }
 
     /// <summary>The cache state of the lines of a new session, which leaves nothing for the next one.</summary>

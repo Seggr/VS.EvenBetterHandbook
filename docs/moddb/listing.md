@@ -27,7 +27,7 @@ words, and it does not promise a stall-free load (the best warm run still had 14
 | Side | Client |
 | Dependencies | None beyond the game (`"game": "1.22.0"` in `modinfo.json`) |
 | Tags | see below |
-| Homepage / Wiki / Issues / Source / Donate | **Source**: `https://github.com/Seggr/VS.EvenBetterHandbook`. **Issues**: `https://github.com/Seggr/VS.EvenBetterHandbook/issues` only if Issues is enabled on the repo. Leave the rest empty rather than pointing them at placeholders. |
+| Homepage / Wiki / Issues / Source / Donate | **Source**: `https://github.com/Seggr/VS.EvenBetterHandbook`. **Issues**: `https://github.com/Seggr/VS.EvenBetterHandbook/issues` (enabled, checked 2026-12-24; the description links to it for translation corrections, so take that link out if it is ever turned off). Leave the rest empty rather than pointing them at placeholders. |
 | Logo | `logo-480x320.png` in this folder, built by `make-logo.ps1` (which also builds a 480x480 and `-plain` variants beside it) |
 | License | 0BSD. The mod DB has no licence field; the description ends with a License section, and every release zip carries `LICENSE` and `THIRD-PARTY-NOTICES.md` (`build.ps1`). |
 
@@ -128,6 +128,9 @@ Notes for later edits:
 - Keep the page in step with the code: the "Every setting" table lists every key of the mod's config
   (`ModConfig/evenbetterhandbook.json`, `HandbookConfig`), and the badge at the top carries the version.
   A new key or default needs a row here.
+- **Languages:** the mod has all 33 languages of the game's selector (1.22). The translations are machine-made and not checked by native
+  speakers: the page says so, and it must until a native speaker has checked one. How to correct one: `docs/localization.md`. The
+  screenshots show the English texts.
 - The speed numbers come from two test setups, and the page says which is which. Never mix them in one chart or table:
   - 0.4.0 (one modpack, 44 mods, 21,301 handbook stacks, 1.22.8, single runs): the badge, the table and the page times at the top
     of "How long it takes", and every line that says 0.4.0. No vanilla or 0.3.1 numbers exist for this setup, so no speed-up factor.

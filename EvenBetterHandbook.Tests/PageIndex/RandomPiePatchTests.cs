@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 using HarmonyLib;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
@@ -56,7 +57,8 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
         Add("game:meat-cooked", new Item());
         Add("game:plain", new Described());
         all = stacks.ToArray();
-        (asked, seen) = (0, 0);
+        mayMake.Set();
+        (listed, madeOf, asked, seen) = (0, null, 0, 0);
         cache["handbookallstacks"] = all;
         cache["handbookpierecipes"] = new[]
         {
@@ -68,6 +70,7 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
 
     public override void Dispose()
     {
+        mayMake.Set();
         foreign.UnpatchAll("ebh-tests-pies");
         seeing.UnpatchAll("ebh-tests-seeing");
         Pies.OnUnpatched();
@@ -162,7 +165,7 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
         CookingRecipe[] pies = (CookingRecipe[])cache["handbookpierecipes"];
         pies[1].Ingredients![1].ValidStacks[0].StackSize = 3;
         var queue = new ConcurrentQueue<ModRuntime.HandbookRecipeStage.Message>();
-        ModRuntime.HandbookRecipeStage.Run(capi, null!, new ModRuntime.HandbookRecipeStage.Input(1, all, [], pies, [], null, null, null, false), queue, CancellationToken.None);
+        ModRuntime.HandbookRecipeStage.Run(capi, null!, new ModRuntime.HandbookRecipeStage.Input(1, all, [], ModRuntime.HandbookPieRecipes.There(pies), [], null, null, null, false), queue, CancellationToken.None);
         Dictionary<string, string> stage = queue.OfType<ModRuntime.HandbookRecipeStage.Recipe>().ToDictionary(r => r.Source.Code!, r => Text(r.Valstacks!));
         Assert.Equal(pies.Length, stage.Count);
         foreach (CookingRecipe pie in pies)
@@ -394,8 +397,114 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
 
     private static void End(ModRuntime.HandbookSession session)
     {
+        mayMake.Set();
         session.Dispose();
         SpinWait.SpinUntil(() => Of<int>(session, "backgroundWork") == 0, 30_000);
+    }
+
+    private static readonly ManualResetEventSlim mayMake = new(initialState: true);
+    private static int listed;
+    private static ItemStack[]? madeOf;
+
+    /// <summary>Another mod that looks at what the pie recipes are made of, and takes its time.</summary>
+    private static void Listing(ItemStack[] allStacks)
+    {
+        madeOf = allStacks;
+        Interlocked.Increment(ref listed);
+        mayMake.Wait(TimeSpan.FromSeconds(60));
+    }
+
+    private void PatchList(string with)
+        => foreign.Patch(AccessTools.Method(typeof(BlockPie), nameof(BlockPie.GetHandbookRecipes)), prefix: new HarmonyMethod(typeof(RandomPiePatchTests), with));
+
+    [Fact]
+    public void ThePieRecipesAreMadeOnceForAnOpenedPageAndTheRecipeStage()
+    {
+        cache.Remove("handbookpierecipes");
+        PatchList(nameof(Listing));
+        mayMake.Reset();
+        string code = GuiHandbookItemStackPage.PageCodeForStack(Of("game:plain"));
+        ModRuntime.HandbookSession session = Session();
+        try
+        {
+            session.Builder.StartBuild([], all);
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref listed) == 1, 30_000));
+            // The names are read meanwhile, and the recipe stage waits.
+            Until(session, () => session.Pages.Knows(code) && Of<bool>(session, "recipeStarted"), "the build stands still");
+            Assert.False(session.Builder.IsQuiet);
+            Assert.False(cache.ContainsKey("handbookpierecipes"));
+
+            _ = Task.Delay(200).ContinueWith(_ => mayMake.Set(), TaskScheduler.Default);
+            Assert.IsType<GuiHandbookItemStackPage>(session.Pages.Materialize(code));
+            Assert.True(mayMake.IsSet);
+            var pies = (CookingRecipe[])cache["handbookpierecipes"];
+            Assert.Equal(3, pies.Length);
+
+            Until(session, () => RecipesFinished(session), "the recipes do not end");
+            Assert.Same(pies, cache["handbookpierecipes"]);
+            Assert.Same(pies, Of<CookingRecipe[]>(session, "pieRecipes"));
+            Assert.Equal(1, listed);
+            // The other thread had stacks of its own.
+            Assert.Equal(all.Select(s => s.Collectible), madeOf!.Select(s => s.Collectible));
+            Assert.Empty(madeOf!.Intersect(all, ReferenceEqualityComparer.Instance));
+        }
+        finally
+        {
+            End(session);
+        }
+    }
+
+    [Fact]
+    public void ThePieRecipesArePutInPlaceWithoutAPageOrTheRecipeStage()
+    {
+        cache.Remove("handbookpierecipes");
+        ModRuntime.HandbookSession session = Session();
+        try
+        {
+            session.Builder.StartBuild([], all);
+            // The recipe stage is held back.
+            session.Builder.HoldRecipes = () => true;
+            Until(session, () => cache.ContainsKey("handbookpierecipes"), "no pie recipes");
+            Assert.False(Of<bool>(session, "recipeStarted"));
+        }
+        finally
+        {
+            End(session);
+        }
+    }
+
+    private static void NoList() => throw new InvalidOperationException("no list");
+
+    [Fact]
+    public void PieRecipesThatCannotBeMadeAreReportedOnceAndLeaveNothing()
+    {
+        cache.Remove("handbookpierecipes");
+        PatchList(nameof(NoList));
+        ModRuntime.HandbookSession session = Session();
+        try
+        {
+            session.Builder.StartBuild([], all);
+            session.Builder.EnsurePieRecipes();
+            session.Builder.EnsurePieRecipes();
+            Assert.Contains("no list", Assert.Single(log));
+            Assert.False(cache.ContainsKey("handbookpierecipes"));
+        }
+        finally
+        {
+            End(session);
+        }
+    }
+
+    [Fact]
+    public void OnlyStacksThatBelongIntoPiesAreCopiedAndGiveTheSameRecipes()
+    {
+        ItemStack[] copies = ModRuntime.HandbookPieRecipes.Copies(all);
+        Assert.Equal("dough-rye,dough-spelt,fruit-blue,fruit-red,fruit-black", Paths(copies));
+        Assert.Empty(copies.Intersect(all, ReferenceEqualityComparer.Instance));
+        string Recipes(ItemStack[] of) => string.Join("\n", ModRuntime.HandbookRecipeStage.MakePies(capi, of).Select(p => p.Code + ": "
+            + string.Join(" / ", p.Ingredients!.Select(i => i.Code + "=" + string.Join(",", i.ValidStacks.Select(s => s.Code + "*" + s.StackSize))))));
+        Assert.Contains("fruit-blue", Recipes(all));
+        Assert.Equal(Recipes(all), Recipes(copies));
     }
 
     [Fact]

@@ -408,7 +408,7 @@ public sealed class HandbookResumeBuildTests : HandbookTestWorld
         ((GameStub)(object)capi).Answers["get_IsShuttingDown"] = _ => asked++ >= until;
         var queue = new ConcurrentQueue<ModRuntime.HandbookRecipeStage.Message>();
         ulong context = load.Context.Hash;
-        ModRuntime.HandbookRecipeStage.Run(capi, null!, new ModRuntime.HandbookRecipeStage.Input(load.BuildId, all, meals, [], [], load.Stacks, load.Valstacks, load.ValstacksKey, false, null,
+        ModRuntime.HandbookRecipeStage.Run(capi, null!, new ModRuntime.HandbookRecipeStage.Input(load.BuildId, all, meals, ModRuntime.HandbookPieRecipes.There([]), [], load.Stacks, load.Valstacks, load.ValstacksKey, false, null,
             load.PartialValstacks, new ModRuntime.HandbookRecipeStage.Storage((file, make) => store.BeginSaveMatches(load.Directory, context, file, make),
                 (file, cache) => store.BeginWriteValstacks(load.Directory, context, file, cache), () => store.IsSaving)), queue, CancellationToken.None);
         ((GameStub)(object)capi).Answers["get_IsShuttingDown"] = _ => false;

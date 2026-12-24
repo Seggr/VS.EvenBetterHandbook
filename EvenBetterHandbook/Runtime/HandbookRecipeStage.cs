@@ -16,7 +16,7 @@ namespace EvenBetterHandbook.Runtime;
 /// <summary>
 /// The recipe stage's worker (DES-0003 step 2; runtime glue): vanilla's <c>onCreatePagesAsync</c> recipe part, run like vanilla OFF the
 /// main thread (vanilla ran it in <c>LoadPages_Async</c> on a pool thread), in vanilla's sequence: the pie recipes (vanilla
-/// <c>BlockPie.GetHandbookRecipes</c>, ObjectCache <c>handbookpierecipes</c>), then per meal recipe (cooking recipes without
+/// <c>BlockPie.GetHandbookRecipes</c>, ObjectCache <c>handbookpierecipes</c>; made by <see cref="HandbookPieRecipes"/>), then per meal recipe (cooking recipes without
 /// <c>CooksInto</c>) and per pie recipe the page (<c>GuiHandbookMealRecipePage</c>) and the matched ingredient stacks (ObjectCache
 /// <c>valstacksbying-&lt;code&gt;</c>, vanilla's <c>CreateCachedMealRecipeStacks</c>). Everything that touches the ObjectCache or the index
 /// is handed to the main thread through a queue (<see cref="Message"/>): the main thread writes the cache entries (so no game code
@@ -43,7 +43,7 @@ internal sealed class HandbookRecipeStage
     private const string ResolveSource = "handbook meal recipes";
 
     /// <summary>What the worker needs, read on the main thread when the stage starts.</summary>
-    public sealed record Input(long BuildId, ItemStack[] AllStacks, List<CookingRecipe> Meals, CookingRecipe[]? ExistingPies,
+    public sealed record Input(long BuildId, ItemStack[] AllStacks, List<CookingRecipe> Meals, HandbookPieRecipes Pies,
         HashSet<string> ExistingKeys, HandbookStackFingerprints? Prints, HandbookValstacksCache? Cache, ulong? MatchingKey, bool VanillaMatching,
         AcaInput? Aca = null, HandbookValstacksCache? Partial = null, Storage? Storage = null);
 
@@ -71,8 +71,8 @@ internal sealed class HandbookRecipeStage
     /// </summary>
     public sealed record Prefill(long BuildId, string Key, Dictionary<CookingRecipeIngredient, HashSet<ItemStack>> Valstacks) : Message(BuildId);
 
-    /// <summary>The pie recipes (first message). <paramref name="Created"/>: made now (the main thread puts them into the ObjectCache).</summary>
-    public sealed record PieRecipes(long BuildId, CookingRecipe[] Recipes, bool Created, Exception? Error) : Message(BuildId);
+    /// <summary>The pie recipes (first message). <paramref name="Error"/>: they could not be made (none).</summary>
+    public sealed record PieRecipes(long BuildId, CookingRecipe[] Recipes, Exception? Error) : Message(BuildId);
 
     /// <summary>
     /// One recipe's page with its matched ingredient stacks for the ObjectCache (<paramref name="Valstacks"/>; null: nothing to store, e.g.
@@ -89,7 +89,6 @@ internal sealed class HandbookRecipeStage
     {
         public int Meals { get; set; }
         public int Pies { get; set; }
-        public long PieMs { get; set; }
         public long PagesMs { get; set; }
         public long MatchingMs { get; set; }
         public long WorkerMs { get; set; }
@@ -160,29 +159,23 @@ internal sealed class HandbookRecipeStage
         {
             stats.Vanilla = input.VanillaMatching;
             // Vanilla: the meal recipes, then GetOrCreate("handbookpierecipes"), then the pie recipes. The pie recipes are made first here
-            // (neither depends on the other) so the main thread can store them before any item page could be composed.
+            // (neither depends on the other), since the build began: usually they are there by now.
             CookingRecipe[] pies;
-            if (input.ExistingPies is { } existing)
+            Exception? error = null;
+            try
             {
-                pies = existing;
-                queue.Enqueue(new PieRecipes(input.BuildId, pies, false, null));
+                pies = input.Pies.Take(cancel);
             }
-            else
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
             {
-                long started = Stopwatch.GetTimestamp();
-                Exception? error = null;
-                try
-                {
-                    pies = MakePies(capi, input.AllStacks);
-                }
-                catch (Exception ex)
-                {
-                    pies = Array.Empty<CookingRecipe>();
-                    error = ex;
-                }
-                stats.PieMs = Ms(Stopwatch.GetTimestamp() - started);
-                queue.Enqueue(new PieRecipes(input.BuildId, pies, error is null, error));
+                return;
             }
+            catch (Exception ex)
+            {
+                pies = Array.Empty<CookingRecipe>();
+                error = ex;
+            }
+            queue.Enqueue(new PieRecipes(input.BuildId, pies, error));
             stats.Meals = input.Meals.Count;
             stats.Pies = pies.Length;
 

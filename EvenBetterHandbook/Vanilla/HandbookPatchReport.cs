@@ -105,7 +105,7 @@ internal static class HandbookPatchReport
         (AccessTools.Constructor(typeof(GuiHandbookItemStackPage), new[] { typeof(ICoreClientAPI), typeof(ItemStack) }),
             "GuiHandbookItemStackPage..ctor", "EvenBetterHandbook's build creates the item pages with it"),
         (AccessTools.Method(typeof(BlockPie), nameof(BlockPie.GetHandbookRecipes), new[] { typeof(ICoreAPI), typeof(ItemStack[]) }),
-            "BlockPie.GetHandbookRecipes", "EvenBetterHandbook's build calls it for the pie recipe pages"),
+            "BlockPie.GetHandbookRecipes", "EvenBetterHandbook's build calls it for the pie recipe pages, with copies of the handbook stacks"),
     };
 
     /// <summary>

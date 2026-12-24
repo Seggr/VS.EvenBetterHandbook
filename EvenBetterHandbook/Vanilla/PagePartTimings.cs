@@ -19,10 +19,14 @@ namespace EvenBetterHandbook.Vanilla;
 /// no page is being built:
 /// <list type="bullet">
 /// <item>Around every section method of vanilla's item page builder and meal page.</item>
-/// <item>Around other mods' patch methods themselves, for the methods page content comes from, so their time is counted for the mod whose
-/// Harmony id put them there. Code a transpiler put into a method cannot be told from the method's own.</item>
+/// <item>Around other mods' patch methods themselves, for the methods only a page being built runs (<see cref="IsPageOnly"/>), so their time is
+/// counted for the mod whose Harmony id put them there. Code a transpiler put into a method cannot be told from the method's own.</item>
 /// <item>Around EvenBetterHandbook's own patches there that do work.</item>
 /// </list>
+/// Methods of items, behaviours, recipes and page codes are not patched again for it: Harmony takes a method's old detour away before it makes
+/// the new one, and the new one can be lost while the runtime recompiles the method. Build workers and the page index read those methods, then
+/// or at a later rebuild, and what they read without the other mods' patches would be saved. Mods with patches there are named instead
+/// (<see cref="NotTimed"/>).
 /// Counting itself takes a fraction of a microsecond per call, which shows for a patch that is called for every stack of the handbook. Main
 /// thread. A patch never throws into the game.
 /// </summary>
@@ -37,6 +41,9 @@ internal static class PagePartTimings
     /// <summary>What the meal page does besides its sections and is worth a name of its own.</summary>
     private static readonly string[] MealWork = ["getNutritionFacts"];
 
+    /// <summary>Methods of the item page builder that are asked without a page too.</summary>
+    private static readonly HashSet<string> FactMethods = new(StringComparer.Ordinal) { "getjuiceableProps", "getDistillationProps" };
+
     /// <summary>Methods of items, blocks and their behaviours that the builder asks.</summary>
     private static readonly HashSet<string> ItemMethods = new(StringComparer.Ordinal)
     {
@@ -47,6 +54,7 @@ internal static class PagePartTimings
     private static readonly Dictionary<MethodBase, string> Owners = new();
     private static readonly Dictionary<MethodBase, Patches> Seen = new();
     private static readonly HashSet<MethodBase> Timed = new();
+    private static readonly Dictionary<MethodBase, string[]> Untimed = new();
     private static readonly PageTimeSheet Sheet = new();
     private static Harmony? harmony;
     private static ILogger? logger;
@@ -72,6 +80,7 @@ internal static class PagePartTimings
         {
             Put(section, nameof(SectionPrefix), nameof(SectionPostfix));
         }
+        // Workers ask this one too, but none runs yet: the timings start with the mod, before any world.
         Put(AccessTools.DeclaredMethod(typeof(GuiHandbookItemStackPage), nameof(GuiHandbookItemStackPage.PageCodeForStack)), nameof(LinkPrefix), nameof(LinkFinalizer));
     }
 
@@ -86,11 +95,18 @@ internal static class PagePartTimings
         Owners.Clear();
         Seen.Clear();
         Timed.Clear();
+        Untimed.Clear();
     }
 
     /// <summary>
+    /// Harmony ids of other mods whose patches on items, behaviours, recipes or page codes are not measured: their time there counts for the
+    /// section. As of the last <see cref="Cover"/>, sorted.
+    /// </summary>
+    public static IReadOnlyCollection<string> NotTimed => Untimed.Values.SelectMany(o => o).Distinct().Order(StringComparer.Ordinal).ToList();
+
+    /// <summary>
     /// Finds other mods' patches that are not counted yet: they may come at any time. The first time takes a moment, so it is done before the
-    /// first page is opened where possible. Main thread, never throws.
+    /// first page is opened where possible. May run while the handbook is built: it patches only what no worker runs. Main thread, never throws.
     /// </summary>
     public static void Cover()
     {
@@ -106,9 +122,16 @@ internal static class PagePartTimings
                 {
                     continue;
                 }
+                List<Patch> patches = info.Prefixes.Concat(info.Postfixes).Concat(info.Finalizers).Concat(info.InnerPrefixes).Concat(info.InnerPostfixes)
+                    .Where(PageCodeReview.IsForeign).ToList();
+                if (!IsPageOnly(method))
+                {
+                    Untimed[method] = patches.Select(p => p.owner ?? "?").ToArray();
+                    Seen[method] = info;
+                    continue;
+                }
                 int before = Owners.Count;
-                foreach (Patch patch in info.Prefixes.Concat(info.Postfixes).Concat(info.Finalizers).Concat(info.InnerPrefixes).Concat(info.InnerPostfixes)
-                             .Where(PageCodeReview.IsForeign))
+                foreach (Patch patch in patches)
                 {
                     Time(patch.PatchMethod, patch.owner ?? "?");
                 }
@@ -166,6 +189,27 @@ internal static class PagePartTimings
             || typeof(IRecipeIngredientBase).IsAssignableFrom(type) || typeof(IRecipeBase).IsAssignableFrom(type)
             || type == typeof(CookingRecipe) || type == typeof(CookingRecipeIngredient)
             || ((typeof(CollectibleObject).IsAssignableFrom(type) || typeof(CollectibleBehavior).IsAssignableFrom(type)) && ItemMethods.Contains(method.Name));
+    }
+
+    /// <summary>
+    /// Whether only the main thread runs <paramref name="method"/>, and only to build a page: neither a build worker nor the page index asks it,
+    /// so nothing that is saved comes from it.
+    /// </summary>
+    private static bool IsPageOnly(MethodBase method)
+    {
+        Type type = method.DeclaringType!;
+        if (type == typeof(Builder))
+        {
+            // What it overrides (GetHeldItemInfo) belongs to the item's description.
+            return method is MethodInfo own && own.GetBaseDefinition().DeclaringType == type && !FactMethods.Contains(method.Name);
+        }
+        if (typeof(GuiHandbookPage).IsAssignableFrom(type))
+        {
+            // GetPageText without arguments gives the search text.
+            return method.Name == nameof(GuiHandbookPage.ComposePage) || (method.Name == nameof(GuiHandbookPage.GetPageText) && method.GetParameters().Length > 0)
+                || (type == typeof(GuiHandbookMealRecipePage) && (PageSectionProbe.MealSectionMethods.Contains(method.Name) || MealWork.Contains(method.Name)));
+        }
+        return typeof(RichTextComponentBase).IsAssignableFrom(type);
     }
 
     private static void Time(MethodInfo? patch, string owner)

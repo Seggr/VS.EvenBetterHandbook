@@ -62,15 +62,15 @@ public sealed class PageTimeSheetTests
     [Fact]
     public void TheLineSaysWhereTheTimeWentAndWhatThePageWasBuiltFrom()
         => Assert.Equal("[EBH-PageParts] v=1 page=item-x build=263.5 link=12.3 stacks=750/21301 stacksWhy=None fullSections=addA,addB recipes=3 recipesWhy=None"
-            + " outputs=remembered pies=0 parts=addCreatedByInfo:120.0,(stack_loop):2.5,addDropsInfo:0.1,rest:0.0 mods=aca_x@addIngredientForInfo:90.0/2",
+            + " outputs=remembered pies=0 parts=addCreatedByInfo:120.0,(stack_loop):2.5,addDropsInfo:0.1,rest:0.0 mods=aca_x@addIngredientForInfo:90.0/2 notTimed=aca_x,b",
             HandbookPagePartsLine.Format("item-x", 263.5, 12.34, new HandbookPageSources(750, 21301, "None", ["addB", "addA"], 3, "None", "remembered", 0),
             [
                 Entry("addCreatedByInfo", "", 1200), Entry("addIngredientForInfo", "aca:x", 900, 2), Entry("(stack loop)", "", 25), Entry("addDropsInfo", "", 1), Entry("addAlloyForInfo", "", 0),
-            ], 10));
+            ], 10, ["aca:x", "b"]));
 
     [Fact]
     public void TheLineIsParsableWithNothingKnown()
-        => Assert.Equal("[EBH-PageParts] v=1 page=- build=0.0 link=- stacks=-/- stacksWhy=- fullSections=- recipes=- recipesWhy=- outputs=- pies=- parts=- mods=-",
+        => Assert.Equal("[EBH-PageParts] v=1 page=- build=0.0 link=- stacks=-/- stacksWhy=- fullSections=- recipes=- recipesWhy=- outputs=- pies=- parts=- mods=- notTimed=-",
             HandbookPagePartsLine.Format(null, 0, null, new HandbookPageSources(null, null), [], 1));
 
     [Fact]

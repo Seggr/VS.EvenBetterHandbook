@@ -80,8 +80,9 @@ public sealed class HandbookConfig
     /// <summary>
     /// Log what opening each handbook page takes to client-main.log (<c>[EBH-Page]</c> lines, <see cref="HandbookTimingFormat.PageOpen"/>):
     /// building its content, placing the text and drawing it; a second line (<see cref="HandbookPagePartsLine"/>) tells which section and which
-    /// mod the time went to and why a page was built from full lists. Default false: nothing is patched for it. Counts every window that shows
-    /// handbook pages (EvenBetterHandbook's, a skin's such as BetterUIX) and, with <see cref="Enabled"/> false, vanilla's.
+    /// mod the time went to (its patches on items count for the section; the line names such mods) and why a page was built from full lists.
+    /// Default false: nothing is patched for it. Counts every window that shows handbook pages (EvenBetterHandbook's, a skin's such as BetterUIX)
+    /// and, with <see cref="Enabled"/> false, vanilla's.
     /// </summary>
     public bool LogPageTimings { get; set; }
 

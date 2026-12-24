@@ -226,7 +226,7 @@ internal static class PageOpenTimings
             logger?.Notification("{0}", HandbookPagePartsLine.Format(opening.Page.PageCode, opening.BuildMs, opening.LinkMs,
                 new HandbookPageSources(opening.Stacks, opening.AllStacks, use?.StackReason.ToString(), use?.FullSectionMethods.Select(PageSectionProbe.NameOf).ToList(),
                     use?.Recipes, use?.Recipes is null ? null : use.RecipeReason.ToString(), use?.Outputs, use?.Pies),
-                opening.Parts, Stopwatch.Frequency / 1000.0));
+                opening.Parts, Stopwatch.Frequency / 1000.0, PagePartTimings.NotTimed));
         }
         catch (Exception)
         {

@@ -24,7 +24,10 @@ public sealed record HandbookPageSources(int? Stacks, int? AllStacks, string? St
 /// <code>
 /// [EBH-PageParts] v=1 page=&lt;code&gt; build=&lt;n&gt; link=&lt;n|-&gt; stacks=&lt;n|-&gt;/&lt;n|-&gt; stacksWhy=&lt;reason&gt; fullSections=&lt;names|-&gt; recipes=&lt;n|-&gt; recipesWhy=&lt;reason|-&gt;
 ///     outputs=&lt;token|-&gt; pies=&lt;n|-&gt; parts=&lt;section&gt;:&lt;ms&gt;,.. mods=&lt;owner&gt;@&lt;section&gt;:&lt;ms&gt;/&lt;calls&gt;,..
+///     notTimed=&lt;owner&gt;,..|-
 /// </code>
+/// <c>mods</c> has other mods' patches on the page builder only. <c>notTimed</c> names the mods that also patch items, recipes or page codes:
+/// their time there is in the section's time and in no entry of <c>mods</c>.
 /// </summary>
 public static class HandbookPagePartsLine
 {
@@ -47,7 +50,9 @@ public static class HandbookPagePartsLine
     /// <param name="sources">What it was built from.</param>
     /// <param name="times">Where the time went.</param>
     /// <param name="ticksPerMs">How many ticks of <paramref name="times"/> a millisecond has.</param>
-    public static string Format(string? page, double buildMs, double? linkMs, HandbookPageSources sources, IReadOnlyList<PageTimeEntry> times, double ticksPerMs)
+    /// <param name="notTimed">Mods with patches whose time is not measured.</param>
+    public static string Format(string? page, double buildMs, double? linkMs, HandbookPageSources sources, IReadOnlyList<PageTimeEntry> times, double ticksPerMs,
+        IReadOnlyCollection<string>? notTimed = null)
     {
         var sb = new StringBuilder(400);
         sb.Append(Tag).Append(" v=").Append(Version.ToString(CultureInfo.InvariantCulture));
@@ -63,6 +68,7 @@ public static class HandbookPagePartsLine
         sb.Append(" pies=").Append(Number(sources.Pies));
         sb.Append(" parts=").Append(List(times.Where(t => t.Owner.Length == 0).Select(t => (Name(t.Part), t.Ticks / ticksPerMs, (int?)null))));
         sb.Append(" mods=").Append(List(times.Where(t => t.Owner.Length > 0).Select(t => (Name(t.Owner) + "@" + Name(t.Part), t.Ticks / ticksPerMs, (int?)t.Calls))));
+        sb.Append(" notTimed=").Append(notTimed is { Count: > 0 } ? string.Join(",", notTimed.Select(Name)) : "-");
         return sb.ToString();
     }
 

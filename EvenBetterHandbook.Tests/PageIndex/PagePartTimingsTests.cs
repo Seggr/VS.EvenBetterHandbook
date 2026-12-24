@@ -3,6 +3,7 @@ extern alias mod;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using HarmonyLib;
 using Vintagestory.API.Common;
@@ -83,6 +84,57 @@ public sealed class PagePartTimingsTests : HandbookTestWorld
         Assert.Equal("all:notRememberedYet", use.Outputs);
         Assert.Equal(0, use.Pies);
         Assert.Empty(use.FullSectionMethods);
+        Assert.Empty(log);
+    }
+
+    private static void Nothing()
+    {
+    }
+
+    /// <summary>
+    /// Build workers and the page index read these methods, now or at a later rebuild. Patching one again could lose the other mod's patch, and
+    /// what they read then would be saved.
+    /// </summary>
+    [Fact]
+    public void MethodsThatWorkersOrTheIndexAskAreNeverPatchedAgain()
+    {
+        ItemStack[] all = MakeWorld();
+        MethodBase[] asked =
+        [
+            AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.GetHeldItemInfo)),
+            AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.GetTransitionableProperties)),
+            AccessTools.Method(typeof(Block), nameof(Block.GetDropsForHandbook)),
+            AccessTools.DeclaredMethod(typeof(CollectibleBehaviorHandbookTextAndExtraInfo), "GetHeldItemInfo"),
+            AccessTools.DeclaredMethod(typeof(CollectibleBehaviorHandbookTextAndExtraInfo), "getjuiceableProps"),
+            AccessTools.DeclaredMethod(typeof(CollectibleBehaviorHandbookTextAndExtraInfo), "getDistillationProps"),
+            AccessTools.Method(typeof(CookingRecipeIngredient), nameof(CookingRecipeIngredient.GetMatchingStack)),
+            AccessTools.DeclaredMethod(typeof(GuiHandbookItemStackPage), nameof(GuiHandbookItemStackPage.GetPageText), Type.EmptyTypes),
+        ];
+        foreach (MethodBase method in asked)
+        {
+            foreign.Patch(method, postfix: new HarmonyMethod(typeof(PagePartTimingsTests), nameof(Nothing)));
+        }
+        foreign.Patch(AccessTools.Method(typeof(CollectibleBehaviorHandbookTextAndExtraInfo), "addProcessesIntoInfo"),
+            postfix: new HarmonyMethod(typeof(PagePartTimingsTests), nameof(SlowPostfix)));
+        // The same object as long as nobody patches the method.
+        HarmonyLib.Patches[] before = asked.Select(m => Game.PagePatchInfo.Of(m)!).ToArray();
+        Assert.True(Game.PagePatchInfo.Remembers);
+
+        Parts.Start(harmony, logger);
+        Parts.Cover();
+        using (Game.PageSectionProbe.Install(logger))
+        {
+            Parts.Cover();
+        }
+        Assert.All(asked.Zip(before), pair => Assert.Same(pair.Second, Game.PagePatchInfo.Of(pair.First)));
+        Assert.Null(Harmony.GetPatchInfo(AccessTools.Method(typeof(PagePartTimingsTests), nameof(Nothing))));
+
+        // The log line names the mod; its patches on the page builder are still counted for it.
+        Assert.Equal(new[] { Slow }, Parts.NotTimed);
+        Assert.Equal(1, Time(all[1], all)["addProcessesIntoInfo|" + Slow].Calls);
+        foreign.UnpatchAll(Slow);
+        Parts.Cover();
+        Assert.Empty(Parts.NotTimed);
         Assert.Empty(log);
     }
 

@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using HarmonyLib;
 using Newtonsoft.Json.Linq;
@@ -133,6 +134,14 @@ public abstract class HandbookTestWorld : IDisposable
         AccessTools.Field(typeof(CollectibleObject), "api").SetValue(collectible, capi);
         collectibles.Add(collectible);
         stacks.Add(new ItemStack(collectible));
+    }
+
+    /// <summary>An item whose page the game's constructor makes without a running game.</summary>
+    protected sealed class Described : Item
+    {
+        public override string GetHeldItemName(ItemStack itemStack) => "name of " + Code.Path;
+
+        public override void GetHeldItemInfo(ItemSlot inSlot, StringBuilder dsc, IWorldAccessor world, bool withDebugInfo) => dsc.Append("what " + Code.Path + " is for");
     }
 
     protected ItemStack Of(string code) => new(collectibles.First(c => c.Code.ToString() == code));

@@ -28,6 +28,9 @@ internal sealed class HandbookLoadTimings : IRenderer
     public const string CacheCold = "cold";
     public const string CacheWarm = "warm";
 
+    /// <summary>The build goes on from what an unfinished one saved (<see cref="HandbookStoreLoad.GoesOn"/>), whatever else the cache had.</summary>
+    public const string CacheResumed = "resumed";
+
     /// <summary>The longest frame sampling window from LevelFinalize (ms).</summary>
     public const long MaxWindowMs = 180_000;
 

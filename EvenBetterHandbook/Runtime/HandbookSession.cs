@@ -539,7 +539,8 @@ internal sealed class HandbookSession : IRenderer, IDisposable
                 timingCachePending = false;
                 if (!applied)
                 {
-                    HandbookLoadTimings.SetCache(HandbookLoadTimings.CacheCold);
+                    // Names or recipe ingredients of an unfinished build may be there without a page to show.
+                    HandbookLoadTimings.SetCache(load.GoesOn ? HandbookLoadTimings.CacheResumed : HandbookLoadTimings.CacheCold);
                 }
             }
         }
@@ -729,7 +730,8 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         }
     }
 
-    /// <summary>How often what a running build finished is saved (ms): so much of it is built again when the game is killed.</summary>
+    /// <summary>How often what a running build finished is saved (ms): so much of it is built again when the game is killed. After a save that
+    /// failed twice as long, up to 16 times.</summary>
     private const long ProgressSaveIntervalMs = 10_000;
 
     private long progressSavedMs;
@@ -738,13 +740,18 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     /// Hands the item pages and names the running build finished since the last time to the handbook cache (background,
     /// <see cref="HandbookShardStore.BeginSavePages"/>), so that the next load goes on from them when this build does not reach its end:
     /// every <see cref="ProgressSaveIntervalMs"/> unless the last save still runs, or with <paramref name="force"/> (the world is left, a
-    /// rebuild starts) at once. The list changes hands, nothing is copied or written here. Without the cache load there are no fingerprints to
-    /// save under: what is finished waits for it. The recipe worker saves its own part. Main thread. Never throws.
+    /// rebuild starts) at once. The list changes hands, nothing is copied or written here; what a save could not write comes back and goes with
+    /// the next one. Without the cache load there are no fingerprints to save under: what is finished waits for it. The recipe worker saves
+    /// its own part. Main thread. Never throws.
     /// </summary>
     private void MaybeSaveProgress(long now, bool force)
     {
+        while (store?.TryTakeNotSaved(out long build, out IReadOnlyList<HandbookUnsavedPage> notSaved) == true)
+        {
+            Builder.KeepAgain(build, notSaved);
+        }
         if (store is null || !Builder.HasUnsaved || Builder.StoreLoad is not { } load
-            || (!force && (now - progressSavedMs < ProgressSaveIntervalMs || store.IsSaving)))
+            || (!force && (now - progressSavedMs < ProgressSaveIntervalMs << Math.Min(store.FailedSaves, 4) || store.IsSaving)))
         {
             return;
         }

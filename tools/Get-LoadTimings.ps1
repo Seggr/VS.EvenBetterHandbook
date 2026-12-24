@@ -8,13 +8,14 @@
     "LogLoadTimings": true - with "Enabled": true it measures its own handbook build (mode=ebh), with "Enabled": false the
     unmodified vanilla handbook (mode=vanilla). Format (v=1, one metric per line, ms since the world's LevelFinalize):
 
-        [EBH-Timing] v=1 mode=vanilla|ebh ebh=<version> cache=cold|warm|off|pending metric=<name> ms=<n> sinceBuildMs=<n|-> pages=<n|-> [durMs=<n>] [src=<token>]
+        [EBH-Timing] v=1 mode=vanilla|ebh ebh=<version> cache=cold|warm|resumed|off|pending metric=<name> ms=<n> sinceBuildMs=<n|-> pages=<n|-> [durMs=<n>] [src=<token>]
         [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=frames ms=<window> count=.. p50=.. p95=.. p99=.. max=.. over33=.. over50=.. first=.. end=..
 
     Every client-main.log (the current one and, by default, every Logs\Archive\<folder>\client-main.log) is scanned. A run starts at
     each metric=levelFinalize line (one per world load; a log with several world loads gives several runs, labelled <session>#2, ...).
     One CSV row per run: the last value of every metric, the frame stats, and the run's cache state (from its last line: the cache
-    state is only final once the cache load ended). The handbook cache's counts are columns of their own: fingerprintsPages (stacks
+    state is only final once the cache load ended; resumed: the build went on from what one that was left before its end had saved, so
+    its times are neither those of a cold nor of a warm start). The handbook cache's counts are columns of their own: fingerprintsPages (stacks
     fingerprinted; the fingerprints metric is the time they were done), reusePages and rebuildPages (item pages whose cached entry is
     unchanged / that are built from scratch), factoryPages and constructedPages (item pages made from the cache without vanilla's
     constructor / built by it, logged when the item pages are done), valstacksRestoredPages / valstacksFullPages (recipe ingredients
@@ -156,7 +157,7 @@ function Get-Runs([string]$path, [string]$session) {
         $run.HasTiming = $true
         $run.Mode = $f['mode']
         $run.EbhVersion = $f['ebh']
-        $run.Cache = $f['cache'] # the last line's state wins (pending resolves to warm / cold later)
+        $run.Cache = $f['cache'] # the last line's state wins (pending resolves to warm / cold / resumed later)
         switch ($metric) {
             'levelFinalize' { $run.Source = $f['src'] }
             'frames' {

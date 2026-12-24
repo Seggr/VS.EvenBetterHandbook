@@ -36,7 +36,7 @@ public sealed record HandbookResumeCounts(string State, int Pages, int PagesCach
 /// <c>tools/Get-LoadTimings.ps1</c>. Format version <see cref="Version"/>; every value is a single token (no spaces, no <c>=</c>),
 /// numbers use the invariant culture, a missing value is <c>-</c>. Pure.
 /// <code>
-/// [EBH-Timing] v=1 mode=vanilla|ebh ebh=&lt;version&gt; cache=cold|warm|off|pending metric=&lt;name&gt; ms=&lt;n&gt; sinceBuildMs=&lt;n|-&gt; pages=&lt;n|-&gt; [durMs=&lt;n&gt;] [src=&lt;token&gt;]
+/// [EBH-Timing] v=1 mode=vanilla|ebh ebh=&lt;version&gt; cache=cold|warm|resumed|off|pending metric=&lt;name&gt; ms=&lt;n&gt; sinceBuildMs=&lt;n|-&gt; pages=&lt;n|-&gt; [durMs=&lt;n&gt;] [src=&lt;token&gt;]
 /// [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=pageIndex ms=.. sinceBuildMs=.. pages=&lt;items&gt; stacks=.. restored=.. recomputed=.. unknown=.. always=.. ingredients=.. matched=.. tests=.. recipes=..
 /// [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=resume ms=.. sinceBuildMs=.. pages=&lt;from an unfinished build&gt; state=unfinished|complete|unknown pagesCached=.. pagesBuilt=.. names=.. namesBuilt=.. ingredients=.. ingredientsCached=.. ingredientsBuilt=..
 /// [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=frames ms=&lt;window&gt; count=.. p50=.. p95=.. p99=.. max=.. over33=.. over50=.. first=.. end=ready|incomplete|cap|left

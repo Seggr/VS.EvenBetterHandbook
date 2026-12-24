@@ -92,8 +92,9 @@ public sealed class HandbookResumeBuildTests : HandbookTestWorld
     /// <summary>
     /// The item pages of one session: takes from the load what its plan reuses, builds the others, saves after each one, and ends the build when
     /// <paramref name="until"/> pages are there and all of them were wanted. Returns how many pages were built.
+    /// <paramref name="components"/>: what the end of the build adds to every page; empty: the pages end as they were saved.
     /// </summary>
-    private int Build(ModRuntime.HandbookShardStore store, ModRuntime.HandbookStoreLoad load, int until = Pages, bool finish = true)
+    private int Build(ModRuntime.HandbookShardStore store, ModRuntime.HandbookStoreLoad load, int until = Pages, bool finish = true, string components = "component names")
     {
         int built = 0;
         var entries = new List<ModSearch.HandbookEntry>();
@@ -104,13 +105,13 @@ public sealed class HandbookResumeBuildTests : HandbookTestWorld
             Assert.True(load.Plan.TryGetDecision(code, out ModCore.HandbookPageDecision decision));
             if (decision.Action == ModCore.HandbookReuseAction.Reuse)
             {
-                entries.Add(decision.Cached!.Entry with { Components = "component names" });
+                entries.Add(decision.Cached!.Entry with { Components = components });
                 fromCache.Add(code);
                 continue;
             }
             built++;
             ModSearch.HandbookEntry page = Page(i, all[i]);
-            entries.Add(page with { Components = "component names" });
+            entries.Add(page with { Components = components });
             store.BeginSavePages(load, [new ModRuntime.HandbookUnsavedPage(i, page, NameOnly: false)]);
         }
         if (until == Pages && finish)
@@ -142,12 +143,12 @@ public sealed class HandbookResumeBuildTests : HandbookTestWorld
     }
 
     /// <summary>What a build nobody interrupts leaves, in a context of its own.</summary>
-    private List<string> Uninterrupted()
+    private List<string> Uninterrupted(string components = "component names")
     {
         string before = language;
         language = "uninterrupted";
         ModRuntime.HandbookShardStore store = Store();
-        Assert.Equal(Pages, Build(store, Load(store)));
+        Assert.Equal(Pages, Build(store, Load(store), components: components));
         List<string> shards = Shards();
         language = before;
         Assert.Equal(Pages, shards.Count);
@@ -182,6 +183,67 @@ public sealed class HandbookResumeBuildTests : HandbookTestWorld
             Assert.Equal(0, Build(store, load));
         }
         Assert.Empty(log);
+    }
+
+    [Theory]
+    [InlineData(Pages)]
+    [InlineData(5)]
+    public void PagesThatEndAsTheyWereSavedAreInTheFinishedCacheToo(int left)
+    {
+        List<string> whole = Uninterrupted(components: "");
+        ModRuntime.HandbookShardStore store = Store();
+        Build(store, Load(store), left, finish: false);
+        store = Store();
+        ModRuntime.HandbookStoreLoad load = Load(store);
+        Assert.True(load.GoesOn);
+        Assert.Equal(Pages - left, Build(store, load, components: ""));
+        Assert.Equal(whole, Shards());
+        Assert.Empty(Segments);
+        store = Store();
+        load = Load(store);
+        Assert.Equal((ModCore.HandbookBuildState.Complete, Pages, false), (load.State, load.Plan.ReuseCount, load.GoesOn));
+
+        // The same over a finished cache: one item changes, and that build is left when its page is made.
+        all[4].Collectible.Attributes = new Vintagestory.API.Datastructures.JsonObject(Newtonsoft.Json.Linq.JToken.Parse("{\"new\":1}"));
+        store = Store();
+        Assert.Equal(1, Build(store, Load(store), components: "", finish: false));
+        store = Store();
+        load = Load(store);
+        Assert.Equal([load.Stacks.PageCodes[4]!], load.Resumed.Pages);
+        Assert.Equal(0, Build(store, load, components: ""));
+        store = Store();
+        load = Load(store);
+        Assert.Equal((ModCore.HandbookBuildState.Complete, Pages), (load.State, load.Plan.ReuseCount));
+        Assert.Empty(Segments);
+        Assert.Empty(log);
+    }
+
+    [Fact]
+    public void AShardThatCannotBeWrittenLeavesTheBuildUnfinishedAndTheNextOneGoesOn()
+    {
+        List<string> whole = Uninterrupted();
+        ModRuntime.HandbookShardStore store = Store();
+        ModRuntime.HandbookStoreLoad load = Load(store);
+        // A folder where the file belongs.
+        string blocked = Path.Combine(Folder, ModCore.HandbookShardFormat.FileName("other"));
+        Directory.CreateDirectory(blocked);
+        Assert.Equal(Pages, Build(store, load));
+        Assert.Contains("writing the handbook cache shard", Assert.Single(log));
+        Assert.Equal(Pages, Segments.Length);
+        Assert.NotEmpty(Shards());
+        Assert.True(Shards().Count < Pages);
+
+        Directory.Delete(blocked, recursive: true);
+        store = Store();
+        load = Load(store);
+        Assert.Equal(ModCore.HandbookBuildState.Unfinished, load.State);
+        // Those the finished cache has are not taken twice.
+        Assert.Equal(all.Where(s => s.Collectible.Code.Domain == "other").Select(GuiHandbookItemStackPage.PageCodeForStack).Order(StringComparer.Ordinal),
+            load.Resumed.Pages.Order(StringComparer.Ordinal));
+        Assert.Equal(0, Build(store, load));
+        Assert.Equal(whole, Shards());
+        Assert.Empty(Segments);
+        Assert.Equal(ModCore.HandbookBuildState.Complete, Load(Store()).State);
     }
 
     [Fact]

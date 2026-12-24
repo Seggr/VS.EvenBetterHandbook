@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -95,6 +96,10 @@ internal sealed class HandbookStoreLoad
 
     /// <summary>How far the last build that saved anything in this context came.</summary>
     public HandbookBuildState State { get; init; }
+
+    /// <summary>Whether this build goes on from what an unfinished one saved: names, item pages or recipe ingredients.</summary>
+    public bool GoesOn => Resumed.Names.Count > 0 || Resumed.Pages.Count > 0
+        || (PartialValstacks is { } matches && matches.MatchingKey == ValstacksKey) || (PartialAcaValstacks is { } aca && aca.MatchingKey == AcaValstacksKey);
 
     /// <summary>What an unfinished build left of its item pages, as far as it still holds; <see cref="Plan"/> has the pages already.</summary>
     public HandbookResumed Resumed { get; init; } = HandbookResumed.None;
@@ -453,18 +458,32 @@ internal sealed class HandbookShardStore
     /// <summary>Whether a save of a running build waits or runs: the next one can wait, so slow disks get fewer of them.</summary>
     public bool IsSaving => Volatile.Read(ref saving) > 0;
 
+    /// <summary>How many saves of pages and names in a row failed until now.</summary>
+    public int FailedSaves => Volatile.Read(ref failedSaves);
+
+    private int failedSaves;
+    private readonly ConcurrentQueue<(long BuildId, IReadOnlyList<HandbookUnsavedPage> Pages)> notSaved = new();
+
+    /// <summary>What a failed save (<see cref="BeginSavePages"/>) of a build did not get to disk, each once, to be saved again. Any thread.</summary>
+    public bool TryTakeNotSaved(out long buildId, out IReadOnlyList<HandbookUnsavedPage> pages)
+    {
+        bool taken = notSaved.TryDequeue(out (long BuildId, IReadOnlyList<HandbookUnsavedPage> Pages) left);
+        (buildId, pages) = taken ? left : (0, Array.Empty<HandbookUnsavedPage>());
+        return taken;
+    }
+
     /// <summary>
     /// Saves item pages and names a running build finished (any thread; everything else happens on a background thread, after every write
     /// queued before): those whose stack has a fingerprint and still the page code it was fingerprinted with, and that no cache has yet, as
     /// one new segment each for pages and names. Component names are left out, they belong to the end of the build. Contains its failures
-    /// (logged once): what is not saved is built again.
+    /// (logged once): what did not get to disk can be taken back (<see cref="TryTakeNotSaved"/>).
     /// </summary>
     public void BeginSavePages(HandbookStoreLoad load, IReadOnlyList<HandbookUnsavedPage> unsaved)
         => BeginSave(() =>
         {
             DateTime now = DateTime.UtcNow;
-            var pages = new List<HandbookShardEntry>();
-            var names = new List<HandbookShardEntry>();
+            var pages = new List<(HandbookUnsavedPage Page, HandbookShardEntry Entry)>();
+            var names = new List<(HandbookUnsavedPage Page, HandbookShardEntry Entry)>();
             var built = new HashSet<string>(StringComparer.Ordinal);
             // From the last one: a page counts, not the name it had before.
             for (int i = unsaved.Count - 1; i >= 0; i--)
@@ -479,23 +498,35 @@ internal sealed class HandbookShardStore
                 {
                     continue;
                 }
-                (page.NameOnly ? names : pages).Add(new HandbookShardEntry(page.Entry with { Components = "" }, fingerprint, false, now));
+                (page.NameOnly ? names : pages).Add((page, new HandbookShardEntry(page.Entry with { Components = "" }, fingerprint, false, now)));
             }
-            lock (Gate)
+            try
             {
-                foreach ((HandbookPartialKind kind, List<HandbookShardEntry> entries) in new[] { (HandbookPartialKind.Pages, pages), (HandbookPartialKind.Names, names) })
+                lock (Gate)
                 {
-                    if (entries.Count == 0)
+                    foreach ((HandbookPartialKind kind, List<(HandbookUnsavedPage Page, HandbookShardEntry Entry)> entries) in new[] { (HandbookPartialKind.Pages, pages), (HandbookPartialKind.Names, names) })
                     {
-                        continue;
+                        if (entries.Count == 0)
+                        {
+                            continue;
+                        }
+                        var watch = Stopwatch.StartNew();
+                        int count = entries.Count;
+                        WriteState(load.Directory, load.Context.Hash, HandbookBuildState.Unfinished);
+                        string path = Path.Combine(load.Directory, HandbookPartialFormat.FileName(now, Interlocked.Increment(ref segments)));
+                        WriteFile(path, stream => HandbookPartialFormat.Write(stream, load.Context.Hash, kind, entries.ConvertAll(e => e.Entry)));
+                        entries.Clear();
+                        logger.VerboseDebug("[EvenBetterHandbook] handbook cache (build {0}, running): {1} {2} saved, {3} KB in {4} ms.", load.Build, count,
+                            kind == HandbookPartialKind.Names ? "names" : "item pages", new FileInfo(path).Length / 1024, watch.ElapsedMilliseconds);
                     }
-                    var watch = Stopwatch.StartNew();
-                    WriteState(load.Directory, load.Context.Hash, HandbookBuildState.Unfinished);
-                    string path = Path.Combine(load.Directory, HandbookPartialFormat.FileName(now, Interlocked.Increment(ref segments)));
-                    WriteFile(path, stream => HandbookPartialFormat.Write(stream, load.Context.Hash, kind, entries));
-                    logger.VerboseDebug("[EvenBetterHandbook] handbook cache (build {0}, running): {1} {2} saved, {3} KB in {4} ms.", load.Build, entries.Count,
-                        kind == HandbookPartialKind.Names ? "names" : "item pages", new FileInfo(path).Length / 1024, watch.ElapsedMilliseconds);
                 }
+                Volatile.Write(ref failedSaves, 0);
+            }
+            catch (Exception)
+            {
+                Interlocked.Increment(ref failedSaves);
+                notSaved.Enqueue((load.BuildId, pages.Concat(names).Select(p => p.Page).ToList()));
+                throw;
             }
         });
 
@@ -538,7 +569,7 @@ internal sealed class HandbookShardStore
             {
                 if (once.First("store-save-failed"))
                 {
-                    logger.Warning("[EvenBetterHandbook] saving the results of the running handbook build failed (if it is not finished in this session, the next one builds them again): {0}", ex);
+                    logger.Warning("[EvenBetterHandbook] saving the results of the running handbook build failed (it is tried again while the build runs; what is not saved when the world is left is built again): {0}", ex);
                 }
             }
             finally
@@ -1197,7 +1228,7 @@ internal sealed class HandbookShardStore
         }
         Touch(load.Directory);
         HandbookRebuildCounts rebuilds = HandbookShardChurn.CountRebuilds(plan, load.PlannedShards);
-        logger.Notification("[EvenBetterHandbook] handbook cache (build {0}{1}): context {2} ({3} kept), {4} shards loaded ({5} entries); {6} pages reused ({7} item pages made without their constructor: {8} texts healed when opened, {9} updated besides the text; {10} built by the constructor, {11} of their texts stale; {12} hidden by other mods' page list patches; {29} saved by an unfinished build); {13} item pages rebuilt ({14} fingerprint miss, {15} new); {16} pages without fingerprint (recipes, guides, other mods' pages: stored for the preview only); {17} item pages with an unstable page code left out; {18} reactivated, {19} deactivated, {20} pruned; {21} shards written ({22:N0} KB), {23} unchanged, {24} deleted, {25} failed in {26} ms; fingerprints {27} ms ({28} stacks, {29} failed).",
+        logger.Notification("[EvenBetterHandbook] handbook cache (build {0}{1}): context {2} ({3} kept), {4} shards loaded ({5} entries); {6} pages reused ({7} item pages made without their constructor: {8} texts healed when opened, {9} updated besides the text; {10} built by the constructor, {11} of their texts stale; {12} hidden by other mods' page list patches; {30} saved by an unfinished build); {13} item pages rebuilt ({14} fingerprint miss, {15} new); {16} pages without fingerprint (recipes, guides, other mods' pages: stored for the preview only); {17} item pages with an unstable page code left out; {18} reactivated, {19} deactivated, {20} pruned; {21} shards written ({22:N0} KB), {23} unchanged, {24} deleted, {25} failed in {26} ms; fingerprints {27} ms ({28} stacks, {29} failed).",
             load.Build, snapshot.Full ? ", full rebuild" : "", load.Context.DirectoryName, load.ContextCount, load.Shards.Count, load.ShardEntryCount,
             plan.ReuseCount, factoryReused, healed, factoryUpdated, constructedReused, stale, plan.HiddenCount, rebuilds.ItemPages,
             rebuilds.FingerprintMiss, rebuilds.New, rebuilds.WithoutFingerprint, unstable, plan.ReactivatedCount, plan.DeactivatedCount,

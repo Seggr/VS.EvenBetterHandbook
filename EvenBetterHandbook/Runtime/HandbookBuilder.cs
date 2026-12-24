@@ -376,6 +376,18 @@ internal sealed class HandbookBuilder : IDisposable
         return taken;
     }
 
+    /// <summary>
+    /// Takes back what a save of build <paramref name="buildId"/> did not get to disk, before what was finished since: it goes with the next
+    /// save. Dropped when that build does not run any more or its pages went to the cache writer. Main thread.
+    /// </summary>
+    public void KeepAgain(long buildId, IReadOnlyList<HandbookUnsavedPage> notSaved)
+    {
+        if (!disposed && buildId == Plan.BuildId && storeLoad is not null)
+        {
+            unsaved.InsertRange(0, notSaved);
+        }
+    }
+
     /// <summary>Item pages made from the cache whose texts were found stale when opened, this session (<see cref="HealOnCompose"/>).</summary>
     public int HealCount { get; private set; }
 
@@ -554,7 +566,7 @@ internal sealed class HandbookBuilder : IDisposable
         logger.Notification("[EvenBetterHandbook] handbook cache loaded: {0} item pages unchanged (searchable over the next frames, {1} rebuilt from scratch) and {2} other pages ({3} live already), fingerprints in {4} ms, shards read in {5} ms, applied in {6} ms, {7} ms after build {8} started.",
             cachedStubs.Count, load.Plan.RebuildCount, hidden.Count, skipped + (others.Count - hidden.Count), load.Stacks.ElapsedMs, load.ReadMs, applyMs,
             SinceBuildStartMs, Plan.Builds);
-        HandbookLoadTimings.SetCache(HandbookLoadTimings.CacheWarm);
+        HandbookLoadTimings.SetCache(load.GoesOn ? HandbookLoadTimings.CacheResumed : HandbookLoadTimings.CacheWarm);
         HandbookLoadTimings.Metric(Plan.Builds, "cacheApplied", SinceBuildStartMs, cachedStubs.Count + hidden.Count);
         Revision++;
         return true;

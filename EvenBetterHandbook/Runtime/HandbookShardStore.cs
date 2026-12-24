@@ -138,7 +138,7 @@ internal sealed class HandbookShardStore
     private HandbookStoreLoad? loaded;
     private readonly object publishGate = new();
     private CancellationTokenSource? loadCancel; // under publishGate
-    private long loadingBuild; // the build whose load runs (0: none)
+    private int loading; // loads that run, cancelled ones too
     private long missedBuild; // the last build whose load ended without a result
 
     public HandbookShardStore(ILogger logger, HandbookOnceLog once, string? root = null)
@@ -168,7 +168,7 @@ internal sealed class HandbookShardStore
             CancelLoad();
             loadCancel = cancel;
         }
-        Interlocked.Exchange(ref loadingBuild, buildId);
+        Interlocked.Increment(ref loading);
         long started = Stopwatch.GetTimestamp();
         Task before = Tail;
         Task.Run(() =>
@@ -200,7 +200,7 @@ internal sealed class HandbookShardStore
             }
             finally
             {
-                Interlocked.CompareExchange(ref loadingBuild, 0, buildId);
+                Interlocked.Decrement(ref loading);
             }
         });
     }
@@ -230,10 +230,10 @@ internal sealed class HandbookShardStore
     /// <summary>Whether the load of build <paramref name="buildId"/> ended without a result (nothing will arrive for it).</summary>
     public bool LoadMissed(long buildId) => buildId != 0 && Interlocked.Read(ref missedBuild) == buildId;
 
-    /// <summary>Whether the load of build <paramref name="buildId"/> still runs or its result waits for <see cref="TakeLoaded"/>.</summary>
-    public bool IsLoading(long buildId)
-        // The running flag first: the background thread publishes the result before it clears the flag.
-        => buildId != 0 && (Interlocked.Read(ref loadingBuild) == buildId || Volatile.Read(ref loaded)?.BuildId == buildId);
+    /// <summary>Whether a load still runs, of whatever build (a cancelled one takes a moment to end), or a result waits for
+    /// <see cref="TakeLoaded"/>.</summary>
+    // The running count first: the background thread publishes the result before it counts itself out.
+    public bool IsLoading => Volatile.Read(ref loading) > 0 || Volatile.Read(ref loaded) is not null;
 
     private HandbookStoreLoad? Load(long buildId, int build, ItemStack[] stacks, HandbookFingerprinter fingerprinter, HandbookContextKey context,
         bool preview, long started, Task writesBefore, CancellationToken cancel)
@@ -256,7 +256,11 @@ internal sealed class HandbookShardStore
         }
 
         // The writes queued before this load (the last build's cache write, heals) go first: the shards are read as they wrote them.
-        WaitQuietly(writesBefore);
+        WaitQuietly(writesBefore, cancel);
+        if (cancel.IsCancellationRequested)
+        {
+            return null;
+        }
         var readWatch = Stopwatch.StartNew();
         string directory = Path.Combine(root, context.DirectoryName);
         var shards = new List<HandbookShard>();
@@ -699,12 +703,13 @@ internal sealed class HandbookShardStore
         }
     }
 
-    /// <summary>Waits for <paramref name="task"/> (a queued write: it contains its failures); never throws.</summary>
-    private static void WaitQuietly(Task task)
+    /// <summary>Waits for <paramref name="task"/> (a queued write: it contains its failures) or until cancelled; never throws. No time limit: the
+    /// log says when the page index waits long because of it.</summary>
+    private static void WaitQuietly(Task task, CancellationToken cancel)
     {
         try
         {
-            task.Wait();
+            task.Wait(cancel);
         }
         catch (Exception)
         {

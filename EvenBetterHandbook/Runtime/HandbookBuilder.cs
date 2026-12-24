@@ -304,8 +304,8 @@ internal sealed class HandbookBuilder : IDisposable
     /// </summary>
     public System.Func<bool>? HoldRecipes { get; set; }
 
-    /// <summary>Whether the handbook cache load of the current build still runs: it goes through every handbook stack, also after the build
-    /// gave up waiting for it.</summary>
+    /// <summary>Whether a handbook cache load still runs, of this build or a cancelled one of the build before: it goes through every handbook
+    /// stack, also after the build gave up waiting for it.</summary>
     public System.Func<bool>? StoreLoading { get; set; }
 
     /// <summary>Whether no worker of a build goes through the handbook's stacks, so that the main thread may ask them what writes to shared

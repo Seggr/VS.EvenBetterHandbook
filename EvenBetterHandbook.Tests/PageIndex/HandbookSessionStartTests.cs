@@ -156,9 +156,9 @@ public sealed class HandbookSessionStartTests : HandbookTestWorld
     {
         Start();
         object store = AccessTools.Field(typeof(ModRuntime.HandbookSession), "store").GetValue(session)!;
-        var loading = AccessTools.Field(store.GetType(), "loadingBuild");
+        var loading = AccessTools.Field(store.GetType(), "loading");
         Assert.True(session.Builder.IsQuiet);
-        loading.SetValue(store, session.Builder.Plan.BuildId);
+        loading.SetValue(store, 1);
         session.Builder.ExpectStore();
         Assert.True(SpinWait.SpinUntil(() => IndexStage == "Asking", 30_000));
         now = Started + 2 * Limit;
@@ -170,8 +170,42 @@ public sealed class HandbookSessionStartTests : HandbookTestWorld
         }
         Assert.Equal("Asking", IndexStage);
         Assert.True(RecipesStarted);
-        loading.SetValue(store, 0L);
+        loading.SetValue(store, 0);
         FramesUntil(() => session.PageIndex!.IsReady, "the index is not ready");
+    }
+
+    [Fact]
+    public void ACacheLoadThatCannotStartCancelsTheOldOneAndIsQuietOnlyWhenThatEnded()
+    {
+        session.Builder.StartBuild(Array.Empty<GuiHandbookPage>(), all);
+        object store = AccessTools.Field(typeof(ModRuntime.HandbookSession), "store").GetValue(session)!;
+        var loading = AccessTools.Field(store.GetType(), "loading");
+        using var old = new CancellationTokenSource();
+        AccessTools.Field(store.GetType(), "loadCancel").SetValue(store, old);
+        loading.SetValue(store, 1);
+        // A rebuild, and what the load needs from the game cannot be read.
+        session.Builder.StartBuild(Array.Empty<GuiHandbookPage>(), all);
+        var answers = ((GameStub)(object)capi).Answers;
+        var world = answers["get_World"];
+        answers["get_World"] = _ => throw new InvalidOperationException("no world");
+        AccessTools.Method(typeof(ModRuntime.HandbookSession), "BeginStoreLoad").Invoke(session, [all, false]);
+        answers["get_World"] = world;
+        Assert.Contains("could not be looked up", Assert.Single(log));
+        Assert.True(old.IsCancellationRequested);
+        Assert.False(session.Builder.IsQuiet);
+        loading.SetValue(store, 0);
+        Assert.True(session.Builder.IsQuiet);
+    }
+
+    [Fact]
+    public void ACancelledCacheLoadDoesNotWaitForAWrite()
+    {
+        var never = new System.Threading.Tasks.TaskCompletionSource();
+        var wait = AccessTools.Method(typeof(ModRuntime.HandbookShardStore), "WaitQuietly");
+        using var cancel = new CancellationTokenSource();
+        var waiting = System.Threading.Tasks.Task.Run(() => wait.Invoke(null, [never.Task, cancel.Token]));
+        cancel.Cancel();
+        Assert.True(SpinWait.SpinUntil(() => waiting.IsCompletedSuccessfully, 10_000));
     }
 
     [Fact]

@@ -65,7 +65,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         {
             HandbookShardStore shardStore = new(logger, once);
             store = shardStore;
-            Builder.StoreLoading = () => shardStore.IsLoading(Builder.Plan.BuildId);
+            Builder.StoreLoading = () => shardStore.IsLoading;
             // DES-0003 step 2: the recipe ingredient cache lives in the handbook cache's context directory.
             Builder.ValstacksWriter = shardStore.BeginWriteValstacks;
             // DES-0003 step 4: the recipe component cache lives there too.
@@ -167,6 +167,8 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         {
             return;
         }
+        // The last build's load, also when this one cannot start.
+        store.CancelLoad();
         try
         {
             var fingerprinter = HandbookFingerprinter.Capture(capi, logger, once);
@@ -674,7 +676,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             }
             if (Builder.StoreLoad is not { } load)
             {
-                if (store.IsLoading(plan.BuildId))
+                if (store.IsLoading)
                 {
                     return;
                 }

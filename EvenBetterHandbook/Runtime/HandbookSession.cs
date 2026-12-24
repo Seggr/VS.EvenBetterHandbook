@@ -79,6 +79,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             Builder.ComponentsReader = shardStore.ReadComponents;
             Builder.ComponentsWriter = shardStore.BeginWriteComponents;
         }
+        Pages.BeforeItemPage = Builder.EnsurePieRecipes;
         frameBudgetTicks = (long)(config.FrameBudgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
         PageIndex = config.UsePageIndex ? new PageIndexService(capi, logger, once, config) : null;
         Builder.HoldRecipes = () => PageIndex?.WantsQuiet == true;
@@ -852,6 +853,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
                 Builder.HealChecks, Builder.HealCount);
         }
         Builder.Dispose();
+        RandomPiePatch.Forget();
         // The plain window is closed above; the runtime closes an open presenter first and disposes the pages once nothing shows them.
         try
         {

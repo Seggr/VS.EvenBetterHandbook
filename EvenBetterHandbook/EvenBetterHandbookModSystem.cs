@@ -199,6 +199,7 @@ public sealed class EvenBetterHandbookModSystem : ModSystem
             ItemStackPageHealPatch.OnUnpatched();
             PageOpenTimings.OnUnpatched();
             PageBuilderPatches.OnUnpatched();
+            RandomPiePatch.OnUnpatched();
             harmony = null;
         }
         base.Dispose();

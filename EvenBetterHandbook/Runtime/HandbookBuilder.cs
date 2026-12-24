@@ -643,6 +643,7 @@ internal sealed class HandbookBuilder : IDisposable
         acaPrefilled = 0;
         unsaved.Clear();
         recipesFailed = false;
+        pieRecipesFailed = false;
         resumedPages = 0;
         resumedNames = 0;
         ingredientCounts = default;
@@ -1270,10 +1271,43 @@ internal sealed class HandbookBuilder : IDisposable
         }
     }
 
+    /// <summary>
+    /// Makes sure the pie recipes are in the ObjectCache before an item page is composed: the game's page goes through them without looking
+    /// whether they are there, and until the recipe stage they are not. Takes them from the recipe worker when it has them already, else
+    /// makes them now, once (about a second in a very large game); the worker then uses these. Main thread. Never throws.
+    /// </summary>
+    public void EnsurePieRecipes()
+    {
+        if (disposed || pieRecipesFailed || ObjectCacheUtil.TryGet<CookingRecipe[]>(capi, VanillaHandbook.PieRecipesKey) is not null
+            || VanillaHandbook.AllStacks(capi) is not { } all)
+        {
+            return;
+        }
+        try
+        {
+            CookingRecipe[] pies = recipeQueue.TryPeek(out HandbookRecipeStage.Message? first) && first.BuildId == Plan.BuildId
+                && first is HandbookRecipeStage.PieRecipes { Created: true, Error: null } ready ? ready.Recipes : HandbookRecipeStage.MakePies(capi, all);
+            lock (capi.ObjectCache)
+            {
+                ObjectCacheUtil.GetOrCreate(capi, VanillaHandbook.PieRecipesKey, () => pies);
+            }
+        }
+        catch (Exception ex)
+        {
+            pieRecipesFailed = true;
+            logger.Warning("[EvenBetterHandbook] the pie recipes could not be made for a page opened before the recipes are built: {0}", ex);
+        }
+    }
+
+    // Making the pie recipes for a page failed in this build: not tried at every page.
+    private bool pieRecipesFailed;
+
     /// <summary>The recipe worker ended: logs and measures it. Main thread.</summary>
     private void FinishRecipes(HandbookRecipeStage.Finished finished)
     {
         recipeFinished = true;
+        // Every recipe has its ObjectCache entry now.
+        RandomPiePatch.Forget();
         if (finished.Error is { } error)
         {
             recipesFailed = true;

@@ -173,7 +173,7 @@ internal sealed class HandbookRecipeStage
                 Exception? error = null;
                 try
                 {
-                    pies = BlockPie.GetHandbookRecipes(capi, input.AllStacks)?.ToArray() ?? Array.Empty<CookingRecipe>();
+                    pies = MakePies(capi, input.AllStacks);
                 }
                 catch (Exception ex)
                 {
@@ -306,6 +306,31 @@ internal sealed class HandbookRecipeStage
             progress?.Save(force: true);
             stats.AcaMs = Ms(Stopwatch.GetTimestamp() - started);
         }
+    }
+
+    /// <summary>
+    /// Vanilla's pie recipes over <paramref name="all"/>, with their ingredients resolved as the matching does (it does it again). Pages may go
+    /// through them before they are matched, and resolving changes what an ingredient takes: it drops the attributes of the handbook stack it was made from. A page
+    /// must not show a pie for an item that the matched ingredients do not take. Any thread. Throws what the game's method throws.
+    /// </summary>
+    internal static CookingRecipe[] MakePies(ICoreClientAPI capi, ItemStack[] all)
+    {
+        CookingRecipe[] pies = BlockPie.GetHandbookRecipes(capi, all)?.ToArray() ?? Array.Empty<CookingRecipe>();
+        foreach (CookingRecipe? pie in pies)
+        {
+            try
+            {
+                foreach (CookingRecipeIngredient ingredient in pie?.Ingredients ?? Array.Empty<CookingRecipeIngredient>())
+                {
+                    VanillaHandbook.ResolveIngredient?.Invoke(ingredient, capi.World, ResolveSource);
+                }
+            }
+            catch (Exception)
+            {
+                // The matching of this recipe fails the same way and reports it.
+            }
+        }
+        return pies;
     }
 
     /// <summary>

@@ -66,6 +66,9 @@ public sealed class HandbookSessionStartTests : HandbookTestWorld
     {
         indexMayRead.Set();
         session.Dispose();
+        // The recipe worker looks at the game's own classes: not while the next test patches them.
+        var working = AccessTools.Field(typeof(ModRuntime.HandbookBuilder), "backgroundWork");
+        SpinWait.SpinUntil(() => (int)working.GetValue(session.Builder)! == 0, 30_000);
         GamePaths.DataPath = dataPath;
         base.Dispose();
     }

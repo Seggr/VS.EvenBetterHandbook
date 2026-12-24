@@ -98,12 +98,17 @@ public abstract class HandbookTestWorld : IDisposable
         harmony.UnpatchAll("evenbetterhandbook");
         Patches.OnUnpatched();
         FluxTag.SetValue(null, fluxTag);
-        // A worker of an ended page index may still be writing.
-        for (var watch = Stopwatch.StartNew(); Directory.Exists(root); Thread.Sleep(20))
+        Delete(root);
+    }
+
+    /// <summary>Deletes a test's folder: a worker of an ended page index may still be writing there.</summary>
+    internal static void Delete(string folder)
+    {
+        for (var watch = Stopwatch.StartNew(); Directory.Exists(folder); Thread.Sleep(20))
         {
             try
             {
-                Directory.Delete(root, recursive: true);
+                Directory.Delete(folder, recursive: true);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && watch.ElapsedMilliseconds < 10_000)
             {

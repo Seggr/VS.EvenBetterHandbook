@@ -41,13 +41,7 @@ public sealed class PageIndexServiceTests : IDisposable
         }));
     }
 
-    public void Dispose()
-    {
-        if (Directory.Exists(root))
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
+    public void Dispose() => HandbookTestWorld.Delete(root);
 
     /// <summary>A fuel whose stacks burn cooler than the item itself says.</summary>
     private sealed class DampItem : Item

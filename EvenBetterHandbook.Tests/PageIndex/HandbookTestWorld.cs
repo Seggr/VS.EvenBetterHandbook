@@ -37,6 +37,7 @@ public abstract class HandbookTestWorld : IDisposable
     protected readonly List<ItemStack> stacks = new();
     protected readonly List<GridRecipe> recipes = new();
     protected readonly RecipeRegistrySystem registry = new();
+    protected readonly List<EntityProperties> creatures = new();
     protected readonly ICoreClientAPI capi;
     protected readonly IClientWorldAccessor world;
     protected readonly Dictionary<string, object> cache = new() { ["handbookpierecipes"] = Array.Empty<CookingRecipe>() };
@@ -83,7 +84,7 @@ public abstract class HandbookTestWorld : IDisposable
             a => collectibles.OfType<Block>().FirstOrDefault(b => b.Code.Equals(a[0] as AssetLocation ?? new AssetLocation(a[0]!.ToString()!)))));
         ICoreClientAPI? api = null;
         world = GameStub.Make<IClientWorldAccessor>(("get_Collectibles", _ => collectibles), ("get_GridRecipes", _ => recipes),
-            ("get_FastSearchRecipesByIngredient", _ => byIngredient), ("get_FrameProfiler", _ => profiler), ("get_Api", _ => api), ("get_Rand", _ => random), ("get_Calendar", _ => calendar), ("get_EntityTypes", _ => new List<EntityProperties>()), ("get_Logger", _ => logger),
+            ("get_FastSearchRecipesByIngredient", _ => byIngredient), ("get_FrameProfiler", _ => profiler), ("get_Api", _ => api), ("get_Rand", _ => random), ("get_Calendar", _ => calendar), ("get_EntityTypes", _ => creatures), ("get_Logger", _ => logger),
             ("get_Player", _ => player), ("get_BlockAccessor", _ => blocks), ("get_Items", _ => collectibles.OfType<Item>().ToList()), ("get_Blocks", _ => collectibles.OfType<Block>().ToList()),
             ("GetItem", a => a[0] is AssetLocation code ? collectibles.OfType<Item>().FirstOrDefault(i => i.Code.Equals(code)) : collectibles[(int)a[0]! - 1] as Item),
             ("GetBlock", a => a[0] is AssetLocation code ? collectibles.OfType<Block>().FirstOrDefault(b => b.Code.Equals(code)) : collectibles[(int)a[0]! - 1] as Block));
@@ -180,7 +181,7 @@ public abstract class HandbookTestWorld : IDisposable
         service.Begin(all, 1, 0);
         for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000 && (mayWarn || log.Count == 0);)
         {
-            service.Step(Stopwatch.Frequency / 1000, idle: true);
+            service.Step(Stopwatch.Frequency / 1000, quiet: true);
             Thread.Sleep(1);
         }
         if (!mayWarn)

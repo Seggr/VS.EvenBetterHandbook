@@ -73,6 +73,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         }
         frameBudgetTicks = (long)(config.FrameBudgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
         PageIndex = config.UsePageIndex ? new PageIndexService(capi, logger, once, config) : null;
+        Builder.HoldRecipes = () => PageIndex?.WantsQuiet == true;
     }
 
     /// <summary>Knows which stacks and recipes an item's page needs (config <c>UsePageIndex</c>), or null when switched off.</summary>
@@ -532,10 +533,12 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             // The load failed (logged): the item pages need not wait for it.
             Builder.StoreMissed();
         }
-        long stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        Builder.Step();
-        // What the build left of the frame's budget.
-        PageIndex?.Step(frameBudgetTicks - (System.Diagnostics.Stopwatch.GetTimestamp() - stepStarted), idle: Builder.Plan.Stage == HandbookBuildStage.Done);
+        // The page index first: it needs a second or so of the main thread in all, the build minutes, and pages opened meanwhile are slow
+        // without it.
+        if (PageIndex?.Step(frameBudgetTicks, quiet: Builder.IsQuiet) != true)
+        {
+            Builder.Step();
+        }
         if (HandbookLoadTimings.Waiting)
         {
             ReportLoadTimings();

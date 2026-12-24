@@ -139,7 +139,7 @@ public sealed class PageIndexServiceTests : IDisposable
             var watch = Stopwatch.StartNew();
             while (!service.IsReady && watch.ElapsedMilliseconds < 30_000 && warnings.Count == 0)
             {
-                service.Step(Stopwatch.Frequency / 1000, idle: true);
+                service.Step(Stopwatch.Frequency / 1000, quiet: true);
                 Thread.Sleep(1);
             }
             Assert.Empty(warnings);
@@ -236,7 +236,7 @@ public sealed class PageIndexServiceTests : IDisposable
     {
         for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000; Thread.Sleep(1))
         {
-            service.Step(Stopwatch.Frequency / 1000, idle: true);
+            service.Step(Stopwatch.Frequency / 1000, quiet: true);
         }
         Assert.True(service.IsReady);
     }
@@ -382,7 +382,7 @@ public sealed class PageIndexServiceTests : IDisposable
         again.Begin(world.Stacks, 1, 0);
         for (var watch = Stopwatch.StartNew(); !again.IsReady && watch.ElapsedMilliseconds < 30_000; Thread.Sleep(1))
         {
-            again.Step(Stopwatch.Frequency / 1000, idle: true);
+            again.Step(Stopwatch.Frequency / 1000, quiet: true);
         }
         Assert.Equal(8, again.Counts!.Recomputed);
         Assert.Contains("is made again", Assert.Single(warnings));
@@ -402,7 +402,7 @@ public sealed class PageIndexServiceTests : IDisposable
             service.Begin(world.Stacks, 1, 0);
             for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000; Thread.Sleep(1))
             {
-                service.Step(Stopwatch.Frequency / 1000, idle: true);
+                service.Step(Stopwatch.Frequency / 1000, quiet: true);
             }
             Assert.Contains("othermod:badore (Smashed)", Assert.Single(warnings));
             // Unknown, so it is on every page.
@@ -413,16 +413,70 @@ public sealed class PageIndexServiceTests : IDisposable
         using (var service = new Game.PageIndexService(world.Api, logger, new ModCore.HandbookOnceLog(), new ModCore.HandbookConfig(), root))
         {
             service.Begin(world.Stacks, 1, 0);
-            // The handbook's pages are not built yet.
+            // The handbook's build goes through its stacks meanwhile.
             for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000; Thread.Sleep(1))
             {
-                service.Step(Stopwatch.Frequency / 1000, idle: false);
+                service.Step(Stopwatch.Frequency / 1000, quiet: false);
             }
             Assert.True(service.IsReady);
             Assert.Equal(0, service.Counts!.Recomputed);
             Assert.Contains("othermod:badore", Codes(service.StacksFor(world.Stacks, world.Stack("game:flour"))));
         }
         Assert.Empty(warnings);
+    }
+
+    /// <summary>Steps without a quiet moment until the worker has read what is saved. False: the index got ready.</summary>
+    private static bool WaitForQuestions(Game.PageIndexService service)
+    {
+        int asking = 0;
+        for (var watch = Stopwatch.StartNew(); !service.IsReady && asking < 20 && watch.ElapsedMilliseconds < 30_000; Thread.Sleep(1))
+        {
+            Assert.False(service.Step(Stopwatch.Frequency, quiet: false));
+            // Reading a few files does not take this long.
+            asking = watch.ElapsedMilliseconds > 1000 ? asking + 1 : 0;
+        }
+        return !service.IsReady;
+    }
+
+    [Fact]
+    public void AColdIndexIsReadyLongBeforeTheHandbookIsBuilt()
+    {
+        World world = MakeWorld();
+        using var service = new Game.PageIndexService(world.Api, logger, new ModCore.HandbookOnceLog(), new ModCore.HandbookConfig(), root);
+        Assert.False(service.WantsQuiet);
+        service.Begin(world.Stacks, 1, 0);
+        // From the start: a worker that began now would have to end first.
+        Assert.True(service.WantsQuiet);
+        // While a worker goes through the stacks it only waits.
+        Assert.True(WaitForQuestions(service));
+        Assert.True(service.WantsQuiet);
+        // It never hears of the build being done: a quiet moment is enough, and it says when it used the frame.
+        int frames = 0;
+        for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000; Thread.Sleep(1))
+        {
+            frames += service.Step(0, quiet: true) ? 1 : 0;
+        }
+        Assert.True(service.IsReady);
+        Assert.InRange(frames, 8, 9);
+        Assert.False(service.WantsQuiet);
+        Assert.False(service.Step(Stopwatch.Frequency, quiet: true));
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
+    public void AWarmIndexWaitsForNothing()
+    {
+        Load(MakeWorld()).Dispose();
+        World world = MakeWorld();
+        using var service = new Game.PageIndexService(world.Api, logger, new ModCore.HandbookOnceLog(), new ModCore.HandbookConfig(), root);
+        service.Begin(world.Stacks, 1, 0);
+        for (var watch = Stopwatch.StartNew(); !service.IsReady && watch.ElapsedMilliseconds < 30_000; Thread.Sleep(1))
+        {
+            service.Step(Stopwatch.Frequency / 1000, quiet: false);
+        }
+        Assert.True(service.IsReady);
+        Assert.False(service.WantsQuiet);
+        Assert.Equal(0, service.Counts!.Recomputed);
     }
 
     [Fact]
@@ -434,7 +488,7 @@ public sealed class PageIndexServiceTests : IDisposable
         // One question a frame: leave when some items were asked, but not all.
         for (var watch = Stopwatch.StartNew(); world.Questions < 10 && watch.ElapsedMilliseconds < 30_000;)
         {
-            service.Step(0, idle: true);
+            service.Step(0, quiet: true);
             Thread.Sleep(1);
         }
         service.Dispose();

@@ -298,6 +298,17 @@ internal sealed class HandbookBuilder : IDisposable
     /// <summary>Whether a handbook cache load is expected for the current build and has not arrived (the item pages wait for it).</summary>
     public bool StorePending => storePending;
 
+    /// <summary>
+    /// Asked before the recipe worker starts: true, and it waits (at most <see cref="StoreWaitLimitMs"/> after the build started). That worker
+    /// goes through every handbook stack, for minutes in a large game without a cache.
+    /// </summary>
+    public System.Func<bool>? HoldRecipes { get; set; }
+
+    /// <summary>Whether no worker of a build goes through the handbook's stacks, so that the main thread may ask them what writes to shared
+    /// objects of the game. Main thread.</summary>
+    public bool IsQuiet => Plan.Stage == HandbookBuildStage.Done
+        || (Volatile.Read(ref backgroundWork) == 0 && (!recipeStarted || recipeFinished) && !(storePending && SinceBuildStartMs < StoreWaitLimitMs));
+
     /// <summary>A handbook cache load was started for the current build: its item pages wait for it (main thread).</summary>
     public void ExpectStore() => storePending = !disposed;
 
@@ -899,6 +910,11 @@ internal sealed class HandbookBuilder : IDisposable
         if (storePending && SinceBuildStartMs < StoreWaitLimitMs)
         {
             // The recipe worker uses the handbook cache load (the stacks' fingerprints and the stored ingredient matches).
+            return false;
+        }
+        if (HoldRecipes?.Invoke() == true && SinceBuildStartMs < StoreWaitLimitMs)
+        {
+            // The page index reads the stacks on the main thread first: a few seconds after a change of the mods, nothing otherwise.
             return false;
         }
         StartRecipes();

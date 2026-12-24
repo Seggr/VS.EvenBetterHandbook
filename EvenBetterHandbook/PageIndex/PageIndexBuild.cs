@@ -125,6 +125,7 @@ internal sealed class PageIndexBuild
     private int[] itemOfStack = Array.Empty<int>();
     private PageFactsCache? cache;
     private readonly List<int> missing = new();
+    private volatile bool factsKnown;
     private PageRecipe[] recipes = Array.Empty<PageRecipe>();
     private readonly List<PageFormingRecipe> formed = new();
     private readonly HashSet<string> smithed = new(StringComparer.Ordinal);
@@ -173,11 +174,17 @@ internal sealed class PageIndexBuild
     /// <summary>Whether <see cref="Ask"/> has something to do.</summary>
     public bool HasQuestions => missing.Count > 0 || grouped.Active;
 
-    /// <summary>Whether the facts of some items were not saved (reading them can wait until the pages are built).</summary>
-    public bool HasMissingFacts => missing.Count > 0;
+    /// <summary>Whether <see cref="Restore"/> knows by now which facts were not saved.</summary>
+    public bool FactsKnown => factsKnown;
+
+    /// <summary>Whether there are items left whose facts were not saved. Only once <see cref="FactsKnown"/>.</summary>
+    public bool HasMissingFacts => nextMissing < missing.Count;
 
     /// <summary>Time <see cref="Restore"/> took.</summary>
     public long RestoreMs { get; private set; }
+
+    /// <summary>What it was spent on, for the log.</summary>
+    public string RestoreParts { get; private set; } = "";
 
     /// <summary>Main thread time <see cref="Ask"/> took.</summary>
     public long AskMs { get; private set; }
@@ -197,10 +204,18 @@ internal sealed class PageIndexBuild
     public void Restore()
     {
         long started = Stopwatch.GetTimestamp();
+        long mark = started;
+        void Part(string name)
+        {
+            RestoreParts += (RestoreParts.Length == 0 ? "" : ", ") + name + " " + Ms(mark);
+            mark = Stopwatch.GetTimestamp();
+        }
         var review = new PageCodeReview(codes);
         var hasher = new PageFactHasher(capi.World, codes, HandbookTagTable.Create(capi.CollectibleTagRegistry));
         GroupStacks();
+        Part("start");
         Fingerprint(review, hasher);
+        Part("items");
 
         var owners = keys.Select(PageKey.Owner).ToHashSet(StringComparer.Ordinal);
         store.Clean(owners);
@@ -218,12 +233,14 @@ internal sealed class PageIndexBuild
                 missing.Add(i);
             }
         }
+        factsKnown = true;
+        Part("disk");
         if (missing.Count is > 0 and <= 1000)
         {
             logger.VerboseDebug("Page index: Facts not on disk: {0}{1}.", string.Join(", ", missing.Take(NamedItems).Select(i => keys[i])),
                 missing.Count > NamedItems ? " and " + (missing.Count - NamedItems) + " more" : "");
         }
-        ReadRecipes(review, hasher);
+        ReadRecipes(review, hasher, Part);
         createdByUnknown = review.CreatedByUnknown;
         if (!review.MatchingUnknown && !review.CraftingUnknown)
         {
@@ -239,6 +256,7 @@ internal sealed class PageIndexBuild
         cookingUnknown = review.CookingUnknown;
         overridePatches = review.OverridePatches;
         Report(review);
+        Part("crafting");
         RestoreMs = Ms(started);
     }
 
@@ -338,7 +356,7 @@ internal sealed class PageIndexBuild
     private readonly record struct IngredientKey(EnumItemClass Type, string? Code, string Allowed, string Skip, EnumRecipeMatchType Matching,
         ComplexTagCondition<TagSet> Tags);
 
-    private void ReadRecipes(PageCodeReview review, PageFactHasher hasher)
+    private void ReadRecipes(PageCodeReview review, PageFactHasher hasher, Action<string> part)
     {
         var numbers = new Dictionary<IngredientKey, int>();
         var byHash = new Dictionary<ulong, int>();
@@ -413,6 +431,7 @@ internal sealed class PageIndexBuild
             }
         }
 
+        part("recipes");
         var items = new PageMatchItem[keys.Length];
         for (int i = 0; i < items.Length; i++)
         {
@@ -428,6 +447,7 @@ internal sealed class PageIndexBuild
         // Bare stacks do: what fits a wildcard or a tag depends on the code and the tags only (CraftingRecipeIngredient, VS 1.22.7).
         matches = PageIngredients.Match(matching, items, ingredients, store.LoadTable(tableName),
             (item, ingredient) => askable[ingredient].SatisfiesAsIngredient(new ItemStack(stacksOf[item][0].Collectible), checkStackSize: false), cancel);
+        part("ingredients");
         int unmatched = matches.Matches.Count(m => m is null);
         if (unmatched > 0 && once.First("page-index-ingredients"))
         {

@@ -150,27 +150,36 @@ internal sealed class PageIndexService : IDisposable
     }
 
     /// <summary>
-    /// The main thread's share, once per frame: at most <paramref name="budgetTicks"/> <see cref="Stopwatch"/> ticks, but one question.
-    /// <paramref name="idle"/>: the handbook's pages are built (reading facts waits for that).
+    /// Whether facts are missing, or nobody knows yet, and the main thread did not read them so far: no worker should start on the handbook's
+    /// stacks meanwhile (<see cref="HandbookBuilder.HoldRecipes"/>). False as soon as everything was found on disk.
     /// </summary>
-    public void Step(long budgetTicks, bool idle)
+    public bool WantsQuiet => run is { Work: { } work, Stage: Stage.Restoring or Stage.Asking } && (!work.FactsKnown || work.HasMissingFacts);
+
+    /// <summary>
+    /// The main thread's share, once per frame: at most <paramref name="budgetTicks"/> <see cref="Stopwatch"/> ticks, but one question. True:
+    /// it asked something, so the frame has had its share.
+    /// </summary>
+    /// <param name="budgetTicks">The time it may take.</param>
+    /// <param name="quiet">No worker of the handbook's build goes through its stacks (<see cref="HandbookBuilder.IsQuiet"/>): reading facts
+    /// waits for that. It does not wait for the pages, which take minutes.</param>
+    public bool Step(long budgetTicks, bool quiet)
     {
         if (run is not { } current)
         {
-            return;
+            return false;
         }
         try
         {
             switch (current.Stage)
             {
-                case Stage.Asking when idle || !current.Work!.HasMissingFacts:
+                case Stage.Asking when quiet || !current.Work!.HasMissingFacts:
                     if (current.Work!.Ask(Stopwatch.GetTimestamp() + budgetTicks))
                     {
                         HandbookLoadTimings.Metric(current.Build, "pageIndexGather", current.SinceBuild, null, current.Work.AskMs);
                         current.Stage = Stage.Finishing;
                         Work(current, () => Finish(current));
                     }
-                    break;
+                    return true;
                 case Stage.Finished:
                     run = null;
                     Take(current);
@@ -185,6 +194,7 @@ internal sealed class PageIndexService : IDisposable
         {
             Disable(ex);
         }
+        return false;
     }
 
     /// <summary>Worker: the maps, then (the index may be used already) the files.</summary>
@@ -195,9 +205,9 @@ internal sealed class PageIndexService : IDisposable
         HandbookLoadTimings.PageIndex(current.Build, current.SinceBuild, work.Counts);
         HandbookLoadTimings.Metric(current.Build, "pageIndexReady", current.SinceBuild, work.Counts.Items, work.MapsMs.Recipes + work.MapsMs.Model);
         HandbookPageIndexCounts counts = work.Counts;
-        logger.Notification("Page index: Ready {0} ms after it was started: facts of {1} items from disk, {2} read from the game ({3} ms); {4} ingredients from disk, {5} matched; of {6} handbook stacks {7} are on every page, {8} of them because something about them is not known. Restoring took {9} ms, the maps {10} ms for recipes and {11} ms for items.",
+        logger.Notification("Page index: Ready {0} ms after it was started: facts of {1} items from disk, {2} read from the game ({3} ms); {4} ingredients from disk, {5} matched; of {6} handbook stacks {7} are on every page, {8} of them because something about them is not known. Restoring took {9} ms ({12}), the maps {10} ms for recipes and {11} ms for items.",
             current.ElapsedMs, counts.Restored, counts.Recomputed, work.AskMs, counts.Ingredients - counts.Matched, counts.Matched, counts.Stacks,
-            counts.AlwaysStacks, counts.UnknownStacks, work.RestoreMs, work.MapsMs.Recipes, work.MapsMs.Model);
+            counts.AlwaysStacks, counts.UnknownStacks, work.RestoreMs, work.MapsMs.Recipes, work.MapsMs.Model, work.RestoreParts);
         current.Stage = Stage.Finished;
         work.Save();
         HandbookLoadTimings.Metric(current.Build, "pageIndexSave", current.SinceBuild, null, work.SaveMs);

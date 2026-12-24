@@ -8,6 +8,9 @@
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- The page index tests patch game methods that ran often just before. If the runtime finishes recompiling such a method right after
+         Harmony patched it, the patch is lost (4 of 400 in a measurement, none without tiering): tests failed now and then. -->
+    <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
 
   <ItemGroup>

@@ -33,6 +33,8 @@ public sealed class PageOpenTimingsTests : HandbookTestWorld
         }
         public override PageText GetPageText() => default;
 
+        // Inlined into the test, the patches would not be reached.
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public override void ComposePage(GuiComposer detailViewGui, ElementBounds textBounds, ItemStack[] allstacks, ActionConsumable<string> openDetailPageFor)
         {
             Assert.True(IsBuilding);

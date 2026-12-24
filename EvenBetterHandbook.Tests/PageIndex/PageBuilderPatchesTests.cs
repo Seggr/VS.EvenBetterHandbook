@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Reflection.Emit;
 using HarmonyLib;
 using Vintagestory.API.Client;
@@ -23,7 +24,10 @@ public sealed class HarmonyPatchCollection
     public const string Name = "Harmony patches";
 }
 
-/// <summary>A page builder with the shape of the game's: the same method and parameter names, sections that note what they were given.</summary>
+/// <summary>
+/// A page builder with the shape of the game's: the same method and parameter names, sections that note what they were given. Never inlined:
+/// methods this small would be, into callers that ran often enough, and patches made after that would not be reached.
+/// </summary>
 public class StandInBuilder
 {
     /// <summary>Every list a section worked with, in order: <c>section: length</c>.</summary>
@@ -33,6 +37,7 @@ public class StandInBuilder
     public Action<ItemStack[]>? During;
     public ItemStack[]? LastList;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public virtual string[] GetHandbookInfo(ItemSlot inSlot, ICoreClientAPI capi, ItemStack[] allStacks, ActionConsumable<string> openDetailPageFor)
     {
         ItemStack stack = inSlot.Itemstack!;
@@ -47,14 +52,18 @@ public class StandInBuilder
         return Seen.ToArray();
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     protected void addObtainedThroughInfo(ICoreClientAPI capi, ItemStack[] allStacks, ActionConsumable<string> openDetailPageFor, ItemStack stack)
         => Seen.Add("obtained: " + allStacks.Length);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     protected void addAlloyForInfo(ICoreClientAPI capi, ItemStack stack, List<ItemStack> fuels) => Seen.Add("alloy");
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     protected void addIngredientForInfo(ICoreClientAPI capi, ItemStack[] allStacks, ActionConsumable<string> openDetailPageFor, ItemStack stack, List<ItemStack> fuels)
         => Seen.Add("ingredient: " + allStacks.Length);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     protected void addCreatedByInfo(ICoreClientAPI capi, ItemStack[] allStacks, ActionConsumable<string> openDetailPageFor, ItemStack stack, List<ItemStack> fuels)
     {
         Seen.Add("created: " + allStacks.Length);
@@ -72,8 +81,10 @@ public class StandInBuilder
 /// <summary>The same with a section that reads the recipes twice.</summary>
 public class OddBuilder
 {
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public virtual int GetHandbookInfo(ItemSlot inSlot, ICoreClientAPI capi, ItemStack[] allStacks) => addCreatedByInfo(capi, allStacks, inSlot.Itemstack!);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     protected int addCreatedByInfo(ICoreClientAPI capi, ItemStack[] allStacks, ItemStack stack)
         => capi.World.GridRecipes.Count + capi.World.GridRecipes.Count + allStacks.Length;
 }

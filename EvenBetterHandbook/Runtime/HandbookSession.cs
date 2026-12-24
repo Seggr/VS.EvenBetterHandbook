@@ -445,9 +445,9 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         return list;
     }
 
-    /// <summary>A registered label: <c>"@langkey"</c> translated (<see cref="HandbookCustomCodes.Label"/>), blank: the code.</summary>
+    /// <summary>A registered label: <c>"@langkey"</c> translated, in English where the language has no text (<see cref="HandbookCustomCodes.Label"/>), blank: the code.</summary>
     public static string CustomLabel(string? raw, string code)
-        => HandbookCustomCodes.Label(raw, key => Lang.HasTranslation(key) ? Lang.Get(key) : null, code);
+        => HandbookCustomCodes.Label(raw, key => Lang.GetIfExists(key), code);
 
     /// <summary>The label of the mod category of <paramref name="modId"/>: <c>"Mod: {name}"</c> (name: <see cref="ModName"/>, else the id).</summary>
     public string ModCategoryLabel(string modId) => ModLabel(ModName(modId) is { Length: > 0 } name ? name : modId);
@@ -467,11 +467,11 @@ internal sealed class HandbookSession : IRenderer, IDisposable
 
     private static string ModLabel(string name) => Lang.Get(HandbookModCategories.LabelLangKey, name);
 
-    /// <summary>The localized name of a creative tab code (vanilla <c>tabname-{code}</c>), else the code.</summary>
+    /// <summary>The localized name of a creative tab code (vanilla <c>tabname-{code}</c>; in English where the language has none), else the code.</summary>
     public static string TabName(string code)
     {
         string key = HandbookItemCategories.TabNameLangPrefix + code;
-        return Lang.HasTranslation(key) ? Lang.Get(key) : code;
+        return Lang.GetIfExists(key) ?? code;
     }
 
     /// <summary>The hits whose page exists now (at most <paramref name="limit"/>) and how many there are.</summary>

@@ -198,7 +198,7 @@ public static class HandbookApi
         var result = new (string? Code, string Label, float GapBefore)[tabs.Count];
         for (int i = 0; i < tabs.Count; i++)
         {
-            result[i] = (tabs[i].CategoryCode, Lang.Get(tabs[i].LangKey), tabs[i].GapBefore);
+            result[i] = (tabs[i].CategoryCode, HandbookText.Tab(tabs[i].LangKey), tabs[i].GapBefore);
         }
         return result;
     }

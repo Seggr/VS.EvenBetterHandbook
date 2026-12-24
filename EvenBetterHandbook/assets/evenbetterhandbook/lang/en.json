@@ -14,6 +14,7 @@
   "status-components": "Indexing components…",
   "status-indexing-components": "Indexing components… {0} / {1}",
   "result-count": "{0} pages",
+  "result-count-one": "1 page",
   "unavailable": "EvenBetterHandbook: the handbook is not available right now (see client-main.log).",
   "command-reload-desc": "Reload handbook pages (add 'full' to build every page again without the handbook cache; 'verifyrecipes' checks the recipe ingredient cache against a full matching instead, see the log)",
   "command-verify-started": "Recipe cache verification started in the background; the result goes to the client log",
@@ -54,5 +55,15 @@
   "category-all": "All categories",
   "category-mod": "Mod: {0}",
   "search-options": "Search options",
-  "search-placeholder-scoped": "Search: {0}"
+  "search-placeholder-scoped": "Search: {0}",
+  "handbook-title": "Survival Handbook",
+  "pause-game": "Pause game",
+  "close-handbook": "Close Handbook",
+  "overview": "Overview",
+  "close": "Close",
+  "search-placeholder": "Search...",
+  "tab-tutorials": "Tutorials",
+  "tab-everything": "Everything",
+  "tab-guide": "Guides",
+  "tab-stack": "Blocks and Items"
 }

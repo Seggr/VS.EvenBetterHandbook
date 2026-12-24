@@ -146,7 +146,9 @@ internal sealed class PlainHandbookDialog : GuiDialog
 
     public override bool CaptureAllInputs() => false;
 
-    public string DialogTitle => Lang.Get("Survival Handbook");
+    public string DialogTitle => HandbookText.Game("Survival Handbook", "handbook-title");
+
+    private static string PauseText => HandbookText.Game("Pause game", "pause-game");
 
     private bool ShowsPause => capi.IsSinglePlayer && !capi.OpenedToLan;
 
@@ -224,7 +226,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
             guiTabs[i] = new VanillaTab
             {
                 DataInt = i,
-                Name = Lang.Get(tabs[i].LangKey),
+                Name = HandbookText.Tab(tabs[i].LangKey),
                 // One contiguous column: vanilla's group gap before "Everything" (HandbookTab.GapBefore, 20 SCREEN pixels: the tabs
                 // add PaddingTop unscaled) is left out here; the tabs sit inside the window, not hanging off its left edge as in vanilla.
                 PaddingTop = 0,
@@ -253,7 +255,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
             {
                 widest = Math.Max(widest, tabFont.GetTextExtents(tab.Name ?? "").Width);
             }
-            double pause = ShowsPause ? SwitchFont().GetTextExtents(Lang.Get("Pause game")).Width : 0;
+            double pause = ShowsPause ? SwitchFont().GetTextExtents(PauseText).Width : 0;
             return HandbookLayout.NavColumnWidth(widest, pause, scale);
         }
         catch (Exception ex)
@@ -324,7 +326,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
         composer.AddDynamicText(TitleStatus(), titleStatusFont, B(titleStatusText), TitleStatusKey);
         if (ShowsPause)
         {
-            composer.AddToggleButton(Lang.Get("Pause game"), SwitchFont(), OnTogglePause, B(g.Pause), PauseKey);
+            composer.AddToggleButton(PauseText, SwitchFont(), OnTogglePause, B(g.Pause), PauseKey);
         }
         return composer;
     }
@@ -386,7 +388,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
             .EndClip()
             .AddVerticalScrollbar(OnOverviewScroll, B(g.ListScrollbar), ScrollbarKey)
             .AddSmallButton(Lang.Get("general-back"), OnBack, B(g.Back), EnumButtonStyle.Normal, BackKey)
-            .AddSmallButton(Lang.Get("Close Handbook"), OnCloseButton, B(g.CloseHandbook))
+            .AddSmallButton(HandbookText.Game("Close Handbook", "close-handbook"), OnCloseButton, B(g.CloseHandbook))
             .EndChildElements()
             .Compose();
         overview = composer;
@@ -551,7 +553,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
     }
 
     private string SearchPlaceholder() => ActiveScope == HandbookSearchScopes.All
-        ? Lang.Get("Search...")
+        ? HandbookText.Game("Search...", "search-placeholder")
         : HandbookText.L("search-placeholder-scoped", ScopeLabel(ActiveScope));
 
     /// <summary>
@@ -760,8 +762,8 @@ internal sealed class PlainHandbookDialog : GuiDialog
         composer.EndClip()
             .AddVerticalScrollbar(OnDetailScroll, B(g.PageScrollbar), ScrollbarKey)
             .AddSmallButton(Lang.Get("general-back"), OnBack, B(g.Back))
-            .AddSmallButton(Lang.Get("handbook-overview"), OnOverviewButton, B(g.Overview))
-            .AddSmallButton(Lang.Get("general-close"), OnCloseButton, B(g.Close))
+            .AddSmallButton(HandbookText.Game("handbook-overview", "overview"), OnOverviewButton, B(g.Overview))
+            .AddSmallButton(HandbookText.Game("general-close", "close"), OnCloseButton, B(g.Close))
             .EndChildElements()
             .Compose();
         detail = composer;
@@ -842,7 +844,7 @@ internal sealed class PlainHandbookDialog : GuiDialog
         {
             return;
         }
-        overview.GetDynamicText(CountKey)?.SetNewText(HandbookText.L("result-count", resultTotal));
+        overview.GetDynamicText(CountKey)?.SetNewText(HandbookText.ResultCount(resultTotal));
         if (overview.GetFlatList(ListKey) is not { } list)
         {
             return;

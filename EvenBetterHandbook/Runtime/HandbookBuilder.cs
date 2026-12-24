@@ -1291,8 +1291,8 @@ internal sealed class HandbookBuilder : IDisposable
     // Waiting for them for a page failed in this build: not tried at every page.
     private bool pieWaitFailed;
 
-    /// <summary>How long an opened page waits for the pie recipes at most (ms); they take a second or two in a large game.</summary>
-    private const int PieWaitLimitMs = 10_000;
+    /// <summary>How long an opened page waits for the pie recipes at most (ms); they take a second or two in a large game. Settable for tests.</summary>
+    internal int PieWaitLimitMs { get; set; } = 10_000;
 
     /// <summary>
     /// The pie recipes over <paramref name="all"/>: those in the ObjectCache, or the ones being made since the build started; starts to make them
@@ -1333,9 +1333,18 @@ internal sealed class HandbookBuilder : IDisposable
     /// </summary>
     public void EnsurePieRecipes()
     {
-        if (disposed || pieWaitFailed || ObjectCacheUtil.TryGet<CookingRecipe[]>(capi, VanillaHandbook.PieRecipesKey) is not null
+        if (disposed || ObjectCacheUtil.TryGet<CookingRecipe[]>(capi, VanillaHandbook.PieRecipesKey) is not null
             || VanillaHandbook.AllStacks(capi) is not { } all)
         {
+            return;
+        }
+        if (pieWaitFailed)
+        {
+            // They may be done since, and no frame of the build puts them in place when it has settled after an error.
+            if (ReferenceEquals(pieSource?.All, all))
+            {
+                PlacePieRecipes();
+            }
             return;
         }
         try

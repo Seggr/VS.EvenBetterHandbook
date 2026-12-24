@@ -496,6 +496,37 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
     }
 
     [Fact]
+    public void PieRecipesThatComeAfterTheWaitEndedAreTakenByTheNextPage()
+    {
+        cache.Remove("handbookpierecipes");
+        PatchList(nameof(Listing));
+        mayMake.Reset();
+        ModRuntime.HandbookSession session = Session();
+        try
+        {
+            session.Builder.PieWaitLimitMs = 0;
+            session.Builder.StartBuild([], all);
+            session.Builder.EnsurePieRecipes();
+            session.Builder.EnsurePieRecipes();
+            Assert.Contains("the pie recipes are not there", Assert.Single(log));
+            Assert.False(cache.ContainsKey("handbookpierecipes"));
+
+            // No frame of the build comes any more.
+            mayMake.Set();
+            Assert.True(SpinWait.SpinUntil(() => Of<ModRuntime.HandbookPieRecipes>(session, "pieSource").IsDone, 30_000));
+            Assert.False(cache.ContainsKey("handbookpierecipes"));
+            session.Builder.EnsurePieRecipes();
+            Assert.Equal(3, ((CookingRecipe[])cache["handbookpierecipes"]).Length);
+            Assert.Equal(1, listed);
+            Assert.Single(log);
+        }
+        finally
+        {
+            End(session);
+        }
+    }
+
+    [Fact]
     public void OnlyStacksThatBelongIntoPiesAreCopiedAndGiveTheSameRecipes()
     {
         ItemStack[] copies = ModRuntime.HandbookPieRecipes.Copies(all);

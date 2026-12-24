@@ -168,6 +168,53 @@ public sealed class PageGameTests
         Assert.Equal(3, new[] { perish, none, Hash(item) }.Distinct().Count());
     }
 
+    /// <summary>Other mods write into the behaviours after they read their JSON.</summary>
+    [Fact]
+    public void WhatAModWritesIntoABehaviourChangesTheFingerprint()
+    {
+        Item item = Known(new Item(), "game:thing");
+        var squeezable = new CollectibleBehaviorSqueezable(item);
+        var processable = new CollectibleBehaviorGroundStoredProcessable(item);
+        item.CollectibleBehaviors = new CollectibleBehavior[] { squeezable, processable };
+        var hashes = new List<ulong> { Hash(item) };
+        void Changed(Action change)
+        {
+            change();
+            hashes.Add(Hash(item));
+        }
+
+        Changed(() => squeezable.ReturnStacks = new[] { Output("game:rind") });
+        Changed(() => squeezable.ReturnStacks![0].Code = new AssetLocation("game:peel"));
+        Changed(() => squeezable.SqueezedLiquid = Known(new Item(), "game:juice"));
+        Changed(() => processable.ProcessedStacks = new[] { new BlockDropItemStack { Type = EnumItemClass.Item, Code = new AssetLocation("game:seeds") } });
+        Changed(() => processable.ProcessedStacks![0].Code = new AssetLocation("game:husk"));
+        Changed(() => processable.RemainingItem = Output("game:stalk"));
+        Changed(() => processable.RemainingItem = null);
+        // The last one is as it was before the last but one.
+        Assert.Equal(hashes[^3], hashes[^1]);
+        Assert.Equal(hashes.Count - 1, hashes.Distinct().Count());
+    }
+
+    [Fact]
+    public void WhatAModWritesIntoADisplayOrAFruitTreeChangesTheFingerprint()
+    {
+        Block shelf = Known(new Block(), "game:shelf");
+        var display = new BlockBehaviorDisplay(shelf) { PlacementSurfaces = new[] { new PlacementSurface { DisplayCategory = "shelf" } } };
+        shelf.BlockBehaviors = new BlockBehavior[] { display };
+        ulong before = Hash(shelf);
+        display.PlacementSurfaces[0].DisplayCategory = "table";
+        Assert.NotEqual(before, Hash(shelf));
+
+        BlockFruitTreeBranch tree = Known(new BlockFruitTreeBranch(), "game:branch");
+        FruitTreeTypeProperties Fruit(string code) => new() { FruitStacks = new[] { new BlockDropItemStack { Type = EnumItemClass.Item, Code = new AssetLocation(code) } } };
+        tree.TypeProps = new() { ["pear"] = Fruit("game:pear"), ["apple"] = Fruit("game:apple") };
+        before = Hash(tree);
+        tree.TypeProps = new() { ["apple"] = Fruit("game:apple"), ["pear"] = Fruit("game:pear") };
+        Assert.Equal(before, Hash(tree));
+        tree.TypeProps["pear"] = Fruit("game:quince");
+        Assert.NotEqual(before, Hash(tree));
+    }
+
     [Fact]
     public void TheClassTheCodeAndTheStacksChangeTheFingerprint()
     {
@@ -266,7 +313,7 @@ public sealed class PageGameTests
         Assert.Equal(GoldenItem, Hash(item).ToString("x16"));
     }
 
-    private const string GoldenItem = "e756f68319b62fcc";
+    private const string GoldenItem = "10d619ba46b5fe32";
 
     /// <summary>What crafting reads of an output, a returned stack or an ingredient: durability, spoiling, tags.</summary>
     public static readonly TheoryData<string, string> CraftingInputs = new()
@@ -401,7 +448,7 @@ public sealed class PageGameTests
     public static readonly TheoryData<Type> KnownDrops = new()
     {
         typeof(BlockVines), typeof(BlockBed), typeof(BlockFenceGate), typeof(BlockTroughDoubleBlock), typeof(BlockSimpleCoating),
-        typeof(BlockBloomery), typeof(BlockFullCoating), typeof(BlockMetalPartPile), typeof(BlockSkep), typeof(BlockSmeltedContainer), typeof(BlockWateringCan),
+        typeof(BlockFenceGateRoughHewn), typeof(BlockGroundAndSideAttachable), typeof(BlockHangingLichen), typeof(BlockBloomery), typeof(BlockFullCoating), typeof(BlockMetalPartPile), typeof(BlockSkep), typeof(BlockSmeltedContainer), typeof(BlockWateringCan),
     };
 
     [Theory]
@@ -551,6 +598,72 @@ public sealed class PageGameTests
         Assert.Null(Game.PageReviewedMods.Others(Game.PageReviewedMods.Versions.Select(m => ((string?)m.Key, (string?)m.Value)).Append(("game", "1.22.7")).Append((null, null))));
         Assert.Equal("attributerenderinglibrary 3.3.0 (reviewed: 3.2.0), dairyplus ? (reviewed: 2.0.0)",
             Game.PageReviewedMods.Others([("dairyplus", null), ("someothermod", "9.9.9"), ("attributerenderinglibrary", "3.3.0"), ("ltocookingplus", "0.0.10")]));
+    }
+
+    /// <summary>
+    /// A reviewed patch that changes no fact was read in one version of its mod: facts read with that version are not used with another one.
+    /// </summary>
+    [Theory]
+    [InlineData("VindheimNutrition.MushroomProcessing", "Grinding")]
+    [InlineData("AttributeRenderingLibrary.HarmonyPatches.Properties.CollectibleObject_GetGrindingProperties_Patch", "Postfix")]
+    public void AnotherVersionOfAModWithAReviewedPatchChangesTheFingerprint(string type, string patch)
+    {
+        Item item = Known(new Item(), "game:thing");
+        ulong without = Hash(item);
+        MethodInfo method = AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.GetGrindingProperties));
+        var harmony = new Harmony("ebh-tests-page-index");
+        ulong With(Type mod)
+        {
+            harmony.Patch(method, postfix: new HarmonyMethod(mod, patch));
+            try
+            {
+                Assert.Equal(PageUnknown.None, UnknownOf(item));
+                Assert.Equal(Hash(item), Hash(item));
+                return Hash(item);
+            }
+            finally
+            {
+                harmony.UnpatchAll("ebh-tests-page-index");
+            }
+        }
+
+        Type one = TestMods.Compile("reviewedmod", type, staticMethod: patch), two = TestMods.Compile("reviewedmod", type, staticMethod: patch);
+        ulong first = With(one), second = With(two);
+        Assert.Equal(3, new[] { without, first, second }.Distinct().Count());
+        Assert.Equal(first, With(one));
+    }
+
+    private sealed class ShapeBehavior(CollectibleObject item) : CollectibleBehavior(item), AttributeRenderingLibrary.IShapeTexturesFromAttributes;
+
+    private sealed class PropertiesBehavior(CollectibleObject item) : CollectibleBehavior(item), AttributeRenderingLibrary.IPropertiesSupplier;
+
+    [Fact]
+    public void AnItemIsUnknownWhenAModGivesItsPropertiesButNotWhenItGivesItsShape()
+    {
+        Item plain = Known(new Item(), "game:plain"), shape = Known(new Item(), "game:shape"), properties = Known(new Item(), "game:properties");
+        shape.CollectibleBehaviors = new CollectibleBehavior[] { new ShapeBehavior(shape) };
+        properties.CollectibleBehaviors = new CollectibleBehavior[] { new PropertiesBehavior(properties) };
+        var harmony = new Harmony("ebh-tests-page-index");
+        harmony.Patch(AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.GetGrindingProperties)),
+            postfix: new HarmonyMethod(typeof(AttributeRenderingLibrary.HarmonyPatches.Properties.CollectibleObject_GetGrindingProperties_Patch), "Postfix"));
+        try
+        {
+            Assert.Equal(PageUnknown.None, UnknownOf(plain));
+            Assert.Equal(PageUnknown.None, UnknownOf(shape));
+            Assert.Equal(PageUnknown.Ground, UnknownOf(properties));
+        }
+        finally
+        {
+            harmony.UnpatchAll("ebh-tests-page-index");
+        }
+    }
+
+    [Fact]
+    public void PisciculturesReviewedWayToFindABehaviourLeavesItsFishKnown()
+    {
+        Assert.Equal(PageUnknown.None, UnknownOf(Known(new Pisciculture.ItemPiscicultureCreature(), "game:creature-fish")));
+        Assert.Equal(PageUnknown.None, UnknownOf(Known(new Pisciculture.ItemPiscicultureFemale(), "game:fishraw")));
+        Assert.NotEqual(PageUnknown.None, UnknownOf(Known(new Pisciculture.ItemPiscicultureNew(), "game:new")));
     }
 
     [Fact]

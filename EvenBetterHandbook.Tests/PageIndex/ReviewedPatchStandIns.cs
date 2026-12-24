@@ -32,6 +32,53 @@ namespace CombatOverhaul.Integration
     }
 }
 
+namespace AttributeRenderingLibrary
+{
+    /// <summary>Gives a shape and textures only.</summary>
+    public interface IShapeTexturesFromAttributes
+    {
+    }
+
+    /// <summary>Gives the properties the facts come from.</summary>
+    public interface IPropertiesSupplier
+    {
+    }
+}
+
+namespace AttributeRenderingLibrary.HarmonyPatches.Properties
+{
+    internal static class CollectibleObject_GetGrindingProperties_Patch
+    {
+        public static void Postfix()
+        {
+        }
+    }
+}
+
+namespace Pisciculture
+{
+    /// <summary>Overrides what the mod's class of this name does.</summary>
+    public class ItemPiscicultureCreature : Item
+    {
+        protected override CollectibleBehavior GetBehavior(CollectibleBehavior[] fromList, System.Type type, bool withInheritance)
+            => base.GetBehavior(fromList, type, withInheritance);
+    }
+
+    /// <inheritdoc cref="ItemPiscicultureCreature"/>
+    public class ItemPiscicultureFemale : Item
+    {
+        protected override CollectibleBehavior GetBehavior(CollectibleBehavior[] fromList, System.Type type, bool withInheritance)
+            => base.GetBehavior(fromList, type, withInheritance);
+    }
+
+    /// <summary>A class of the mod nobody read.</summary>
+    public class ItemPiscicultureNew : Item
+    {
+        protected override CollectibleBehavior GetBehavior(CollectibleBehavior[] fromList, System.Type type, bool withInheritance)
+            => base.GetBehavior(fromList, type, withInheritance);
+    }
+}
+
 namespace VindheimNutrition
 {
     internal static class WildcraftProcessing

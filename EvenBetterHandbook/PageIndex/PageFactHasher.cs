@@ -19,7 +19,7 @@ namespace EvenBetterHandbook.PageIndex;
 internal sealed class PageFactHasher
 {
     /// <summary>Raise when <see cref="PageFactReader"/> or this class reads something else: every saved fact is then made anew.</summary>
-    public const int LogicVersion = 3;
+    public const int LogicVersion = 4;
 
     /// <summary>Raise when the hashes of the saved outputs (<see cref="RecipeHash"/>, <see cref="CraftingHash"/>) are made from something else, or
     /// <see cref="PageOutputs"/> remembers them by another rule: only they are made anew.</summary>
@@ -98,6 +98,11 @@ internal sealed class PageFactHasher
         {
             fp.Add(code);
         }
+        fp.Add(review.Reviewed.Count);
+        foreach (string code in review.Reviewed)
+        {
+            fp.Add(code);
+        }
 
         part?.Invoke("tags");
         fp.Add(tags.Set(collectible.Tags));
@@ -115,6 +120,7 @@ internal sealed class PageFactHasher
         }
         // Variants enter the code; the ore is read from the variant itself.
         fp.Add(collectible is ItemOre ? collectible.Variant?["ore"] : null);
+        AddLive(fp, collectible);
 
         part?.Invoke("drops");
         if (collectible is Block block)
@@ -154,6 +160,46 @@ internal sealed class PageFactHasher
         }
     }
 
+    /// <summary>What the facts take from the behaviours themselves: made from their JSON, which is hashed too, but other mods change it in
+    /// code afterwards.</summary>
+    private void AddLive(HandbookFingerprint fp, CollectibleObject collectible)
+    {
+        foreach (CollectibleBehavior behavior in Behaviors(collectible))
+        {
+            switch (behavior)
+            {
+                case CollectibleBehaviorSqueezable squeezable:
+                    fp.Add(squeezable.ReturnStacks?.Length ?? -1);
+                    foreach (JsonItemStack? returned in squeezable.ReturnStacks ?? Array.Empty<JsonItemStack>())
+                    {
+                        Add(fp, returned);
+                    }
+                    fp.Add(squeezable.SqueezedLiquid?.Code?.ToString());
+                    break;
+                case CollectibleBehaviorGroundStoredProcessable processable:
+                    Add(fp, processable.ProcessedStacks);
+                    Add(fp, processable.RemainingItem);
+                    break;
+                case BlockBehaviorDisplay display:
+                    fp.Add(display.PlacementSurfaces?.Length ?? -1);
+                    foreach (PlacementSurface? surface in display.PlacementSurfaces ?? Array.Empty<PlacementSurface>())
+                    {
+                        fp.Add(surface?.DisplayCategory);
+                    }
+                    break;
+            }
+        }
+        if (collectible is BlockFruitTreeBranch { TypeProps: { } trees })
+        {
+            fp.Add(trees.Count);
+            foreach ((string tree, FruitTreeTypeProperties? props) in trees.OrderBy(t => t.Key, StringComparer.Ordinal))
+            {
+                fp.Add(tree);
+                Add(fp, props?.FruitStacks);
+            }
+        }
+    }
+
     /// <summary>The hash of what decides which ingredients an item fits, besides its code.</summary>
     public ulong MatchHash(CollectibleObject collectible) => new HandbookFingerprint().Add(tags.Set(collectible.Tags)).GetHash();
 
@@ -189,7 +235,7 @@ internal sealed class PageFactHasher
                 fp.Add(itemHash(collectible)).Add(HandbookFingerprinter.Canonical(stack.Attributes));
             }
         }
-        var fp = new HandbookFingerprint().Add(recipe.GetType().FullName).Add(recipe.Name?.ToString()).Add(recipe.Width).Add(recipe.Height).Add(recipe.Shapeless)
+        var fp = new HandbookFingerprint().Add(codes.NameOf(recipe.GetType())).Add(recipe.Name?.ToString()).Add(recipe.Width).Add(recipe.Height).Add(recipe.Shapeless)
             .Add(recipe.AverageDurability).Add(recipe.CopyAttributesFrom).Add(string.Join('\n', recipe.MergeAttributesFrom ?? Array.Empty<string>()))
             .Add(recipe.Attributes?.ToString());
         AddStack(fp, recipe.Output?.Code, recipe.Output?.Type ?? EnumItemClass.Item, recipe.Output is { } output ? HandbookComponentScan.ResolvedField?.Invoke(output) : null);
@@ -201,7 +247,7 @@ internal sealed class PageFactHasher
             {
                 continue;
             }
-            fp.Add(ingredient.GetType().FullName).Add(IngredientHash(ingredient)).Add(ingredient.Quantity).Add(ingredient.Consume).Add(ingredient.IsTool).Add(ingredient.Id)
+            fp.Add(codes.NameOf(ingredient.GetType())).Add(IngredientHash(ingredient)).Add(ingredient.Quantity).Add(ingredient.Consume).Add(ingredient.IsTool).Add(ingredient.Id)
                 .Add(ingredient.RecipeAttributes?.ToString()).Add(HandbookFingerprinter.Canonical(ingredient.ResolvedAttributes)).Add(ingredient.ReturnedStack is not null);
             // By code: the ingredient's own stack may not be there yet.
             if (ingredient is { MatchingType: EnumRecipeMatchType.Exact, Code: { } code })
@@ -262,7 +308,7 @@ internal sealed class PageFactHasher
             var fp = new HandbookFingerprint();
             for (Type? t = type; t is not null && t != typeof(object); t = t.BaseType)
             {
-                fp.Add(t.FullName ?? t.Name).Add(PageCodeReview.IsGame(t.Assembly) ? null : codes.Of(t.Assembly));
+                fp.Add(codes.NameOf(t)).Add(PageCodeReview.IsGame(t.Assembly) ? null : codes.Of(t.Assembly));
             }
             types[type] = hash = fp.GetHash();
         }

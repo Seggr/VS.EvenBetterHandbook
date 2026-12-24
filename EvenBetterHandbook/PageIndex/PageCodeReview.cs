@@ -14,8 +14,10 @@ namespace EvenBetterHandbook.PageIndex;
 
 /// <summary>What the review of one item's code found.</summary>
 /// <param name="Unknown">What code nobody reviewed decides about it.</param>
-/// <param name="Codes">The identities of other mods' reviewed code that decides something about it (sorted): part of its fingerprint.</param>
-internal readonly record struct PageReviewResult(PageUnknown Unknown, IReadOnlyCollection<string> Codes);
+/// <param name="Codes">Other mods' reviewed patches that decide something about it (sorted): part of its fingerprint.</param>
+/// <param name="Reviewed">Every reviewed patch on the methods its facts come from (sorted): part of its fingerprint too. That a patch decides
+/// nothing about an item was read in one version of its mod; with another version the item is asked again.</param>
+internal readonly record struct PageReviewResult(PageUnknown Unknown, IReadOnlyCollection<string> Codes, IReadOnlyCollection<string> Reviewed);
 
 /// <summary>
 /// Decides what the page index may believe about an item (DES-0005 section 3 "Unknown facts"). A fact is known when the game's own code gives
@@ -257,14 +259,15 @@ internal sealed class PageCodeReview
 
     private sealed record Scoped(Effect Effect, PageUnknown Fact, string Code);
 
-    private sealed record TypeReview(PageUnknown Unknown, List<Scoped> Patches, List<string> Overrides);
+    private sealed record TypeReview(PageUnknown Unknown, List<Scoped> Patches, List<string> Overrides, IReadOnlyCollection<string> Reviewed);
 
     private readonly HandbookCodeIdentity codes;
     private readonly Dictionary<Type, TypeReview> types = new();
-    private readonly Dictionary<Type, bool> dressTypes = new();
+    private readonly Dictionary<Type, (bool Known, List<Scoped> Patches)> dressTypes = new();
     private readonly Dictionary<Type, bool> plainCrafting = new();
     private readonly Dictionary<MethodInfo, string> overridePatches = new();
     private readonly List<Scoped> helperPatches = new();
+    private readonly List<Scoped> rollingPatches = new();
     private readonly PageUnknown helperUnknown;
     private readonly bool juiceUnknown;
     private readonly bool distillationUnknown;
@@ -292,7 +295,7 @@ internal sealed class PageCodeReview
         MatchingUnknown = Matching.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
         CookingUnknown = Cooking.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
         CraftingUnknown = Crafting.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
-        rollingUnknown = Rolling.Count(m => Patches(m!, PageUnknown.Drops, new List<Scoped>()) != 0) > 0;
+        rollingUnknown = Rolling.Count(m => Patches(m!, PageUnknown.Drops, rollingPatches) != 0) > 0;
         CreatedByUnknown = PagePatchInfo.Of(CreatedBy!) is { } info
             && info.Transpilers.Concat(info.Prefixes).Concat(info.InnerPrefixes).Concat(info.InnerPostfixes).Where(IsForeign).Where(p => !ReviewedCreatedBy.Contains(NameOf(p)) && !ReviewedCreatedBy.Contains(TypeOf(p) + ".*"))
                 .Select(p => Note(p, CreatedBy!)).ToList().Count > 0;
@@ -400,10 +403,14 @@ internal sealed class PageCodeReview
             // What a random item can become is asked from its own class.
             unknown |= PageUnknown.Drops;
         }
-        if ((unknown & PageUnknown.Drops) == 0 && collectible is Block block && PageRolledDrops.ClassOf(block) is { } rolled
-            && (rollingUnknown || !PageRolledDrops.IsComplete(block, rolled)))
+        IReadOnlyCollection<string> reviewed = type.Reviewed;
+        if ((unknown & PageUnknown.Drops) == 0 && collectible is Block block && PageRolledDrops.ClassOf(block) is { } rolled)
         {
-            unknown |= PageUnknown.Drops;
+            reviewed = CodesOf(reviewed, rollingPatches);
+            if (rollingUnknown || !PageRolledDrops.IsComplete(block, rolled))
+            {
+                unknown |= PageUnknown.Drops;
+            }
         }
         SortedSet<string>? used = null;
         bool? rendering = null;
@@ -432,12 +439,18 @@ internal sealed class PageCodeReview
         {
             unknown |= PageUnknown.Tags;
         }
-        if (collectible.GetCollectibleInterface<IWearableStatsSupplier>() is { } wearable && !DressTypeKnown(wearable.GetType()))
+        if (collectible.GetCollectibleInterface<IWearableStatsSupplier>() is { } wearable)
         {
-            unknown |= PageUnknown.Dress;
+            (bool known, List<Scoped> patches) = DressType(wearable.GetType());
+            reviewed = CodesOf(reviewed, patches);
+            unknown |= known ? 0 : PageUnknown.Dress;
         }
-        return new PageReviewResult(unknown, used ?? (IReadOnlyCollection<string>)Array.Empty<string>());
+        return new PageReviewResult(unknown, used ?? (IReadOnlyCollection<string>)Array.Empty<string>(), reviewed);
     }
+
+    /// <summary><paramref name="codes"/> and those of <paramref name="patches"/>, sorted, each once.</summary>
+    private static IReadOnlyCollection<string> CodesOf(IReadOnlyCollection<string> codes, IReadOnlyCollection<Scoped> patches)
+        => patches.Count == 0 ? codes : new SortedSet<string>(codes.Concat(patches.Select(p => p.Code)), StringComparer.Ordinal);
 
     /// <summary>Whether <paramref name="collectible"/> compares stacks with code nobody reviewed.</summary>
     public bool EqualityUnknown(CollectibleObject collectible) => ((OfType(collectible.GetType()).Unknown | helperUnknown) & PageUnknown.Equality) != 0;
@@ -545,7 +558,7 @@ internal sealed class PageCodeReview
                 }
             }
         }
-        return types[type] = new TypeReview(unknown, patches, overrides);
+        return types[type] = new TypeReview(unknown, patches, overrides, CodesOf(CodesOf(Array.Empty<string>(), helperPatches), patches));
     }
 
     private static bool OverrideKnown(Type type, MethodInfo method, PageUnknown fact)
@@ -591,23 +604,25 @@ internal sealed class PageCodeReview
         return known;
     }
 
-    private bool DressTypeKnown(Type type)
+    /// <summary>Whether what <paramref name="type"/> says it is worn as is known, and the reviewed patches there.</summary>
+    private (bool Known, List<Scoped> Patches) DressType(Type type)
     {
-        if (!dressTypes.TryGetValue(type, out bool known))
+        if (!dressTypes.TryGetValue(type, out (bool Known, List<Scoped> Patches) dress))
         {
+            var patches = new List<Scoped>();
             MethodInfo? method = AccessTools.Method(type, nameof(IWearableStatsSupplier.GetDressType));
             if (method is not null)
             {
                 Watch(method);
             }
-            known = method?.DeclaringType is { } declaring && IsGame(declaring.Assembly) && Patches(method, PageUnknown.Dress, new List<Scoped>()) == 0;
+            bool known = method?.DeclaringType is { } declaring && IsGame(declaring.Assembly) && Patches(method, PageUnknown.Dress, patches) == 0;
             if (!known)
             {
                 unreviewedOverrides[(method?.DeclaringType ?? type).FullName + "::" + nameof(IWearableStatsSupplier.GetDressType)] = PageUnknown.Dress;
             }
-            dressTypes[type] = known;
+            dressTypes[type] = dress = (known, patches);
         }
-        return known;
+        return dress;
     }
 
     /// <summary>Sorts the other mods' patches on <paramref name="method"/>: reviewed ones into <paramref name="scoped"/>; returns <paramref name="fact"/> when there is any other.</summary>
@@ -625,9 +640,9 @@ internal sealed class PageCodeReview
                 Note(patch, method);
                 unknown |= fact;
             }
-            else if (effect != Effect.None)
+            else
             {
-                scoped.Add(new Scoped(effect, fact, codes.Of(patch.PatchMethod.DeclaringType!.Assembly)));
+                scoped.Add(new Scoped(effect, fact, method.Name + "@" + NameOf(patch) + "@" + codes.Of(patch.PatchMethod.DeclaringType!.Assembly)));
             }
         }
         return unknown;

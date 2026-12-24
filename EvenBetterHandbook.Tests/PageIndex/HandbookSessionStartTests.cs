@@ -174,6 +174,55 @@ public sealed class HandbookSessionStartTests : HandbookTestWorld
         FramesUntil(() => session.PageIndex!.IsReady, "the index is not ready");
     }
 
+    private ModCore.HandbookBuildStage BuildStage => session.Builder.Plan.Stage;
+
+    private bool RecipesFinished => (bool)AccessTools.Field(typeof(ModRuntime.HandbookBuilder), "recipeFinished").GetValue(session.Builder)!;
+
+    [Fact]
+    public void TheIndexAsksBetweenTheRecipesAndTheItemPagesWhenTheRecipesDidNotWait()
+    {
+        indexMayRead.Reset();
+        Start();
+        FramesUntil(() => Titled == all.Length, "the titles are not made");
+        now = Started + Limit;
+        FramesUntil(() => RecipesFinished, "the recipes do not end");
+        indexMayRead.Set();
+        FramesUntil(() => IndexStage != "Restoring", "the index restores forever");
+        for (int frame = 0; IndexStage == "Asking"; frame++)
+        {
+            Assert.True(frame < 10_000, "the index cannot ask");
+            Assert.Equal(ModCore.HandbookBuildStage.Recipes, BuildStage);
+            Frame();
+        }
+        FramesUntil(() => session.PageIndex!.IsReady && BuildStage != ModCore.HandbookBuildStage.Recipes, "the index is not ready or the build stands still");
+        Assert.Equal(all.Length, session.PageIndex!.Counts!.Recomputed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheItemPagesDoNotWaitForeverOrDuringACacheLoad(bool loading)
+    {
+        Start();
+        session.Builder.HoldRecipes = () => true;
+        session.Builder.StoreLoading = () => loading;
+        now = Started + Limit;
+        if (!loading)
+        {
+            FramesUntil(() => RecipesFinished, "the recipes do not end");
+            for (int frame = 0; frame < 20; frame++)
+            {
+                Frame();
+            }
+            Assert.Equal(ModCore.HandbookBuildStage.Recipes, BuildStage);
+            now += Limit - 1;
+            Frame();
+            Assert.Equal(ModCore.HandbookBuildStage.Recipes, BuildStage);
+            now++;
+        }
+        FramesUntil(() => BuildStage != ModCore.HandbookBuildStage.Titles && BuildStage != ModCore.HandbookBuildStage.Recipes, "the item pages do not start");
+    }
+
     [Fact]
     public void ACacheLoadThatCannotStartCancelsTheOldOneAndIsQuietOnlyWhenThatEnded()
     {

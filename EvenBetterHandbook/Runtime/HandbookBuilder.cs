@@ -89,6 +89,8 @@ internal sealed class HandbookBuilder : IDisposable
     private long recipeStartedMs;
     private int recipePages;
     private bool recipeStageEntered;
+    // When the recipes were done and the item pages began to wait for the page index (ms since the build started); null: not yet.
+    private long? itemPagesHeldMs;
     private int acaPrefilled;
     private (string Directory, ulong ContextHash)? valstacksTarget;
 
@@ -300,7 +302,8 @@ internal sealed class HandbookBuilder : IDisposable
 
     /// <summary>
     /// Asked before the recipe worker starts: true, and it waits (at most <see cref="StoreWaitLimitMs"/> after the build started). That worker
-    /// goes through every handbook stack, for minutes in a large game without a cache.
+    /// goes through every handbook stack, for minutes in a large game without a cache. Asked again before the item page worker starts, which
+    /// takes longer still (at most <see cref="StoreWaitLimitMs"/> after the recipes were done).
     /// </summary>
     public System.Func<bool>? HoldRecipes { get; set; }
 
@@ -597,6 +600,7 @@ internal sealed class HandbookBuilder : IDisposable
         recipeStartedMs = 0;
         recipePages = 0;
         recipeStageEntered = false;
+        itemPagesHeldMs = null;
         acaPrefilled = 0;
         valstacksTarget = null;
         Array.Clear(stageWork);
@@ -964,6 +968,12 @@ internal sealed class HandbookBuilder : IDisposable
                 logger.Notification("[EvenBetterHandbook] the handbook cache was not loaded {0} s after build {1} started; the item pages are built without waiting for it.",
                     StoreWaitLimitMs / 1000, Plan.Builds);
             }
+        }
+        if (HoldRecipes?.Invoke() == true && StoreLoading?.Invoke() != true && SinceBuildStartMs - (itemPagesHeldMs ??= SinceBuildStartMs) < StoreWaitLimitMs)
+        {
+            // The recipe worker did not wait for the page index any longer (TryStartRecipes): the index asks now, between the two workers. It
+            // could not while a cache load runs, so that is not waited for.
+            return;
         }
         batcher.Flush();
         HandbookLoadTimings.Metric(Plan.Builds, "recipes", SinceBuildStartMs, recipePages, SinceBuildStartMs - recipeStartedMs);

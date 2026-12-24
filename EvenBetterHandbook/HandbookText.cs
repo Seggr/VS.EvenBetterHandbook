@@ -34,7 +34,7 @@ internal static class HandbookText
     public static string ResultCount(int count) => count == 1 ? L("result-count-one") : L("result-count", count);
 
     /// <summary>The longest run without a space (characters) that fits the chat (700 at size 17) and a handbook page (500 at size 16).</summary>
-    private const int LongestRun = 24;
+    internal const int LongestRun = 24;
 
     /// <summary>
     /// Chinese has no spaces, and the game (1.22.7 <c>TextDrawUtil.Lineize</c>) loses characters when it has to cut a run that is wider than

@@ -13,7 +13,8 @@ public static class HandbookTextFit
     /// <summary>
     /// <paramref name="text"/> as one line no wider than <paramref name="maxWidth"/>: line breaks become spaces; when it is still too wide,
     /// the longest prefix (trailing white space trimmed) followed by <see cref="Ellipsis"/> that fits, or the empty string when not even
-    /// the ellipsis fits. The cut separates neither a surrogate pair nor a letter from its marks (Thai, Arabic, Vietnamese). <paramref name="measure"/> gives the width of a string (same unit as <paramref name="maxWidth"/>); it is called
+    /// the ellipsis fits. The cut separates neither a surrogate pair nor a letter from its marks (Thai, Arabic, Vietnamese).
+    /// <paramref name="measure"/> gives the width of a string (same unit as <paramref name="maxWidth"/>); it is called
     /// O(log length) times. Null text is empty; NaN or a negative width fits nothing.
     /// </summary>
     public static string Ellipsize(string? text, double maxWidth, Func<string, double> measure)

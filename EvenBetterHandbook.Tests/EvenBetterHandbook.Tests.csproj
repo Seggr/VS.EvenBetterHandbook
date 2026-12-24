@@ -81,6 +81,17 @@
       <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/Newtonsoft.Json.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/Newtonsoft.Json.dll</HintPath>
       <Private>true</Private>
     </Reference>
+    <!-- Localization/LangSourceScanner reads the mod's source with the game's own Roslyn. -->
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>$(VINTAGE_STORY)/Lib/Microsoft.CodeAnalysis.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/Microsoft.CodeAnalysis.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/Microsoft.CodeAnalysis.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>$(VINTAGE_STORY)/Lib/Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/Microsoft.CodeAnalysis.CSharp.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
     <Reference Include="protobuf-net">
       <HintPath>$(VINTAGE_STORY)/Lib/protobuf-net.dll</HintPath>
       <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/protobuf-net.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/protobuf-net.dll</HintPath>

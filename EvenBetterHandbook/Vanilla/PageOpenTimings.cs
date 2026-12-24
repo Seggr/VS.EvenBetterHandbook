@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Reflection;
 using EvenBetterHandbook.Core;
 using EvenBetterHandbook.PageIndex;
@@ -23,6 +24,8 @@ namespace EvenBetterHandbook.Vanilla;
 /// <item><c>GuiElementRichtext.CalcHeightAndPositions</c> / <c>Compose</c> of that page's rich text element within it: layout and
 /// drawing.</item>
 /// </list>
+/// A second line (<see cref="HandbookPagePartsLine"/>) tells which sections and whose code the build time went to, and why a page was built
+/// from full lists (<see cref="PagePartTimings"/>).
 /// Every window shows a page this way (EvenBetterHandbook's plain window, BetterUIX, vanilla's), so all of them are measured without a call
 /// from their code. Main thread, like all GUI code. A patch never throws into the game.
 /// </summary>
@@ -40,6 +43,12 @@ internal static class PageOpenTimings
         public bool Built;
         public double BuildMs, LayoutMs, DrawMs;
         public GuiElementRichtext? Element;
+
+        /// <summary>The handbook's stacks, as the page got them.</summary>
+        public readonly int? AllStacks = stacks;
+        public double? LinkMs;
+        public PageBuildUse? Use;
+        public IReadOnlyList<PageTimeEntry> Parts = [];
     }
 
     private static readonly HashSet<MethodBase> Covered = new();
@@ -88,7 +97,9 @@ internal static class PageOpenTimings
             harmony.Patch(compose, First(nameof(ComposePrefix)), Last(nameof(ComposePostfix)));
             harmony.Patch(layout, First(nameof(ElementPrefix)), Last(nameof(LayoutPostfix)));
             harmony.Patch(draw, First(nameof(ElementPrefix)), Last(nameof(DrawPostfix)));
-            logger.Notification("Page timings: On (mode {0}); one {1} line follows per opened handbook page.", mode, HandbookTimingFormat.PageTag);
+            PagePartTimings.Start(harmony, logger);
+            logger.Notification("Page timings: On (mode {0}); one {1} and one {2} line follow per opened handbook page.", mode, HandbookTimingFormat.PageTag,
+                HandbookPagePartsLine.Tag);
         }
         catch (Exception ex)
         {
@@ -124,6 +135,7 @@ internal static class PageOpenTimings
         {
             logger?.Warning("Page timings: Covering other mods' page classes failed; their pages are not measured: {0}", ex.Message);
         }
+        PagePartTimings.Cover();
     }
 
     /// <summary>EvenBetterHandbook unpatched its Harmony id: nothing is measured any more.</summary>
@@ -133,6 +145,7 @@ internal static class PageOpenTimings
         logger = null;
         open = null;
         Covered.Clear();
+        PagePartTimings.OnUnpatched();
     }
 
     /// <summary>Patches the <c>ComposePage</c> that pages of <paramref name="type"/> run, unless it is patched already.</summary>
@@ -164,7 +177,10 @@ internal static class PageOpenTimings
         if (__state)
         {
             PageBuilderPatches.Forget();
-            open = new Opening(__0!, __instance, __2?.Length);
+            double? link = PagePartTimings.TakeLink();
+            PagePartTimings.Cover();
+            open = new Opening(__0!, __instance, __2?.Length) { LinkMs = link };
+            PagePartTimings.Open();
         }
     }
 
@@ -173,9 +189,11 @@ internal static class PageOpenTimings
         if (__state && open is { } opening)
         {
             opening.BuildMs = Stopwatch.GetElapsedTime(opening.Started).TotalMilliseconds;
+            opening.Parts = PagePartTimings.Close();
             opening.Element = opening.Composer.LastAddedElement as GuiElementRichtext;
             opening.Built = true;
-            opening.Stacks = PageBuilderPatches.Last?.Stacks ?? opening.Stacks;
+            opening.Use = PageBuilderPatches.Last;
+            opening.Stacks = opening.Use?.Stacks ?? opening.Stacks;
         }
     }
 
@@ -194,6 +212,11 @@ internal static class PageOpenTimings
             double composeMs = Stopwatch.GetElapsedTime(__state).TotalMilliseconds;
             logger?.Notification("{0}", HandbookTimingFormat.PageOpen(mode, version, opening.Page.PageCode, opening.Page.GetType().Name, opening.BuildMs,
                 composeMs, opening.LayoutMs, opening.DrawMs, opening.Element?.Components?.Length, opening.Stacks));
+            PageBuildUse? use = opening.Use;
+            logger?.Notification("{0}", HandbookPagePartsLine.Format(opening.Page.PageCode, opening.BuildMs, opening.LinkMs,
+                new HandbookPageSources(opening.Stacks, opening.AllStacks, use?.StackReason.ToString(), use?.FullSectionMethods.Select(PageSectionProbe.NameOf).ToList(),
+                    use?.Recipes, use?.Recipes is null ? null : use.RecipeReason.ToString(), use?.Outputs, use?.Pies),
+                opening.Parts, Stopwatch.Frequency / 1000.0));
         }
         catch (Exception)
         {

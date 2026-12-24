@@ -87,7 +87,17 @@ internal sealed record MealPageMethods(MethodBase Page, IReadOnlyList<MethodBase
 /// <param name="RecipeReason">Why those were all.</param>
 /// <param name="FullSections">How many sections got the full stack list although the page did not.</param>
 internal sealed record PageBuildUse(int Stacks, PageFullListReason StackReason, int? Recipes = null, PageFullListReason RecipeReason = PageFullListReason.None,
-    int FullSections = 0);
+    int FullSections = 0)
+{
+    /// <summary>Those sections.</summary>
+    public IReadOnlyCollection<MethodBase> FullSectionMethods { get; init; } = Array.Empty<MethodBase>();
+
+    /// <summary>Where "Ingredient for" took the outputs of the grid recipes from, or why it asked every recipe; null when it did not ask.</summary>
+    public string? Outputs { get; init; }
+
+    /// <summary>How many pie recipes "Ingredient for" asked; null when it did not ask.</summary>
+    public int? Pies { get; init; }
+}
 
 /// <summary>
 /// Makes vanilla's item page builder use the page index (DES-0005 sections 5 and 6), under <see cref="EvenBetterHandbookModSystem.HarmonyId"/>:
@@ -100,7 +110,8 @@ internal sealed record PageBuildUse(int Stacks, PageFullListReason StackReason, 
 /// (<see cref="PagePatchReview"/>).</item>
 /// <item>A transpiler on <c>addCreatedByInfo</c> puts one call behind the one place that reads the game's grid recipes.</item>
 /// </list>
-/// "Ingredient for" and "Stored in" also get quicker ways to do what they do with long lists: see <c>PageUsesPatches.cs</c>.
+/// "Ingredient for" and "Stored in" also get quicker ways to do what they do with long lists: see <c>PageUsesPatches.cs</c>. The two sections
+/// that go through the creatures of the game do not read their JSON at every page: see <c>PageCreaturePatches.cs</c>.
 /// The game's meal and pie page (<c>GuiHandbookMealRecipePage.GetPageText</c>) gets the first three of these too, apart from the item
 /// pages': when one of the two cannot be patched the other still works.
 /// Lists are told apart by reference, so a call with any other list is left alone, and a page that was left by an exception cannot change
@@ -190,6 +201,7 @@ internal static partial class PageBuilderPatches
             return;
         }
         InstallUses(harmony, methods);
+        InstallCreatures(harmony);
         int before = applied.Count;
         try
         {
@@ -214,7 +226,8 @@ internal static partial class PageBuilderPatches
     public static void OnUnpatched()
     {
         applied.Clear();
-        Installed = RecipesFed = MealsInstalled = UsesInstalled = false;
+        Installed = RecipesFed = MealsInstalled = UsesInstalled = CreaturesFed = false;
+        food = null;
         logger = null;
         once = null;
         feed = null;
@@ -344,7 +357,7 @@ internal static partial class PageBuilderPatches
         }
         frame.Full = full;
         frame.Short = found;
-        return new PageBuildUse(found.Length, PageFullListReason.None, FullSections: limits.Sections.Count);
+        return new PageBuildUse(found.Length, PageFullListReason.None, FullSections: limits.Sections.Count) { FullSectionMethods = limits.Sections.ToArray() };
     }
 
     private static void PagePostfix(ref ItemStack[] allStacks, Frame? __state)

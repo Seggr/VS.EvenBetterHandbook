@@ -364,7 +364,9 @@ public sealed class PageBuilderPatchesTests : IDisposable
         Assert.Equal(new Game.PageBuildUse(2, Game.PageFullListReason.None, 2), Patches.Last);
         Patch("addCreatedByInfo", prefix: nameof(NoteNothing));
         Build();
-        Assert.Equal(new Game.PageBuildUse(2, Game.PageFullListReason.None, 6, Game.PageFullListReason.UnreviewedRecipePatch, 1), Patches.Last);
+        Assert.Equal("addCreatedByInfo", Assert.Single(Patches.Last!.FullSectionMethods).Name);
+        Assert.Equal(new Game.PageBuildUse(2, Game.PageFullListReason.None, 6, Game.PageFullListReason.UnreviewedRecipePatch, 1),
+            Patches.Last with { FullSectionMethods = Array.Empty<MethodBase>() });
         Assert.Equal("created: 10", builder.Seen[^1]);
     }
 

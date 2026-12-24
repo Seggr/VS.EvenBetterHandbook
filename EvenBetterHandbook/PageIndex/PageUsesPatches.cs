@@ -184,7 +184,7 @@ internal static partial class PageBuilderPatches
     /// differently next time. Then every recipe is asked at every page. Main thread.
     /// </summary>
     private static bool IngredientForIsKnown()
-        => review is { } patches && !(current?.Limits ?? patches.Check()).Sections.Any(m => m.Name == IngredientFor) && Harmony.GetPatchInfo(AddToList) is null;
+        => review is { } patches && !(current?.Limits ?? patches.Check()).Sections.Any(m => m.Name == IngredientFor) && PagePatchInfo.Of(AddToList) is null;
 
     // ---------- the grid recipes ----------
 
@@ -196,18 +196,43 @@ internal static partial class PageBuilderPatches
             return search;
         }
         run = null;
+        string source;
         try
         {
-            if (IngredientForIsKnown())
+            if (!IngredientForIsKnown())
             {
-                run = FeedNow()?.Outputs?.Start(search, stack);
+                source = "all:unreviewedPatch";
+            }
+            else if (FeedNow() is not { } now)
+            {
+                source = switchedOff > 0 ? "all:switchedOff" : "all:notReady";
+            }
+            else if (now.Outputs is not { } outputs)
+            {
+                source = "all:unreviewedCrafting";
+            }
+            else
+            {
+                run = outputs.Start(search, stack);
+                source = run is null ? "all:itemNotPlain" : run.Remembers ? "all:notRememberedYet" : "remembered";
             }
         }
         catch (Exception ex)
         {
+            source = "all:failed";
             Failed(ex);
         }
+        Note(use => use with { Outputs = source });
         return run?.Recipes ?? search;
+    }
+
+    /// <summary>Adds to <see cref="Last"/> when it is that page which runs, not one inside it.</summary>
+    private static void Note(System.Func<PageBuildUse, PageBuildUse> change)
+    {
+        if (Last is { } last && current is null or { Parent: null })
+        {
+            Last = change(last);
+        }
     }
 
     /// <summary>Lets <paramref name="recipe"/> make its output.</summary>
@@ -248,8 +273,10 @@ internal static partial class PageBuilderPatches
         }
         try
         {
-            return all is not null && stack?.Collectible is { } item && IngredientForIsKnown() && FeedNow() is { MayTake: { } mayTake } known
+            CookingRecipe[] asked = all is not null && stack?.Collectible is { } item && IngredientForIsKnown() && FeedNow() is { MayTake: { } mayTake } known
                 && known.PlainEquality.Contains(item) ? mayTake(all, stack) : all!;
+            Note(use => use with { Pies = asked?.Length });
+            return asked;
         }
         catch (Exception ex)
         {
@@ -267,7 +294,7 @@ internal static partial class PageBuilderPatches
         {
             return known;
         }
-        PageUsesFeed? now = Harmony.GetPatchInfo(AddToList) is null ? FeedNow() : null;
+        PageUsesFeed? now = PagePatchInfo.Of(AddToList) is null ? FeedNow() : null;
         return uses = new Uses(list, now);
     }
 

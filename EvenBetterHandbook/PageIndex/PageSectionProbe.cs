@@ -85,6 +85,9 @@ internal sealed class PageSectionProbe : IDisposable
 
     private static string NameOf(Type? builder, string name) => builder == typeof(GuiHandbookMealRecipePage) ? "meal." + name : name;
 
+    /// <summary>Whether the item page builder walks every stack itself right after <paramref name="section"/>.</summary>
+    public static bool IsBeforeStackLoop(MethodBase section) => NameOf(section) == FirstSection;
+
     /// <summary>Starts watching one page.</summary>
     public void Begin()
     {

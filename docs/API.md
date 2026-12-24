@@ -525,7 +525,7 @@ page code (`PageCodeForStack`; a stack whose own page code the handbook lacks ma
 - **Listed**: `GetCategories` lists it after the mod categories, sorted by label, while it contains a page that exists (and is not
   hidden). EvenBetterHandbook's window shows it in its category dropdown on every tab the filter applies to, Guides included.
   `SearchGroups`' `category`, `OpenSearch` and `handbooksearch://?category=...` take the code.
-- **Label**: shown as given, or `"@langkey"` translated in the client's language (no translation: English, else the key; `"@@"` escapes a literal `@`).
+- **Label**: shown as given, or `"@langkey"` translated in the client's language (no translation: the key; `"@@"` escapes a literal `@`).
 - The same full code registered twice is one category: the oldest registration's label, and a page is in it when either test says so.
 
 ### Custom search scopes

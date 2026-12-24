@@ -38,7 +38,6 @@ internal sealed class PageCodeReview
     }
 
     private const string DryAgedAttribute = "vsfoDryAged";
-    private const string AttributeRenderingPrefix = "AttributeRenderingLibrary.";
     private const string AttributeRenderingAssembly = "AttributeRenderingLibrary";
 
     /// <summary>
@@ -69,7 +68,43 @@ internal sealed class PageCodeReview
         // On what comes out of a recipe: they work from the stacks, the recipe and OverhaulLib's settings only.
         ["CombatOverhaul.Integration.CraftedArmorQuenchStatePatch.Postfix"] = Effect.None,
         ["CombatOverhaul.Integration.SplitMaterialWeaponCraftingPatch.Postfix"] = Effect.None,
+        // They change what comes out of recipes that make some items only: see ChangesOutput.
+        ["VindheimNutrition.MushroomProcessing.Crafted"] = Effect.None,
+        ["VintageStoryFoodOverhaul.Bacon.BaconProcessing.CraftAfter"] = Effect.None,
+        ["VintageStoryFoodOverhaul.Compatibility.TrimmingAggregationAge.AfterGenerateOutput"] = Effect.None,
+        ["VintageStoryFoodOverhaul.Rustic.FeastKitchen.PreserveBottledDrink"] = Effect.None,
+        ["VintageStoryFoodOverhaul.Rustic.FlowerGarnish.Stamp"] = Effect.None,
+        ["VintageStoryFoodOverhaul.Rustic.SeasoningFinish.StampNativeOutput"] = Effect.None,
+        ["VintageStoryFoodOverhaul.RusticIntegration.StewMeatCompatibility.CraftingPostfix"] = Effect.None,
+        // On the test of a cooking ingredient. The first two only turn items down; the third asks the game's test again for the same item
+        // without three attributes. No other item fits because of them.
+        ["VindheimNutrition.WildcraftProcessing.WholeMealPrefix"] = Effect.None,
+        ["VintageStoryFoodOverhaul.DietaryIntegration.LegacyFoodRemainders.CookingIngredientPrefix"] = Effect.None,
+        ["VintageStoryFoodOverhaul.Rustic.CookingInputCompatibility.MatchHarvestedIngredient"] = Effect.None,
+        // On what a broken block drops. The first two do something while an animal is cut up only; the third lets grass drop nothing.
+        ["VintageStoryFoodOverhaul.Fauna.SinewHarvestCompatibility.ApplyFieldCondition"] = Effect.None,
+        ["VintageStoryFoodOverhaul.VanillaHides.VanillaHideCompatibility.GeneratedStack"] = Effect.None,
+        ["LTOFarmingPlus.LTOGrassSuppressVanillaDrop.Suppress"] = Effect.None,
     };
+
+    /// <summary>
+    /// The items whose stacks VintageStoryFoodOverhaul (0.4.34) may change when a recipe makes them: it writes what they were made from into
+    /// their attributes. Nothing is remembered of recipes that make them, with that mod or without. Its two recipes that finish any dish
+    /// (<c>season-prepared-food</c>, <c>garnish-prepared-food</c>) exist in the crafting grid only, never among the game's recipes.
+    /// </summary>
+    internal static bool ChangesOutput(AssetLocation code)
+    {
+        string path = code.Path;
+        bool Starts(params string[] starts) => Array.Exists(starts, s => path.StartsWith(s, StringComparison.Ordinal));
+        return code.Domain switch
+        {
+            "aldiclasses" or "pemmican" or "baconbaconbacon" => true,
+            "deartibusrusticis" when Starts("blend-simple", "seasonedsausage-") => true,
+            "vsfoodoverhaul" when Starts("stewmeat-") => true,
+            "game" when Starts("claybottle", "clayflask") || (path.EndsWith("-raw", StringComparison.Ordinal) && Starts("redmeat-", "bushmeat-", "poultry-", "fish-")) => true,
+            _ => path.Split('-').Contains("seasoned"),
+        };
+    }
 
     /// <summary>
     /// Reviewed overrides of other mods: <c>declaring type::method</c>. The comparisons still need the same item; the drops are the block
@@ -91,12 +126,15 @@ internal sealed class PageCodeReview
         "PrimitiveSurvival.ModSystem.BlockStakeInWater::GetDropsForHandbook",
         "PrimitiveSurvival.ModSystem.BlockTreeHollowPlaced::GetDropsForHandbook",
         "ArtOfCooking.Blocks.BlockDoughForm::GetDropsForHandbook",
+        // They let the handbook find a behaviour derived from the game's, and pass everything else on.
+        "Pisciculture.ItemPiscicultureCreature::GetBehavior",
+        "Pisciculture.ItemPiscicultureFemale::GetBehavior",
     };
 
     /// <summary>
     /// The game's own overrides of <c>GetDropsForHandbook</c> that give a fixed answer (VS 1.22.7, read one by one): the block itself,
-    /// nothing, or something decided by its assets and the stack. The others roll dice or look at the player's position. One this list does
-    /// not know, after a game update, is unknown.
+    /// nothing, or something decided by its assets and the stack. Of the others <see cref="PageRolledDrops"/> knows what may come out, or they
+    /// look at the player's position (tool molds, traps) and are on every page anyway. One no list knows, after a game update, is unknown.
     /// </summary>
     private static readonly HashSet<string> FixedDrops = new(StringComparer.Ordinal)
     {
@@ -104,6 +142,9 @@ internal sealed class PageCodeReview
         "BlockGenericTypedContainer", "BlockClayForm", "BlockCoalPile", "BlockKnappingSurface", "BlockFirewoodPile", "BlockIngotPile",
         "BlockPeatPile", "BlockPlankPile", "BlockPlatePile", "BlockIngotMold", "BlockReeds", "BlockRockTyped", "BlockShapeMaterialFromAttributes",
         "BlockLootVessel", "BlockFruitTreeBranch",
+        // Broken as if it stood at the player's feet, but another of its variants or nothing comes out whatever is there.
+        "BlockBed", "BlockFenceGate", "BlockFenceGateRoughHewn", "BlockGroundAndSideAttachable", "BlockHangingLichen", "BlockSimpleCoating",
+        "BlockTroughDoubleBlock", "BlockVines",
     };
 
     /// <summary>The game's other overrides (VS 1.22.7): they compare the contents of containers on top of the same item.</summary>
@@ -135,6 +176,21 @@ internal sealed class PageCodeReview
         (AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.GetTool)), PageUnknown.Tool),
         (AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.Equals), new[] { typeof(ItemStack), typeof(ItemStack), typeof(string[]) }), PageUnknown.Equality),
         (AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.Satisfies)), PageUnknown.Equality),
+    };
+
+    /// <summary>What the game's overrides of <c>GetDropsForHandbook</c> hand on to.</summary>
+    private static readonly MethodInfo?[] Breaking =
+    {
+        AccessTools.Method(typeof(Block), nameof(Block.GetDrops)),
+        AccessTools.Method(typeof(Block), nameof(Block.OnPickBlock)),
+        AccessTools.Method(typeof(Block), "GetHandbookDropsFromBreakDrops"),
+    };
+
+    /// <summary>What turns an entry of <see cref="Block.Drops"/> into a stack.</summary>
+    private static readonly MethodInfo?[] Rolling =
+    {
+        AccessTools.Method(typeof(BlockDropItemStack), nameof(BlockDropItemStack.GetNextItemStack)),
+        AccessTools.Method(typeof(BlockDropItemStack), nameof(BlockDropItemStack.ToRandomItemstackForPlayer)),
     };
 
     private static readonly MethodInfo? Juice = AccessTools.Method(typeof(Builder), "getjuiceableProps");
@@ -192,7 +248,12 @@ internal sealed class PageCodeReview
 
     /// <summary>All of the above that every item's facts depend on.</summary>
     private static readonly MethodInfo[] Watched = Virtuals.Select(v => v.Base).Concat(Helpers.Select(h => h.Method)).Concat(Matching).Concat(Cooking)
-        .Concat(Crafting).Append(CreatedBy).OfType<MethodInfo>().ToArray();
+        .Concat(Crafting).Concat(Rolling).Append(CreatedBy).OfType<MethodInfo>().ToArray();
+
+    private static readonly HashSet<MethodBase> WatchedMethods = new(Watched);
+
+    /// <summary>Whether a patch on <paramref name="method"/> matters to the index.</summary>
+    public static bool Watches(MethodBase method) => WatchedMethods.Contains(method);
 
     private sealed record Scoped(Effect Effect, PageUnknown Fact, string Code);
 
@@ -207,6 +268,7 @@ internal sealed class PageCodeReview
     private readonly PageUnknown helperUnknown;
     private readonly bool juiceUnknown;
     private readonly bool distillationUnknown;
+    private readonly bool rollingUnknown;
     private readonly SortedSet<string> unreviewedPatches = new(StringComparer.Ordinal);
     private readonly SortedDictionary<string, PageUnknown> unreviewedOverrides = new(StringComparer.Ordinal);
 
@@ -215,7 +277,7 @@ internal sealed class PageCodeReview
     {
         this.codes = codes;
         if (Virtuals.Any(v => v.Base is null) || Helpers.Any(h => h.Method is null) || Matching.Any(m => m is null) || Cooking.Any(m => m is null)
-            || Crafting.Any(m => m is null) || CreatedBy is null)
+            || Crafting.Any(m => m is null) || Breaking.Any(m => m is null) || Rolling.Any(m => m is null) || CreatedBy is null)
         {
             throw new InvalidOperationException("the game's handbook is not the known one (methods the page index asks are missing)");
         }
@@ -230,7 +292,8 @@ internal sealed class PageCodeReview
         MatchingUnknown = Matching.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
         CookingUnknown = Cooking.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
         CraftingUnknown = Crafting.Count(m => Patches(m!, PageUnknown.Tags, new List<Scoped>()) != 0) > 0;
-        CreatedByUnknown = Harmony.GetPatchInfo(CreatedBy!) is { } info
+        rollingUnknown = Rolling.Count(m => Patches(m!, PageUnknown.Drops, new List<Scoped>()) != 0) > 0;
+        CreatedByUnknown = PagePatchInfo.Of(CreatedBy!) is { } info
             && info.Transpilers.Concat(info.Prefixes).Concat(info.InnerPrefixes).Concat(info.InnerPostfixes).Where(IsForeign).Where(p => !ReviewedCreatedBy.Contains(NameOf(p)) && !ReviewedCreatedBy.Contains(TypeOf(p) + ".*"))
                 .Select(p => Note(p, CreatedBy!)).ToList().Count > 0;
     }
@@ -301,7 +364,7 @@ internal sealed class PageCodeReview
         List<string>? list = null;
         foreach (MethodInfo method in methods)
         {
-            if (Harmony.GetPatchInfo(method) is { } info)
+            if (PagePatchInfo.Of(method) is { } info)
             {
                 (list ??= new List<string>()).AddRange(All(info).Where(IsForeign).Select(p => method.Name + "@" + p.owner + ":" + NameOf(p)));
             }
@@ -335,6 +398,11 @@ internal sealed class PageCodeReview
         if ((collectible as Block)?.Drops?.Any(d => d?.ResolvedItemstack?.Collectible is IResolvableCollectible random && !IsGame(random.GetType().Assembly)) == true)
         {
             // What a random item can become is asked from its own class.
+            unknown |= PageUnknown.Drops;
+        }
+        if ((unknown & PageUnknown.Drops) == 0 && collectible is Block block && PageRolledDrops.ClassOf(block) is { } rolled
+            && (rollingUnknown || !PageRolledDrops.IsComplete(block, rolled)))
+        {
             unknown |= PageUnknown.Drops;
         }
         SortedSet<string>? used = null;
@@ -379,7 +447,7 @@ internal sealed class PageCodeReview
     /// recipe that made the declared stack once makes it every time.
     /// </summary>
     public bool CraftsPlainly(CollectibleObject collectible)
-        => !CraftingUnknown && CraftsPlainly(collectible.GetType())
+        => !CraftingUnknown && !ChangesOutput(collectible.Code) && CraftsPlainly(collectible.GetType())
             && (collectible.CollectibleBehaviors ?? Array.Empty<CollectibleBehavior>()).Concat((collectible as Block)?.BlockBehaviors ?? Array.Empty<BlockBehavior>())
                 .All(b => b is not null && CraftsPlainly(b.GetType()));
 
@@ -461,11 +529,16 @@ internal sealed class PageCodeReview
                 unknown |= Patches(own, fact, patches);
             }
         }
+        if (typeof(Block).IsAssignableFrom(type) && !BreaksAsReviewed(type, patches))
+        {
+            unknown |= PageUnknown.Drops;
+        }
         for (Type? t = type; t is not null && !IsGame(t.Assembly); t = t.BaseType)
         {
             foreach (MethodInfo own in t.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
             {
-                if (own.IsVirtual && own.GetBaseDefinition() != own && own.Name is "GetCollectibleInterface" or "GetBehavior" or "HasBehavior")
+                if (own.IsVirtual && own.GetBaseDefinition() != own && own.Name is "GetCollectibleInterface" or "GetBehavior" or "HasBehavior"
+                    && !ReviewedOverrides.Contains(t.FullName + "::" + own.Name))
                 {
                     unknown |= PageUnknown.Role;
                     unreviewedOverrides[t.FullName + "::" + own.Name] = PageUnknown.Role;
@@ -479,9 +552,43 @@ internal sealed class PageCodeReview
     {
         if (IsGame(type.Assembly))
         {
-            return fact == PageUnknown.Drops ? FixedDrops.Contains(type.Name) : GameOverrides.Contains(type.Name + "::" + method.Name);
+            return fact == PageUnknown.Drops ? FixedDrops.Contains(type.Name) || PageRolledDrops.Knows(type) : GameOverrides.Contains(type.Name + "::" + method.Name);
         }
         return IsAttributeRendering(type) || ReviewedOverrides.Contains(type.FullName + "::" + method.Name);
+    }
+
+    /// <summary>
+    /// Whether the blocks the game's reviewed overrides of <c>GetDropsForHandbook</c> break are broken by the game's code too: another mod's
+    /// class may inherit the one and override the other.
+    /// </summary>
+    private bool BreaksAsReviewed(Type type, List<Scoped> scoped)
+    {
+        // The game's base method does not break anything; what another mod's does was read with it.
+        if (AccessTools.Method(type, nameof(Block.GetDropsForHandbook))?.DeclaringType is not { } asked || asked == typeof(Block) || !IsGame(asked.Assembly))
+        {
+            return true;
+        }
+        bool known = true;
+        foreach (MethodInfo breaking in Breaking.OfType<MethodInfo>())
+        {
+            Type[] parameters = breaking.GetParameters().Select(p => p.ParameterType).ToArray();
+            for (Type? t = type; t is not null && typeof(Block).IsAssignableFrom(t); t = t.BaseType)
+            {
+                if (t.GetMethod(breaking.Name, BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, parameters) is not { } own)
+                {
+                    continue;
+                }
+                string name = t.FullName + "::" + own.Name;
+                if (!IsGame(t.Assembly) && !ReviewedOverrides.Contains(name))
+                {
+                    unreviewedOverrides[name] = PageUnknown.Drops;
+                    known = false;
+                }
+                Watch(own);
+                known &= Patches(own, PageUnknown.Drops, scoped) == PageUnknown.None;
+            }
+        }
+        return known;
     }
 
     private bool DressTypeKnown(Type type)
@@ -506,7 +613,7 @@ internal sealed class PageCodeReview
     /// <summary>Sorts the other mods' patches on <paramref name="method"/>: reviewed ones into <paramref name="scoped"/>; returns <paramref name="fact"/> when there is any other.</summary>
     private PageUnknown Patches(MethodInfo method, PageUnknown fact, List<Scoped> scoped)
     {
-        if (Harmony.GetPatchInfo(method) is not { } info)
+        if (PagePatchInfo.Of(method) is not { } info)
         {
             return PageUnknown.None;
         }
@@ -542,13 +649,20 @@ internal sealed class PageCodeReview
             : string.IsNullOrEmpty(type.Namespace) ? type.Assembly.GetName().Name + "!" + type.FullName
             : type.FullName ?? type.Name;
 
+    /// <summary>The interfaces AttributeRenderingLibrary's patches ask an item for (3.2.0). Its others are about shapes and textures.</summary>
+    private static readonly HashSet<string> SupplierInterfaces = new(StringComparer.Ordinal)
+    {
+        "AttributeRenderingLibrary.IPropertiesSupplier", "AttributeRenderingLibrary.ICollectiblePropertiesSupplier",
+        "AttributeRenderingLibrary.IBlockPropertiesSupplier", "AttributeRenderingLibrary.IBlockShapeTexturesFromAttributes",
+    };
+
     /// <summary>What gives AttributeRenderingLibrary the properties of an item (its <c>IPropertiesSupplier</c> and the like), or null.</summary>
     private static object? Supplier(CollectibleObject collectible)
         => IsSupplier(collectible) ? collectible
             : collectible.CollectibleBehaviors?.FirstOrDefault(IsSupplier) ?? (object?)(collectible as Block)?.BlockBehaviors?.FirstOrDefault(IsSupplier);
 
     private static bool IsSupplier(object value)
-        => value.GetType().GetInterfaces().Any(i => i.FullName?.StartsWith(AttributeRenderingPrefix, StringComparison.Ordinal) == true);
+        => value.GetType().GetInterfaces().Any(i => i.FullName is { } name && SupplierInterfaces.Contains(name));
 
     private static bool IsAttributeRendering(Type type) => type.Assembly.GetName().Name == AttributeRenderingAssembly;
 }

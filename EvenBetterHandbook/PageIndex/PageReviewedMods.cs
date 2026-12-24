@@ -20,7 +20,9 @@ internal static class PageReviewedMods
         ["ltocookingplus"] = "0.0.10",
         ["ltofarmingplus"] = "5.0.10",
         ["overhaulliblegacycompat"] = "1.2.18",
+        ["pisciculture"] = "1.2.11",
         ["primitivesurvival"] = "5.1.4",
+        ["rusticcookery"] = "1.2.0",
         // The classes of its VindheimNutrition.dll.
         ["vsfoodoverhaul"] = "0.4.34",
     };

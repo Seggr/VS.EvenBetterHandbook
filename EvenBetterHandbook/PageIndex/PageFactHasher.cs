@@ -19,11 +19,11 @@ namespace EvenBetterHandbook.PageIndex;
 internal sealed class PageFactHasher
 {
     /// <summary>Raise when <see cref="PageFactReader"/> or this class reads something else: every saved fact is then made anew.</summary>
-    public const int LogicVersion = 2;
+    public const int LogicVersion = 3;
 
     /// <summary>Raise when the hashes of the saved outputs (<see cref="RecipeHash"/>, <see cref="CraftingHash"/>) are made from something else, or
     /// <see cref="PageOutputs"/> remembers them by another rule: only they are made anew.</summary>
-    public const int OutputsVersion = 2;
+    public const int OutputsVersion = 3;
 
     private readonly IWorldAccessor world;
     private readonly HandbookCodeIdentity codes;
@@ -132,9 +132,11 @@ internal sealed class PageFactHasher
             }
         }
 
-        // Codes read through these resolve to nothing while the mod they name is absent, or lost the item: its list of codes goes in.
+        // Codes read through these resolve to nothing while the mod they name is absent, or lost the item: its list of codes goes in. The
+        // blocks drop another variant of theirs.
         part?.Invoke("domains");
-        if (review.Codes.Count > 0 || collectible is BlockLootVessel || Behaviors(collectible).Any(b => b is CollectibleBehaviorSqueezable))
+        if (review.Codes.Count > 0 || collectible is BlockLootVessel or BlockBed or BlockFenceGate or BlockFenceGateRoughHewn or BlockGroundAndSideAttachable
+                or BlockSimpleCoating or BlockTroughDoubleBlock or BlockVines or BlockSkep || Behaviors(collectible).Any(b => b is CollectibleBehaviorSqueezable))
         {
             AddDomains(fp, collectible.Code.Domain + ": game: " + text);
         }

@@ -182,7 +182,7 @@ internal sealed class PageStackGroups
 
     private static bool IsGame(IHandbookGrouping grouping) => PageCodeReview.IsGame(grouping.GetType().Assembly);
 
-    private static bool ChangedByOthers(MethodBase? method) => Harmony.GetPatchInfo(method) is { } info
+    private static bool ChangedByOthers(MethodBase? method) => PagePatchInfo.Of(method) is { } info
         && info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers).Concat(info.InnerPrefixes).Concat(info.InnerPostfixes)
             .Any(p => p.owner != EvenBetterHandbookModSystem.HarmonyId && p.PatchMethod.DeclaringType?.FullName != Redirection);
 }

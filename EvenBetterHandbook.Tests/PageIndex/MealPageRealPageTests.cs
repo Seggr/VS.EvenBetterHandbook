@@ -21,6 +21,8 @@ public sealed class MealPageRealPageTests : HandbookTestWorld
     private static readonly System.Reflection.MethodInfo PageText = AccessTools.DeclaredMethod(typeof(GuiHandbookMealRecipePage), "GetPageText",
         [typeof(ICoreClientAPI), typeof(ItemStack[]), typeof(ActionConsumable<string>)]);
 
+    private readonly Harmony foreign = new("ebh-tests-meals");
+
     private static FoodNutritionProperties Food(EnumFoodCategory category, float satiety, float health = 0) => new() { FoodCategory = category, Satiety = satiety, Health = health };
 
     private List<string> BuildMeal(CookingRecipe recipe, bool pie, ItemStack[] all)
@@ -33,8 +35,17 @@ public sealed class MealPageRealPageTests : HandbookTestWorld
         return content;
     }
 
-    [Fact]
-    public void EveryMealAndPiePageShowsTheSame()
+    public override void Dispose()
+    {
+        foreign.UnpatchAll("ebh-tests-meals");
+        base.Dispose();
+    }
+
+    /// <summary>Alone, and with the reviewed patches of the mods that are on these pages in a large mod list.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EveryMealAndPiePageShowsTheSame(bool mods)
     {
         for (int i = 0; i < 40; i++)
         {
@@ -63,6 +74,14 @@ public sealed class MealPageRealPageTests : HandbookTestWorld
         cache["handbookallstacks"] = all;
 
         List<List<string>> plain = meals.Select(m => BuildMeal(m, false, all)).Append(BuildMeal(pie, true, all)).ToList();
+        if (mods)
+        {
+            System.Reflection.MethodInfo matching = AccessTools.Method(typeof(CookingRecipeIngredient), nameof(CookingRecipeIngredient.GetMatchingStack));
+            foreign.Patch(matching, prefix: new HarmonyMethod(typeof(VindheimNutrition.WildcraftProcessing), "WholeMealPrefix"));
+            foreign.Patch(matching, prefix: new HarmonyMethod(typeof(VintageStoryFoodOverhaul.DietaryIntegration.LegacyFoodRemainders), "CookingIngredientPrefix"));
+            foreign.Patch(AccessTools.Method(typeof(GuiHandbookMealRecipePage), "getNutritionFacts"),
+                prefix: new HarmonyMethod(typeof(RusticCookery.RoastHandbookPatch), "NutritionPrefix"));
+        }
         using Game.PageIndexService service = Load(all);
         Patches.Install(harmony, logger, new ModCore.HandbookOnceLog(), () => service.Feed);
         Assert.True(Patches.MealsInstalled);

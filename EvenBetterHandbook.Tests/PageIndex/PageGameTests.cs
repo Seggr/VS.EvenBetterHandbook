@@ -391,11 +391,157 @@ public sealed class PageGameTests
         Assert.Empty(review.UnreviewedPatches);
     }
 
+    private PageUnknown UnknownOf(CollectibleObject collectible)
+        => (PageUnknown)(uint)new Game.PageCodeReview(Identity()).Review(collectible, new[] { new ItemStack(collectible) }, "").Unknown;
+
     [Fact]
-    public void ABlockWhoseDropsAreRolledIsUnknown()
+    public void ABlockWhoseDropsDependOnThePlaceIsUnknown()
+        => Assert.Equal(PageUnknown.Drops, UnknownOf(Known(new BlockToolMold(), "game:toolmold")));
+
+    public static readonly TheoryData<Type> KnownDrops = new()
     {
-        Block block = Known(new BlockVines(), "game:vines");
-        Assert.Equal(PageUnknown.Drops, (PageUnknown)(uint)new Game.PageCodeReview(Identity()).Review(block, new[] { new ItemStack(block) }, "").Unknown);
+        typeof(BlockVines), typeof(BlockBed), typeof(BlockFenceGate), typeof(BlockTroughDoubleBlock), typeof(BlockSimpleCoating),
+        typeof(BlockBloomery), typeof(BlockFullCoating), typeof(BlockMetalPartPile), typeof(BlockSkep), typeof(BlockSmeltedContainer), typeof(BlockWateringCan),
+    };
+
+    [Theory]
+    [MemberData(nameof(KnownDrops))]
+    public void TheGamesBlocksWhoseDropsWereReadAreKnown(Type type)
+        => Assert.Equal(PageUnknown.None, UnknownOf(Known((Block)Activator.CreateInstance(type)!, "game:thing")));
+
+    private sealed class BehaviorDropsMore(Block block) : BlockBehavior(block)
+    {
+        public override ItemStack[] GetDrops(IWorldAccessor world, Vintagestory.API.MathTools.BlockPos pos, IPlayer byPlayer, ref float dropChanceMultiplier, ref EnumHandling handling)
+            => Array.Empty<ItemStack>();
+    }
+
+    [Fact]
+    public void ABehaviourThatMayDropMoreMakesThemUnknownWhereTheBlockAsksIt()
+    {
+        Block can = Known(new BlockWateringCan(), "game:can"), plain = Known(new Block(), "game:plain");
+        can.BlockBehaviors = new BlockBehavior[] { new BehaviorDropsMore(can) };
+        plain.BlockBehaviors = new BlockBehavior[] { new BehaviorDropsMore(plain) };
+        Assert.Equal(PageUnknown.Drops, UnknownOf(can));
+        Assert.Equal(PageUnknown.None, UnknownOf(plain));
+    }
+
+    /// <summary>A mod's block that inherits what the handbook asks and changes what that asks.</summary>
+    private sealed class VinesThatDropMore : BlockVines
+    {
+        public override ItemStack[] GetDrops(IWorldAccessor world, Vintagestory.API.MathTools.BlockPos pos, IPlayer byPlayer, float dropQuantityMultiplier = 1f)
+            => Array.Empty<ItemStack>();
+    }
+
+    private sealed class BlockThatDropsMore : Block
+    {
+        public override ItemStack[] GetDrops(IWorldAccessor world, Vintagestory.API.MathTools.BlockPos pos, IPlayer byPlayer, float dropQuantityMultiplier = 1f)
+            => Array.Empty<ItemStack>();
+    }
+
+    [Fact]
+    public void AModsBlockThatBreaksInItsOwnWayIsUnknownOnlyWhereTheHandbookBreaksIt()
+    {
+        Assert.Equal(PageUnknown.Drops, UnknownOf(Known(new VinesThatDropMore(), "game:vines")));
+        // The game's own method lists the block's drops and breaks nothing.
+        Assert.Equal(PageUnknown.None, UnknownOf(Known(new BlockThatDropsMore(), "game:block")));
+    }
+
+    [Fact]
+    public void APatchOnTheDiceMakesRolledDropsUnknown()
+    {
+        Block bloomery = Known(new BlockBloomery(), "game:bloomery"), plain = Known(new Block(), "game:plain");
+        MethodInfo method = AccessTools.Method(typeof(BlockDropItemStack), nameof(BlockDropItemStack.GetNextItemStack));
+        var harmony = new Harmony("ebh-tests-page-index");
+        harmony.Patch(method, postfix: new HarmonyMethod(typeof(PageGameTests), nameof(SomePostfix)));
+        try
+        {
+            Assert.Equal(PageUnknown.Drops, UnknownOf(bloomery));
+            Assert.Equal(PageUnknown.None, UnknownOf(plain));
+        }
+        finally
+        {
+            harmony.UnpatchAll("ebh-tests-page-index");
+        }
+    }
+
+    [Fact]
+    public void RolledDropsAreEverythingThatMayComeOut()
+    {
+        BlockDropItemStack Drop(string code, float chance) => new()
+        {
+            Type = EnumItemClass.Item, Code = new AssetLocation(code), ResolvedItemstack = new ItemStack(Known(new Item(), code)),
+            Quantity = Vintagestory.API.MathTools.NatFloat.createUniform(chance, 0),
+        };
+        Block pile = Known(new BlockMetalPartPile(), "game:pile");
+        pile.Drops = new[] { Drop("game:gear", 0.001f), Drop("game:scrap", 0f) };
+        Block coating = Known(new BlockFullCoating(), "game:coating");
+        coating.Drops = new[] { Drop("game:moss", 1), Drop("game:never", 1) };
+        Assert.Equal(new[] { "Drops i:game:gear", "Drops i:game:scrap" }, Read(pile).Outputs);
+        Assert.Equal(new[] { "Drops i:game:moss" }, Read(coating).Outputs);
+        Assert.Contains("Drops b:game:can", Read(Known(new BlockWateringCan(), "game:can")).Outputs);
+    }
+
+    [Theory]
+    [InlineData("vsfoodoverhaul:stewmeat-redmeat-raw", true)]
+    [InlineData("game:redmeat-vintage-raw", true)]
+    [InlineData("game:claybottle-red", true)]
+    [InlineData("pemmican:anything", true)]
+    [InlineData("expandedfoods:sausage-seasoned-raw", true)]
+    [InlineData("game:redmeat-cooked", false)]
+    [InlineData("game:knife-generic-copper", false)]
+    [InlineData("vsfoodoverhaul:board", false)]
+    public void OutputsAModWritesIntoAreNotRemembered(string code, bool changes)
+    {
+        Assert.Equal(changes, Game.PageCodeReview.ChangesOutput(new AssetLocation(code)));
+        Assert.Equal(!changes, new Game.PageCodeReview(Identity()).CraftsPlainly(Known(new Item(), code)));
+    }
+
+    [Fact]
+    public void ReviewedPatchesOnCookingAndCraftingLeaveTheFactsKnown()
+    {
+        Item item = Known(new Item(), "game:thing");
+        MethodInfo cooking = AccessTools.Method(typeof(CookingRecipeIngredient), nameof(CookingRecipeIngredient.GetMatchingStack));
+        MethodInfo crafting = AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.OnCreatedByCrafting));
+        var harmony = new Harmony("ebh-tests-page-index");
+        try
+        {
+            harmony.Patch(cooking, prefix: new HarmonyMethod(typeof(VindheimNutrition.WildcraftProcessing), "WholeMealPrefix"));
+            harmony.Patch(cooking, prefix: new HarmonyMethod(typeof(VintageStoryFoodOverhaul.DietaryIntegration.LegacyFoodRemainders), "CookingIngredientPrefix"));
+            harmony.Patch(crafting, postfix: new HarmonyMethod(typeof(VindheimNutrition.MushroomProcessing), "Crafted"));
+            var review = new Game.PageCodeReview(Identity());
+            Assert.False(review.CookingUnknown);
+            Assert.False(review.CraftingUnknown);
+            Assert.Empty(review.UnreviewedPatches);
+            Assert.Equal(PageUnknown.None, UnknownOf(item));
+            // Another method of the same class was not read.
+            harmony.Patch(cooking, prefix: new HarmonyMethod(typeof(VindheimNutrition.WildcraftProcessing), "SomethingNew"));
+            Assert.True(new Game.PageCodeReview(Identity()).CookingUnknown);
+        }
+        finally
+        {
+            harmony.UnpatchAll("ebh-tests-page-index");
+        }
+    }
+
+    [Fact]
+    public void PatchesAreReadAgainAsSoonAsTheyChange()
+    {
+        Assert.True(Game.PagePatchInfo.Remembers);
+        MethodInfo method = AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.GetCrushingProperties));
+        Assert.Null(Game.PagePatchInfo.Of(null));
+        int before = Game.PagePatchInfo.Of(method)?.Postfixes.Count ?? 0;
+        var harmony = new Harmony("ebh-tests-page-index");
+        try
+        {
+            harmony.Patch(method, postfix: new HarmonyMethod(typeof(PageGameTests), nameof(SomePostfix)));
+            Assert.Equal(before + 1, Game.PagePatchInfo.Of(method)!.Postfixes.Count);
+            Assert.Same(Game.PagePatchInfo.Of(method), Game.PagePatchInfo.Of(method));
+        }
+        finally
+        {
+            harmony.UnpatchAll("ebh-tests-page-index");
+        }
+        Assert.Equal(before, Game.PagePatchInfo.Of(method)?.Postfixes.Count ?? 0);
     }
 
     [Fact]

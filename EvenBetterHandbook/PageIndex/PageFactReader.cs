@@ -144,7 +144,9 @@ internal sealed class PageFactReader
         });
         Ask(PageUnknown.Drops, () =>
         {
-            foreach (BlockDropItemStack? drop in stack.Block?.GetDropsForHandbook(stack, capi.World.Player) ?? Array.Empty<BlockDropItemStack>())
+            IEnumerable<BlockDropItemStack?>? drops = stack.Block is { } block && PageRolledDrops.ClassOf(block) is { } rolled
+                ? PageRolledDrops.Of(block, rolled, capi) : stack.Block?.GetDropsForHandbook(stack, capi.World.Player);
+            foreach (BlockDropItemStack? drop in drops ?? Array.Empty<BlockDropItemStack>())
             {
                 found.Add(PageRelation.Drops, drop);
             }

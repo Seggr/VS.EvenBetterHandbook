@@ -52,6 +52,11 @@ internal sealed class PagePatchReview
         "LTOCookingPlus.HandbookMealFix.Prefix",
         "LTOCookingPlus.HandbookMealFix.Finalizer",
         "LTOCookingPlus.HandbookUses.Transpiler",
+        // On meal pages, for the mod's own recipes only: whether anything that fits an ingredient feeds (every item that fits is on the short
+        // list), its own nutrition facts, and the heading of its pot roast.
+        "RusticCookery.RoastHandbookPatch.NutritionPrefix",
+        "RusticCookery.RoastHandbookPatch.NutritionPostfix",
+        "RusticCookery.RoastHandbookPatch.Prefix",
         PageGroupedItems.Transpiler,
     };
 
@@ -98,7 +103,7 @@ internal sealed class PagePatchReview
         HashSet<MethodBase>? full = null;
         foreach ((MethodBase method, int stacks, int fuels) in methods)
         {
-            Patches? info = Harmony.GetPatchInfo(method);
+            Patches? info = PagePatchInfo.Of(method);
             if (stacks >= 0 && method != page && info?.Postfixes.Any(p => p.PatchMethod == restore) != true)
             {
                 // Somebody took it off.
@@ -132,7 +137,7 @@ internal sealed class PagePatchReview
         }
         foreach (MethodBase method in slideshow)
         {
-            foreach ((Patch patch, _, _) in Unreviewed(Harmony.GetPatchInfo(method)))
+            foreach ((Patch patch, _, _) in Unreviewed(PagePatchInfo.Of(method)))
             {
                 wholePage = allRecipes = true;
                 Report(patch, method);

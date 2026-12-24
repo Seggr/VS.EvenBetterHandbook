@@ -31,3 +31,44 @@ namespace CombatOverhaul.Integration
         }
     }
 }
+
+namespace VindheimNutrition
+{
+    internal static class WildcraftProcessing
+    {
+        public static void WholeMealPrefix()
+        {
+        }
+
+        public static void SomethingNew()
+        {
+        }
+    }
+
+    internal static class MushroomProcessing
+    {
+        public static void Crafted()
+        {
+        }
+    }
+}
+
+namespace VintageStoryFoodOverhaul.DietaryIntegration
+{
+    internal static class LegacyFoodRemainders
+    {
+        public static void CookingIngredientPrefix()
+        {
+        }
+    }
+}
+
+namespace RusticCookery
+{
+    internal static class RoastHandbookPatch
+    {
+        public static void NutritionPrefix()
+        {
+        }
+    }
+}

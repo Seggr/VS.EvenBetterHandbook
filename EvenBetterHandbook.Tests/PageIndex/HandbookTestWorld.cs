@@ -62,7 +62,8 @@ public abstract class HandbookTestWorld : IDisposable
         // The components read the language's line breaks while they are made.
         if (Lang.CurrentLocale is null)
         {
-            Lang.AvailableLanguages["en"] = GameStub.Make<ITranslationService>(("Get", a => a[0]), ("GetMatching", a => a[0]), ("GetUnformatted", a => a[0]));
+            Lang.AvailableLanguages["en"] = GameStub.Make<ITranslationService>(("Get", a => a[0]), ("GetMatching", a => a[0]), ("GetUnformatted", a => a[0]),
+                ("GetAllEntries", _ => new Dictionary<string, string>()));
             Lang.ChangeLanguage("en");
         }
         ITagRegistry<TagSet> tags = PageGameTests.Tags();
@@ -97,9 +98,16 @@ public abstract class HandbookTestWorld : IDisposable
         harmony.UnpatchAll("evenbetterhandbook");
         Patches.OnUnpatched();
         FluxTag.SetValue(null, fluxTag);
-        if (Directory.Exists(root))
+        // A worker of an ended page index may still be writing.
+        for (var watch = Stopwatch.StartNew(); Directory.Exists(root); Thread.Sleep(20))
         {
-            Directory.Delete(root, recursive: true);
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && watch.ElapsedMilliseconds < 10_000)
+            {
+            }
         }
     }
 

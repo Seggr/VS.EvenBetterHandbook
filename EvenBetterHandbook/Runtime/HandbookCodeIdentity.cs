@@ -11,13 +11,13 @@ using Vintagestory.API.Common;
 namespace EvenBetterHandbook.Runtime;
 
 /// <summary>
-/// Names the code a cache entry was made with, the same after every start: assemblies by module version id (or a hash of their source, for
-/// mods compiled from source) and the assemblies of Harmony patches. Made on the main thread (<see cref="Capture"/> reads the mod list), then
-/// used by one thread at a time (it memoizes).
+/// Names the code a cache entry was made with, the same after every start: assemblies by name and module version id (mods the game compiles
+/// from source: by mod id and a hash of the source) and the assemblies of Harmony patches. Made on the main thread (<see cref="Capture"/>
+/// reads the mod list), then used by one thread at a time (it memoizes).
 /// </summary>
 internal sealed class HandbookCodeIdentity
 {
-    private readonly Dictionary<Assembly, string> modSources = new();
+    private readonly Dictionary<Assembly, (string ModId, string Path)> modSources = new();
     private readonly Dictionary<Assembly, string> assemblyIdentity = new();
     private readonly Dictionary<MethodBase, List<string>> patchIdentity = new();
 
@@ -31,20 +31,28 @@ internal sealed class HandbookCodeIdentity
         var result = new HandbookCodeIdentity();
         foreach (Mod mod in capi.ModLoader.Mods)
         {
-            if (mod?.Systems is null || string.IsNullOrWhiteSpace(mod.Info?.ModID) || string.IsNullOrEmpty(mod.SourcePath))
+            if (string.IsNullOrWhiteSpace(mod?.Info?.ModID) || string.IsNullOrEmpty(mod.SourcePath))
             {
                 continue;
             }
-            foreach (ModSystem system in mod.Systems)
+            foreach (Assembly assembly in AssembliesOf(mod))
             {
-                Assembly? assembly = system?.GetType().Assembly;
-                if (assembly is not null && !result.modSources.ContainsKey(assembly))
-                {
-                    result.modSources[assembly] = mod.SourcePath;
-                }
+                result.modSources.TryAdd(assembly, (mod.Info.ModID, mod.SourcePath));
             }
         }
         return result;
+    }
+
+    /// <summary>The assemblies of a mod's systems, and the one the game keeps for it (public only on its own class): a mod may have no system
+    /// on this side.</summary>
+    private static IEnumerable<Assembly> AssembliesOf(Mod mod)
+    {
+        IEnumerable<Assembly?> all = (mod.Systems ?? Array.Empty<ModSystem>()).Select(system => system?.GetType().Assembly);
+        if (mod.GetType().GetProperty("Assembly") is { } own && own.PropertyType == typeof(Assembly))
+        {
+            all = all.Append((Assembly?)own.GetValue(mod));
+        }
+        return all.OfType<Assembly>();
     }
 
     /// <summary>
@@ -81,8 +89,9 @@ internal sealed class HandbookCodeIdentity
 
     /// <summary>
     /// An assembly's code identity (memoized): its name and module version id; for an assembly compiled in memory from a mod's source
-    /// (no file location, the mod's source path known) its name and a hash of that source instead, as such an assembly gets a new
-    /// module version id on every compile. Throws when neither can be read (the caller's stack then has no fingerprint).
+    /// (no file location, the mod's source path known) the mod's id and a hash of that source instead, as the game gives such an assembly a
+    /// new name and module version id on every compile (VS 1.22.8 <c>ModCompilationContext.CompileFromFiles</c>: the file's name and a new
+    /// guid). Two loaded mods never have the same id. Throws when neither can be read (the caller's stack then has no fingerprint).
     /// </summary>
     public string Of(Assembly assembly)
     {
@@ -94,19 +103,21 @@ internal sealed class HandbookCodeIdentity
         {
             return known;
         }
-        string name = assembly.GetName().Name ?? "?";
-        string identity;
-        if (string.IsNullOrEmpty(assembly.Location) && modSources.TryGetValue(assembly, out string? source))
-        {
-            identity = name + ":src:" + HandbookFingerprint.ToHex(SourceHash(source));
-        }
-        else
-        {
-            identity = name + ":" + assembly.ManifestModule.ModuleVersionId.ToString("N");
-        }
+        string identity = string.IsNullOrEmpty(assembly.Location) && modSources.TryGetValue(assembly, out (string ModId, string Path) source)
+            ? "src:" + source.ModId.ToLowerInvariant() + ":" + HandbookFingerprint.ToHex(SourceHash(source.Path))
+            : (assembly.GetName().Name ?? "?") + ":" + assembly.ManifestModule.ModuleVersionId.ToString("N");
         assemblyIdentity[assembly] = identity;
         return identity;
     }
+
+    /// <summary>
+    /// A type's name for a hash: its full name. That of a generic type names the assemblies of its arguments, so there the arguments go in by
+    /// name and code identity.
+    /// </summary>
+    public string NameOf(Type type)
+        => type.IsConstructedGenericType
+            ? type.GetGenericTypeDefinition().FullName + "<" + string.Join(",", type.GenericTypeArguments.Select(a => NameOf(a) + "@" + Of(a.Assembly))) + ">"
+            : type.FullName ?? type.Name;
 
     /// <summary>The hash of a mod's source: a file's bytes, or every <c>*.cs</c> file of a folder (relative path and bytes, sorted).</summary>
     private static ulong SourceHash(string path)

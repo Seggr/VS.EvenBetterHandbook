@@ -563,7 +563,7 @@ internal sealed class HandbookFingerprinter
         parts?.Part("base");
         fp.Add("ebh-collectible")
             .Add(collectible.Code?.ToString())
-            .Add(collectible.GetType().FullName);
+            .Add(codeIdentity.NameOf(collectible.GetType()));
         parts?.Part("attrs");
         // "Host rock for" is on the page: the blocks by code, their numbers differ between worlds.
         fp.Add(HandbookAttributeText.Of(collectible.Attributes, id => blockCodes.GetValueOrDefault(id)?.ToString()));
@@ -632,7 +632,7 @@ internal sealed class HandbookFingerprinter
         fp.Add(behaviors.Count);
         foreach (CollectibleBehavior behavior in behaviors)
         {
-            fp.Add(behavior.GetType().FullName).Add(behavior.propertiesAtString);
+            fp.Add(codeIdentity.NameOf(behavior.GetType())).Add(behavior.propertiesAtString);
         }
 
         // Code identity: the collectible type's chain, then every behavior type's.
@@ -834,7 +834,7 @@ internal sealed class HandbookFingerprinter
         var fp = new HandbookFingerprint().Add("ebh-type");
         for (Type? t = type; t is not null && t != typeof(object); t = t.BaseType)
         {
-            fp.Add(t.FullName ?? t.Name).Add(codeIdentity.Of(t.Assembly));
+            fp.Add(codeIdentity.NameOf(t)).Add(codeIdentity.Of(t.Assembly));
             var patches = new List<string>();
             foreach (MethodInfo method in t.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
             {

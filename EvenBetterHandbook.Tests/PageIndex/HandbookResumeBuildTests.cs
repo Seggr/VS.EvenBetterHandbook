@@ -422,7 +422,9 @@ public sealed class HandbookResumeBuildTests : HandbookTestWorld
     private List<CookingRecipe> Meals()
     {
         AddPots();
-        return Enumerable.Range(0, 4).Select(i => Meal("meal-" + i, ("base", 1, 2, [Valid("game:thing-" + (i + 1)), Valid("*:thing-1*")]), ("extra", 0, 1, [Valid("other:thing-" + 3 * i)]))).ToList();
+        // Every third thing is another mod's.
+        int[] game = [1, 2, 4, 5];
+        return Enumerable.Range(0, 4).Select(i => Meal("meal-" + i, ("base", 1, 2, [Valid("game:thing-" + game[i]), Valid("*:thing-1*")]), ("extra", 0, 1, [Valid("other:thing-" + 3 * i)]))).ToList();
     }
 
     [Fact]

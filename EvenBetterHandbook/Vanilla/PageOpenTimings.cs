@@ -160,7 +160,7 @@ internal static class PageOpenTimings
         method = AccessTools.DeclaredMethod(method.DeclaringType, method.Name) ?? method;
         if (Covered.Add(method))
         {
-            harmony!.Patch(method, First(nameof(PagePrefix)), Last(nameof(PagePostfix)));
+            harmony!.Patch(method, First(nameof(PagePrefix)), Last(nameof(PagePostfix)), finalizer: Last(nameof(PageFinalizer)));
         }
     }
 
@@ -194,6 +194,16 @@ internal static class PageOpenTimings
             opening.Built = true;
             opening.Use = PageBuilderPatches.Last;
             opening.Stacks = opening.Use?.Stacks ?? opening.Stacks;
+        }
+    }
+
+    /// <summary>The page threw (the exception goes on unchanged): it has no line, and the next page starts anew.</summary>
+    private static void PageFinalizer(bool __state)
+    {
+        if (__state && open is { Built: false })
+        {
+            open = null;
+            PagePartTimings.Close();
         }
     }
 

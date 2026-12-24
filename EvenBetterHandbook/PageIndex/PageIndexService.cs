@@ -156,6 +156,9 @@ internal sealed class PageIndexService : IDisposable
     /// </summary>
     public bool WantsQuiet => run is { Work: { } work, Stage: Stage.Restoring or Stage.Asking } && (!work.FactsKnown || work.HasMissingFacts);
 
+    /// <summary>Whether the main thread still has facts to read: that waits for the workers of the handbook's build.</summary>
+    public bool HasQuestions => run is { Work.HasMissingFacts: true, Stage: Stage.Asking };
+
     /// <summary>
     /// The main thread's share, once per frame: at most <paramref name="budgetTicks"/> <see cref="Stopwatch"/> ticks, but one question. True:
     /// it asked something, so the frame has had its share.

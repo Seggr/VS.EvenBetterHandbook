@@ -313,8 +313,14 @@ internal sealed class HandbookBuilder : IDisposable
 
     /// <summary>Whether no worker of a build goes through the handbook's stacks, so that the main thread may ask them what writes to shared
     /// objects of the game. Main thread.</summary>
-    public bool IsQuiet => StoreLoading?.Invoke() != true
-        && (Plan.Stage == HandbookBuildStage.Done || (Volatile.Read(ref backgroundWork) == 0 && (!recipeStarted || recipeFinished)));
+    public bool IsQuiet => BusyWith is null;
+
+    /// <summary>What goes through the handbook's stacks now, for the log; null: nothing does (<see cref="IsQuiet"/>). Main thread.</summary>
+    public string? BusyWith => StoreLoading?.Invoke() == true ? "the load of the handbook cache"
+        : Plan.Stage == HandbookBuildStage.Done ? null
+        : recipeStarted && !recipeFinished ? "the recipes of the handbook build"
+        : Volatile.Read(ref backgroundWork) > 0 ? "the pages of the handbook build"
+        : null;
 
     /// <summary>A handbook cache load was started for the current build: its item pages wait for it (main thread).</summary>
     public void ExpectStore() => storePending = !disposed;

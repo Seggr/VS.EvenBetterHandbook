@@ -33,6 +33,9 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     /// <summary>How often retired pages are disposed (ms).</summary>
     private const long FlushIntervalMs = 1000;
 
+    /// <summary>How long the page index waits for the build's workers before the log says so (ms).</summary>
+    private const long IndexWaitNoteMs = 60_000;
+
     private readonly HandbookRuntime runtime;
     private readonly ICoreClientAPI capi;
     private readonly ILogger logger;
@@ -48,6 +51,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
     private readonly long frameBudgetTicks;
     private long cacheWrittenForBuild;
     private long readyRaisedForBuild;
+    private long? indexWaitsSinceMs; // the page index has questions left and a worker goes through the stacks
     private bool timingCachePending; // load timings: the cache load of this session's first build has not ended yet
 
     public HandbookSession(HandbookRuntime runtime, ICoreClientAPI capi, ILogger logger, HandbookConfig config, ModSystemSurvivalHandbook system,
@@ -538,10 +542,12 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         }
         // The page index first: it needs a second or so of the main thread in all, the build minutes, and pages opened meanwhile are slow
         // without it.
-        if (PageIndex?.Step(frameBudgetTicks, quiet: Builder.IsQuiet) != true)
+        string? busy = Builder.BusyWith;
+        if (PageIndex?.Step(frameBudgetTicks, quiet: busy is null) != true)
         {
             Builder.Step();
         }
+        NoteIndexWait(busy);
         if (HandbookLoadTimings.Waiting)
         {
             ReportLoadTimings();
@@ -560,6 +566,26 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         {
             lastFlushMs = now;
             FlushRetired();
+        }
+    }
+
+    /// <summary>
+    /// Says once per session when the page index still cannot ask its questions after <see cref="IndexWaitNoteMs"/>: the wait has no limit, and
+    /// a cache load that hangs would keep it from ever being ready. <paramref name="busy"/>: <see cref="HandbookBuilder.BusyWith"/>.
+    /// </summary>
+    private void NoteIndexWait(string? busy)
+    {
+        if (busy is null || PageIndex?.HasQuestions != true)
+        {
+            indexWaitsSinceMs = null;
+            return;
+        }
+        long now = capi.ElapsedMilliseconds;
+        indexWaitsSinceMs ??= now;
+        if (now - indexWaitsSinceMs >= IndexWaitNoteMs && once.First("page-index-waits"))
+        {
+            logger.Notification("Page index: Still waiting after {0} s, for {1}; until then pages are built from the full lists: they are right, but open slower (this is not an error).",
+                IndexWaitNoteMs / 1000, busy);
         }
     }
 

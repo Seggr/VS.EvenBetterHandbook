@@ -224,6 +224,45 @@ public sealed class HandbookSessionStartTests : HandbookTestWorld
     }
 
     [Fact]
+    public void TheLogSaysOnceWhatTheIndexWaitsFor()
+    {
+        var notes = new System.Collections.Generic.List<string>();
+        ((GameStub)(object)logger).Answers["Notification"] = a =>
+        {
+            string note = string.Format((string)a[0]!, a.Length > 1 && a[1] is object[] values ? values : []);
+            lock (notes)
+            {
+                notes.Add(note);
+            }
+            return null;
+        };
+        string[] Waits()
+        {
+            lock (notes)
+            {
+                return notes.Where(n => n.Contains("Still waiting", StringComparison.Ordinal)).ToArray();
+            }
+        }
+        Start();
+        object store = AccessTools.Field(typeof(ModRuntime.HandbookSession), "store").GetValue(session)!;
+        var loading = AccessTools.Field(store.GetType(), "loading");
+        loading.SetValue(store, 1);
+        Assert.True(SpinWait.SpinUntil(() => IndexStage == "Asking", 30_000));
+        Frame();
+        now += 59_999;
+        Frame();
+        Assert.Empty(Waits());
+        now++;
+        Frame();
+        Assert.Contains("after 60 s, for the load of the handbook cache;", Assert.Single(Waits()));
+        now += 30_000;
+        Frame();
+        Assert.Single(Waits());
+        loading.SetValue(store, 0);
+        FramesUntil(() => session.PageIndex!.IsReady, "the index is not ready");
+    }
+
+    [Fact]
     public void ACacheLoadThatCannotStartCancelsTheOldOneAndIsQuietOnlyWhenThatEnded()
     {
         session.Builder.StartBuild(Array.Empty<GuiHandbookPage>(), all);

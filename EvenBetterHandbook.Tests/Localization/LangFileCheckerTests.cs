@@ -69,6 +69,45 @@ public sealed class LangFileCheckerTests
     public void DoubleKey() => Assert.Equal("plain: is there twice", OnlyProblem(German().TrimEnd('}') + ", \"plain\": \"Lade\"}"));
 
     [Fact]
+    public void OtherOrder()
+    {
+        const string english = """{ "a": "One", "b": "Two", "c": "Three" }""";
+        Assert.Equal("c: not in the order of en.json, b comes first",
+            Assert.Single(LangFileChecker.Check("de", """{ "a": "Eins", "c": "Drei", "b": "Zwei" }""", english)));
+        // A key that is missing is only missing.
+        Assert.Equal("b: missing", Assert.Single(LangFileChecker.Check("de", """{ "a": "Eins", "c": "Drei" }""", english)));
+    }
+
+    [Theory]
+    [InlineData("bookmark", "Bookmark", 16)]
+    [InlineData("category-all", "All categories", 21)]
+    [InlineData("result-count-one", "1 page", 30)]
+    [InlineData("search-placeholder", "Search...", 30)]
+    [InlineData("status-ready", "Full text ready", 60)]
+    public void TooLong(string key, string text, int limit)
+    {
+        string english = "{\"" + key + "\": \"" + text + "\"}";
+        Assert.Empty(LangFileChecker.Check("de", english.Replace(text, new string('x', limit)), english));
+        Assert.Contains("room for " + limit, Assert.Single(LangFileChecker.Check("de", english.Replace(text, new string('x', limit + 1)), english)));
+        // A Chinese character takes the room of two.
+        Assert.Empty(LangFileChecker.Check("ja", english.Replace(text, new string('\u4E00', limit / 2)), english));
+        Assert.Contains("room for " + limit, Assert.Single(LangFileChecker.Check("ja", english.Replace(text, new string('\u4E00', limit / 2 + 1)), english)));
+    }
+
+    [Fact]
+    public void TooLong_WithWhatIsPutIn()
+    {
+        const string count = """{ "result-count": "{0} pages" }""";
+        Assert.Empty(LangFileChecker.Check("de", count.Replace(" pages", new string('x', 25)), count)); // and five digits
+        Assert.Contains("room for 30", Assert.Single(LangFileChecker.Check("de", count.Replace(" pages", new string('x', 26)), count)));
+        const string scoped = """{ "scope-all": "Everything", "scope-body": "Body", "search-placeholder-scoped": "Search: {0}" }""";
+        Assert.Empty(LangFileChecker.Check("en", scoped, scoped));
+        string german = scoped.Replace("Everything", "Alles").Replace("Search", "Suche");
+        Assert.Empty(LangFileChecker.Check("de", german.Replace("Body", new string('x', 23)), scoped));
+        Assert.Contains("room for 30", Assert.Single(LangFileChecker.Check("de", german.Replace("Body", new string('x', 24)), scoped)));
+    }
+
+    [Fact]
     public void NoText() => Assert.Contains("plain: is not a text", LangFileChecker.Check("de", German().Replace("\"" + GermanPlain + "\"", "null"), English));
 
     [Theory]

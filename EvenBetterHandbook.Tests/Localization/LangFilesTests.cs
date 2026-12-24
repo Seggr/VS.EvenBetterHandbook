@@ -85,6 +85,7 @@ public sealed class LangFilesTests
         Assert.Empty(LangFileChecker.EqualToEnglish.Keys.Except(english.Keys));
         Assert.Empty(LangFileChecker.EqualToEnglish.Values.Where(v => v != "*").SelectMany(v => v.Split(' ')).Except(LangFileChecker.Languages));
         Assert.Empty(UnusedKeys.Except(english.Keys));
+        Assert.All(LangFileChecker.LongestTexts.Keys, l => Assert.Contains(english.Keys, k => k == l || (l.EndsWith('*') && k.StartsWith(l[..^1], StringComparison.Ordinal))));
     }
 
     [Fact]

@@ -31,8 +31,11 @@ To try a text before you send it: unpack the mod's zip into a folder in `Mods` (
 - Thai: a normal space between phrases, at most 40 characters apart. The game breaks lines only there and loses characters of a longer run.
   Chinese needs nothing: the mod adds the places to wrap. Japanese and Korean need nothing either.
 
-`dotnet test --filter Localization` checks all of this and that every language is there (`EvenBetterHandbook.Tests/Localization/`). A
-text that equals the English is refused unless it is in `LangFileChecker.EqualToEnglish`; add it there if it really is the same word.
+`dotnet test EvenBetterHandbook.Tests --filter Localization` checks the form: that every language is there, keys and their order,
+placeholders, what must stay as it is, signs and characters, Thai runs, and the lengths marked "checked" below. It cannot check the wording
+(the game's words, texts that fit any number). The test project needs an installed Vintage Story 1.22; set `VINTAGE_STORY` to its folder.
+
+A text that equals the English is refused unless it is in `LangFileChecker.EqualToEnglish`; add it there if it really is the same word.
 
 ## Adding a language
 
@@ -43,13 +46,16 @@ does). The zip takes every file of the folder; nothing else is to do.
 
 ## What the texts are for
 
+Lengths are in characters, a number counted as five digits and a Chinese, Japanese or Korean character as two. They come from the average
+width of letters, so a text just under the limit can still be too wide.
+
 | Key | Where it is and what it means |
 |---|---|
-| `status-*` | Status line at the top of the handbook window, one line. About 60 characters, longer ones end in "…". `{0}` of `{1}` things are done |
+| `status-*` | Status line at the top of the handbook window, one line. At most 60 characters (checked), longer ones end in "…". `{0}` of `{1}` things are done |
 | `status-indexing-*`, `status-finishing`, `status-components` | The mod reads names / recipes / pages into its search index. "Components": the ingredients of recipes |
 | `status-ready` | Everything can be searched now, the texts of the pages too |
 | `status-cached`, `status-cached-pages` | The handbook can be used with what was saved last time, while the mod looks for changes |
-| `result-count`, `result-count-one` | How many pages the search found. About 30 characters |
+| `result-count`, `result-count-one` | How many pages the search found. At most 30 characters (checked) |
 | `unavailable` | Chat message when the handbook cannot be opened |
 | `command-reload-desc` | Help text of the command that loads the handbook again. "Matching": comparing every recipe with every item |
 | `command-verify-*` | Answers of that command with `verifyrecipes` / `verifycomponents`: the saved data is compared with freshly made data. "Exercise the cache": really test it |
@@ -59,16 +65,16 @@ does). The zip takes every file of the folder; nothing else is to do.
 | `command-ebh-*` (others) | Answers of the commands in the chat. `{2}` in `-done`, `-cancelled`, `-rebuilt`, `-failed` is a file path |
 | `command-ebh-comparepages-unknown` | `{0}` is the code the player typed |
 | `tab-bookmarks` | Tab with the player's bookmarked pages |
-| `bookmark` | Label of the switch on a page that bookmarks it. A noun or a command, **at most 16 characters** |
+| `bookmark` | Label of the switch on a page that bookmarks it. A noun or a command, **at most 16 characters** (checked) |
 | `scope-*` | Menu "what to search": everything, only the title, only the components (what things are made of), only the page's text ("Body") |
 | `group-*` | Headings over the search results: tutorials, then hits in the title, in the components, in the page's text. `group-pages`: other pages. `group-scope`: hits, when only one of them is searched |
-| `category-all` | First entry of the category list. About 19 characters |
+| `category-all` | First entry of the category list. At most 21 characters (checked), better 19 in Cyrillic |
 | `category-mod` | Entry of that list for the pages of one mod; `{0}` is its name. "Mod": a game modification |
 | `search-options` | Tooltip of the gear button next to the search field |
-| `search-placeholder-scoped` | Grey text in the empty search field; `{0}` is a `scope-*` text such as "Title". About 30 characters |
+| `search-placeholder-scoped` | Grey text in the empty search field; `{0}` is a `scope-*` text such as "Title". At most 30 characters together (checked), as for `search-placeholder` |
 | `handbook-title`, `pause-game`, `close-handbook`, `overview`, `close`, `search-placeholder`, `tab-tutorials`, `tab-everything`, `tab-guide`, `tab-stack` | Words the game has itself. The mod shows the game's word and takes these only where the game's file for the language has none (nearly all of them in Serbian) |
 | `pause-game` | Switch: the game pauses while the handbook is open |
-| `close-handbook`, `overview`, `close` | Buttons. "Overview" goes back to the list of pages. About 16 characters |
+| `close-handbook`, `overview`, `close` | Buttons. "Overview" goes back to the list of pages. About 16 characters fit; not checked, because the words are the game's and some of them are longer |
 | `tab-guide`, `tab-stack` | Tabs with the guide pages, and with all blocks and items |
 | `modname` | The mod's name, not translated. Not shown anywhere at present |
 

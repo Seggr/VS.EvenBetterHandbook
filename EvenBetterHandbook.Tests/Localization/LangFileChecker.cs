@@ -77,6 +77,21 @@ internal static class LangFileChecker
     /// <summary>The game breaks Thai only at spaces and loses characters of a longer run (framework lesson GUI-32).</summary>
     internal const int LongestThaiRun = 40;
 
+    /// <summary>
+    /// The room of a text in characters (a key ending in <c>*</c>: every key that starts so), a number taken as five digits. From the
+    /// average width of letters, so an estimate: docs/localization.md. The button row is not here: its words are the game's.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, int> LongestTexts = new Dictionary<string, int>(StringComparer.Ordinal)
+    {
+        ["bookmark"] = 16,
+        ["category-all"] = 21,
+        ["result-count"] = 30,
+        ["result-count-one"] = 30,
+        ["search-placeholder"] = 30,
+        ["search-placeholder-scoped"] = 30, // with each scope's name
+        ["status-*"] = 60,
+    };
+
     private static readonly Regex Placeholder = new(@"\{\d+\}", RegexOptions.CultureInvariant);
 
     /// <summary>The languages without a file, and the files that belong to no language (the game would ignore them).</summary>
@@ -121,6 +136,12 @@ internal static class LangFileChecker
         Dictionary<string, string> english = Parse(englishJson, problems);
         Dictionary<string, string> texts = Parse(json, problems);
         problems.AddRange(english.Keys.Where(k => !texts.ContainsKey(k)).Select(k => k + ": missing"));
+        (string Expected, string Found) wrongPlace = english.Keys.Where(texts.ContainsKey).Zip(texts.Keys.Where(english.ContainsKey)).FirstOrDefault(p => p.First != p.Second);
+        if (wrongPlace.Found is not null)
+        {
+            problems.Add(wrongPlace.Found + ": not in the order of en.json, " + wrongPlace.Expected + " comes first");
+        }
+        problems.AddRange(CheckLengths(texts));
         foreach ((string key, string text) in texts)
         {
             if (!english.TryGetValue(key, out string? source))
@@ -132,6 +153,24 @@ internal static class LangFileChecker
         }
         return problems;
     }
+
+    private static IEnumerable<string> CheckLengths(Dictionary<string, string> texts)
+    {
+        foreach ((string key, string text) in texts)
+        {
+            int limit = LongestTexts.FirstOrDefault(l => l.Key == key || (l.Key.EndsWith('*') && key.StartsWith(l.Key[..^1], StringComparison.Ordinal))).Value;
+            string shown = key == "search-placeholder-scoped"
+                ? text.Replace("{0}", texts.Where(t => t.Key.StartsWith("scope-", StringComparison.Ordinal)).Select(t => t.Value).MaxBy(Width) ?? "", StringComparison.Ordinal)
+                : Placeholder.Replace(text, "12345");
+            if (limit > 0 && Width(shown) > limit)
+            {
+                yield return $"{key}: \"{shown}\" is {Width(shown)} characters wide, there is room for {limit}";
+            }
+        }
+    }
+
+    /// <summary>The length; a Chinese, Japanese or Korean character is as wide as two others.</summary>
+    private static int Width(string text) => text.Sum(c => c is (>= '\u1100' and <= '\u11FF') or (>= '\u2E80' and <= '\uD7A3') or (>= '\uF900' and <= '\uFAFF') or (>= '\uFF00' and <= '\uFF60') ? 2 : 1);
 
     private static IEnumerable<string> CheckText(string language, string key, string text, string english)
     {

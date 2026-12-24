@@ -1,8 +1,10 @@
 extern alias mod;
 
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -26,6 +28,7 @@ namespace EvenBetterHandbook.Tests.PageIndex;
 public sealed class RandomPiePatchTests : HandbookTestWorld
 {
     private readonly Harmony foreign = new("ebh-tests-pies");
+    private readonly Harmony seeing = new("ebh-tests-seeing");
     private readonly List<string> notes = new();
     private readonly ItemStack[] all;
 
@@ -51,7 +54,9 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
         }
         Add("game:meat-raw", new Item());
         Add("game:meat-cooked", new Item());
+        Add("game:plain", new Described());
         all = stacks.ToArray();
+        (asked, seen) = (0, 0);
         cache["handbookallstacks"] = all;
         cache["handbookpierecipes"] = new[]
         {
@@ -64,6 +69,7 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
     public override void Dispose()
     {
         foreign.UnpatchAll("ebh-tests-pies");
+        seeing.UnpatchAll("ebh-tests-seeing");
         Pies.OnUnpatched();
         base.Dispose();
     }
@@ -103,6 +109,8 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
         ValidStacks? none = null;
         return BlockPie.GenerateRandomPie(capi, ref none, Recipe(recipe), wanted is null ? null : Of(wanted));
     }
+
+    private ValidStacks Entry(CookingRecipe recipe, ItemStack? wanted) => Pies.EntryOf(capi, all, recipe, wanted, out _);
 
     private static string Text(ValidStacks entry) => string.Join(" / ", entry.Select(e => e.Key.Code + "=" + Paths(e.Value)));
 
@@ -159,8 +167,8 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
         Assert.Equal(pies.Length, stage.Count);
         foreach (CookingRecipe pie in pies)
         {
-            Assert.Equal(stage[pie.Code!], Text(Pies.EntryOf(capi, all, pie, null)));
-            Assert.Equal(stage[pie.Code!], Text(Pies.EntryOf(capi, all, pie, Of("game:fruit-red").Collectible)));
+            Assert.Equal(stage[pie.Code!], Text(Entry(pie, null)));
+            Assert.Equal(stage[pie.Code!], Text(Entry(pie, Of("game:fruit-red"))));
         }
         Assert.Contains("filling=fruit-blue*3,fruit-red*3,fruit-black*3", stage["wild"]);
         Assert.Contains("filling=meat-raw,meat-cooked", stage["meat"]);
@@ -172,7 +180,7 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
     {
         Replace(nameof(ReplacedPieMaker));
         Install();
-        ValidStacks entry = Pies.EntryOf(capi, all, Recipe("berries"), null);
+        ValidStacks entry = Entry(Recipe("berries"), null);
         ValidStacks? given = entry;
         BlockPie.GenerateRandomPie(capi, ref given, Recipe("berries"), Of("game:fruit-red"));
         Assert.Same(entry, given);
@@ -213,6 +221,135 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
         Assert.Empty(log);
     }
 
+    private static int seen;
+
+    private static void Sees() => seen++;
+
+    private static void Nothing()
+    {
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheMessageNamesThoseWhosePatchesAreLeftOutAndTheOthersRun(bool byReference)
+    {
+        // What the game's method would have called, in each of its two forms, and one that only looks at the result.
+        foreign.Patch(AccessTools.Method(typeof(CookingRecipe), nameof(CookingRecipe.Matches), byReference ? [typeof(ItemStack[]), typeof(int).MakeByRefType()] : [typeof(ItemStack[])]),
+            postfix: new HarmonyMethod(typeof(RandomPiePatchTests), nameof(Nothing)));
+        seeing.Patch(AccessTools.Method(typeof(BlockPie), nameof(BlockPie.GenerateRandomPie)), postfix: new HarmonyMethod(typeof(RandomPiePatchTests), nameof(Sees)));
+        Add("game:fruit-hidden", new Item());
+        cache["handbookpierecipes"] = new[] { Pie("hidden", Valid("game:fruit-hidden")) };
+        Install();
+        Assert.All(Make("hidden", null), Assert.Null);
+        Assert.Equal(1, seen);
+        string note = Assert.Single(notes);
+        Assert.Contains("ebh-tests-pies", note);
+        Assert.DoesNotContain("ebh-tests-seeing", note);
+    }
+
+    [Fact]
+    public void AMessageThatCannotBeWrittenDoesNotKeepThePageFromOpening()
+    {
+        ((GameStub)(object)logger).Answers["Notification"] = _ => throw new InvalidOperationException("no log");
+        ((GameStub)(object)logger).Answers["VerboseDebug"] = _ => throw new InvalidOperationException("no log");
+        Add("game:fruit-hidden", new Item());
+        cache["handbookpierecipes"] = new[] { Pie("hidden", Valid("game:fruit-hidden")), Pie("gone", Valid("game:fruit-hidden")) };
+        Install();
+        Assert.Equal(["meal hidden", "meal gone"], Build(Of("game:dough-rye"), all).Where(c => c.StartsWith("meal ", StringComparison.Ordinal)));
+        Assert.All(Make("gone", "game:dough-rye"), Assert.Null);
+    }
+
+    // ---------- made once ----------
+
+    private static int asked;
+
+    private static void Asks() => asked++;
+
+    /// <summary>Another mod that lets raw meat into every filling.</summary>
+    private static void MeatFits(CookingRecipeIngredient __instance, ItemStack? inputStack, ref CookingRecipeStack? __result)
+    {
+        if (__instance.Code == "filling" && inputStack?.Collectible.Code.Path == "meat-raw")
+        {
+            __result ??= __instance.ValidStacks[0];
+        }
+    }
+
+    [Fact]
+    public void ThePagesOfAllItemsShareWhatWasMadeOfARecipe()
+    {
+        foreach (CookingRecipe recipe in (CookingRecipe[])cache["handbookpierecipes"])
+        {
+            ValidStacks rye = Entry(recipe, Of("game:dough-rye"));
+            Assert.Same(rye, Entry(recipe, Of("game:dough-spelt")));
+            Assert.Same(rye, Entry(recipe, Of("game:fruit-red")));
+            Assert.Same(rye, Entry(recipe, Of("game:plain")));
+            Assert.Same(rye, Entry(recipe, null));
+        }
+        Assert.Equal(3, Made);
+    }
+
+    [Fact]
+    public void AnItemOnlyAnotherModsPatchLetsInHasItsOwn()
+    {
+        foreign.Patch(AccessTools.Method(typeof(CookingRecipeIngredient), nameof(CookingRecipeIngredient.GetMatchingStack)), postfix: new HarmonyMethod(typeof(RandomPiePatchTests), nameof(MeatFits)));
+        ValidStacks shared = Entry(Recipe("berries"), Of("game:dough-rye"));
+        ItemStack meat = Of("game:meat-raw");
+        ValidStacks own = Pies.EntryOf(capi, all, Recipe("berries"), meat, out string? problem);
+        Assert.Null(problem);
+        Assert.NotSame(shared, own);
+        Assert.Contains("meat-raw", Text(own));
+        Assert.DoesNotContain("meat-raw", Text(shared));
+        Assert.Same(own, Entry(Recipe("berries"), Of("game:meat-raw")));
+        Assert.Same(shared, Entry(Recipe("berries"), Of("game:dough-spelt")));
+    }
+
+    [Fact]
+    public void WhetherAPieCanBeMadeIsAskedOncePerPage()
+    {
+        foreign.Patch(AccessTools.Method(typeof(CookingRecipeIngredient), nameof(CookingRecipeIngredient.GetMatchingStack)), postfix: new HarmonyMethod(typeof(RandomPiePatchTests), nameof(Asks)));
+        ItemStack page = Of("game:meat-raw");
+        Pies.EntryOf(capi, all, Recipe("berries"), page, out string? problem);
+        Assert.Contains("none of its ingredients takes", problem);
+        Assert.True(asked > 0);
+        asked = 0;
+        // Once a second while the page is open.
+        for (int i = 0; i < 10; i++)
+        {
+            Pies.EntryOf(capi, all, Recipe("berries"), page, out string? again);
+            Assert.Equal(problem, again);
+        }
+        Assert.Equal(0, asked);
+        // Another stack of the item may have attributes of its own.
+        Pies.EntryOf(capi, all, Recipe("berries"), Of("game:meat-raw"), out _);
+        Assert.True(asked > 0);
+    }
+
+    private static int Made => ((ICollection)AccessTools.Field(typeof(Pies), "made").GetValue(null)!).Count;
+
+    [Fact]
+    public void NothingOfItIsKeptAfterTheRecipesOrTheWorld()
+    {
+        Install();
+        CookingRecipe berries = Recipe("berries");
+        ModRuntime.HandbookSession session = Session();
+        try
+        {
+            session.Builder.StartBuild([], all);
+            Entry(berries, null);
+            Assert.Equal(1, Made);
+            Until(session, () => RecipesFinished(session), "the recipes do not end");
+            Assert.Equal(0, Made);
+            Entry(berries, null);
+            Assert.Equal(1, Made);
+        }
+        finally
+        {
+            End(session);
+        }
+        Assert.Equal(0, Made);
+    }
+
     [Fact]
     public void WhatOthersThrowIsNotCaught()
     {
@@ -237,6 +374,30 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
 
     // ---------- the pie recipes themselves ----------
 
+    private ModRuntime.HandbookSession Session()
+        => new(null!, capi, logger, new ModCore.HandbookConfig { FrameBudgetMs = 0.0001, UsePageIndex = false, UseIndexCache = false },
+            (ModSystemSurvivalHandbook)RuntimeHelpers.GetUninitializedObject(typeof(ModSystemSurvivalHandbook)), harmony, new ModCore.HandbookOnceLog());
+
+    private static T Of<T>(ModRuntime.HandbookSession session, string field)
+        => (T)AccessTools.Field(typeof(ModRuntime.HandbookBuilder), field).GetValue(session.Builder)!;
+
+    private static bool RecipesFinished(ModRuntime.HandbookSession session) => Of<bool>(session, "recipeFinished");
+
+    private void Until(ModRuntime.HandbookSession session, Func<bool> done, string what)
+    {
+        for (var watch = Stopwatch.StartNew(); !done(); Thread.Sleep(1))
+        {
+            Assert.True(watch.ElapsedMilliseconds < 30_000, what + "; " + string.Join("\n", log));
+            session.OnRenderFrame(0.016f, EnumRenderStage.Before);
+        }
+    }
+
+    private static void End(ModRuntime.HandbookSession session)
+    {
+        session.Dispose();
+        SpinWait.SpinUntil(() => Of<int>(session, "backgroundWork") == 0, 30_000);
+    }
+
     [Fact]
     public void AnItemPageOpenedBeforeThePieRecipesAreMadeHasThem()
     {
@@ -245,8 +406,7 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
         Assert.Throws<NullReferenceException>(() => Build(Of("game:fruit-blue"), all));
 
         Install();
-        var session = new ModRuntime.HandbookSession(null!, capi, logger, new ModCore.HandbookConfig { FrameBudgetMs = 0.0001, UsePageIndex = false, UseIndexCache = false },
-            (ModSystemSurvivalHandbook)RuntimeHelpers.GetUninitializedObject(typeof(ModSystemSurvivalHandbook)), harmony, new ModCore.HandbookOnceLog());
+        ModRuntime.HandbookSession session = Session();
         try
         {
             session.Builder.StartBuild([], all);
@@ -260,7 +420,7 @@ public sealed class RandomPiePatchTests : HandbookTestWorld
         }
         finally
         {
-            session.Dispose();
+            End(session);
         }
     }
 

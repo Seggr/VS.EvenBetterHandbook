@@ -304,10 +304,14 @@ internal sealed class HandbookBuilder : IDisposable
     /// </summary>
     public System.Func<bool>? HoldRecipes { get; set; }
 
+    /// <summary>Whether the handbook cache load of the current build still runs: it goes through every handbook stack, also after the build
+    /// gave up waiting for it.</summary>
+    public System.Func<bool>? StoreLoading { get; set; }
+
     /// <summary>Whether no worker of a build goes through the handbook's stacks, so that the main thread may ask them what writes to shared
     /// objects of the game. Main thread.</summary>
-    public bool IsQuiet => Plan.Stage == HandbookBuildStage.Done
-        || (Volatile.Read(ref backgroundWork) == 0 && (!recipeStarted || recipeFinished) && !(storePending && SinceBuildStartMs < StoreWaitLimitMs));
+    public bool IsQuiet => StoreLoading?.Invoke() != true
+        && (Plan.Stage == HandbookBuildStage.Done || (Volatile.Read(ref backgroundWork) == 0 && (!recipeStarted || recipeFinished)));
 
     /// <summary>A handbook cache load was started for the current build: its item pages wait for it (main thread).</summary>
     public void ExpectStore() => storePending = !disposed;
@@ -914,7 +918,8 @@ internal sealed class HandbookBuilder : IDisposable
         }
         if (HoldRecipes?.Invoke() == true && SinceBuildStartMs < StoreWaitLimitMs)
         {
-            // The page index reads the stacks on the main thread first: a few seconds after a change of the mods, nothing otherwise.
+            // The page index asks the stacks on the main thread first. Whether it has to is known once its worker has hashed every item, so this
+            // waits for that at every start, and for the questions only after a change of the mods.
             return false;
         }
         StartRecipes();

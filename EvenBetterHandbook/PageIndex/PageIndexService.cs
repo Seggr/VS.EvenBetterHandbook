@@ -151,7 +151,8 @@ internal sealed class PageIndexService : IDisposable
 
     /// <summary>
     /// Whether facts are missing, or nobody knows yet, and the main thread did not read them so far: no worker should start on the handbook's
-    /// stacks meanwhile (<see cref="HandbookBuilder.HoldRecipes"/>). False as soon as everything was found on disk.
+    /// stacks meanwhile (<see cref="HandbookBuilder.HoldRecipes"/>). True at every start until each item was hashed and its facts looked up;
+    /// false from then on when all of them were on disk.
     /// </summary>
     public bool WantsQuiet => run is { Work: { } work, Stage: Stage.Restoring or Stage.Asking } && (!work.FactsKnown || work.HasMissingFacts);
 
@@ -161,7 +162,7 @@ internal sealed class PageIndexService : IDisposable
     /// </summary>
     /// <param name="budgetTicks">The time it may take.</param>
     /// <param name="quiet">No worker of the handbook's build goes through its stacks (<see cref="HandbookBuilder.IsQuiet"/>): reading facts
-    /// waits for that. It does not wait for the pages, which take minutes.</param>
+    /// waits for that, however long it takes. It does not wait for the pages, which take minutes.</param>
     public bool Step(long budgetTicks, bool quiet)
     {
         if (run is not { } current)

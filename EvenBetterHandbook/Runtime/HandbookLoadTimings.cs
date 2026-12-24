@@ -139,7 +139,21 @@ internal sealed class HandbookLoadTimings : IRenderer
 
     /// <summary>Logs the page index's counts (<c>metric=pageIndex</c>) of build <paramref name="build"/> once. Any thread. Never throws.</summary>
     public static void PageIndex(int build, long? sinceBuildMs, HandbookPageIndexCounts counts)
-        => current?.Log(build, "pageIndex", sinceBuildMs, null, end: null, null, counts);
+    {
+        if (current is { } t)
+        {
+            t.Log(build, "pageIndex", sinceBuildMs, null, end: null, line: ms => HandbookTimingFormat.PageIndex(t.mode, t.version, t.cache, ms, sinceBuildMs, counts));
+        }
+    }
+
+    /// <summary>Logs how much of build <paramref name="build"/> came from disk (<c>metric=resume</c>) once. Any thread. Never throws.</summary>
+    public static void Resume(int build, long? sinceBuildMs, HandbookResumeCounts counts)
+    {
+        if (current is { } t)
+        {
+            t.Log(build, "resume", sinceBuildMs, null, end: null, line: ms => HandbookTimingFormat.Resume(t.mode, t.version, t.cache, ms, sinceBuildMs, counts));
+        }
+    }
 
     /// <summary>Whether load timings are measured in this game session (config <c>LogLoadTimings</c>). Cheap.</summary>
     public static bool Active => current is not null;
@@ -185,7 +199,8 @@ internal sealed class HandbookLoadTimings : IRenderer
         }
     }
 
-    private void Log(int build, string metric, long? sinceBuildMs, int? pages, string? end, long? durationMs = null, HandbookPageIndexCounts? counts = null)
+    private void Log(int build, string metric, long? sinceBuildMs, int? pages, string? end, long? durationMs = null,
+        System.Func<long, string>? line = null)
     {
         try
         {
@@ -216,9 +231,9 @@ internal sealed class HandbookLoadTimings : IRenderer
                     return;
                 }
                 long now = Stopwatch.GetTimestamp();
-                Write(counts is null
+                Write(line is null
                     ? HandbookTimingFormat.Metric(mode, version, cache, metric, ToMs(now - startTicks), sinceBuildMs, pages, durationMs: durationMs)
-                    : HandbookTimingFormat.PageIndex(mode, version, cache, ToMs(now - startTicks), sinceBuildMs, counts));
+                    : line(ToMs(now - startTicks)));
                 if (end is not null)
                 {
                     done = true;

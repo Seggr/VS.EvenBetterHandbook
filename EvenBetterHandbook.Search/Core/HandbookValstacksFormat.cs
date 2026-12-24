@@ -47,6 +47,12 @@ public static class HandbookValstacksFormat
     /// </summary>
     public const string AcaFileName = "recipe-valstacks-aca.ebhvalstacks";
 
+    /// <summary>
+    /// The file name of the matches of an unfinished build, next to the finished cache <paramref name="fileName"/>. The same layout with
+    /// another magic (<c>EBHW</c>), so that neither is ever read as the other.
+    /// </summary>
+    public static string PartialFileName(string fileName) => Path.ChangeExtension(fileName, ".ebhvalpart");
+
     /// <summary>The header size in bytes: magic, format version, context hash.</summary>
     public const int HeaderSize = 16;
 
@@ -65,6 +71,7 @@ public static class HandbookValstacksFormat
     private const int MaxInitialCapacity = 65536;
 
     private static readonly byte[] Magic = "EBHV"u8.ToArray();
+    private static readonly byte[] PartialMagic = "EBHW"u8.ToArray();
     private const int EndMarker = 0x21444E45; // "END!"
 
     /// <summary>
@@ -73,15 +80,16 @@ public static class HandbookValstacksFormat
     /// recipe, ingredient list, ingredient or match list; a null, duplicate or not valid UTF-16 recipe code; duplicate universe
     /// fingerprints; more than <see cref="MaxCount"/> universe fingerprints or recipes; more than <see cref="MaxIngredients"/> ingredients
     /// in a recipe; a match outside the universe, matches not strictly
-    /// ascending): such a cache must never be written.
+    /// ascending): such a cache must never be written. <paramref name="partial"/>: the matches of an unfinished build
+    /// (<see cref="PartialFileName"/>).
     /// </summary>
-    public static void Write(Stream output, ulong contextHash, HandbookValstacksCache cache)
+    public static void Write(Stream output, ulong contextHash, HandbookValstacksCache cache, bool partial = false)
     {
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(cache);
         Validate(cache);
         Span<byte> header = stackalloc byte[HeaderSize];
-        Magic.CopyTo(header);
+        (partial ? PartialMagic : Magic).CopyTo(header);
         BinaryPrimitives.WriteInt32LittleEndian(header[4..], FormatVersion);
         BinaryPrimitives.WriteUInt64LittleEndian(header[8..], contextHash);
         output.Write(header);
@@ -118,16 +126,17 @@ public static class HandbookValstacksFormat
     /// <summary>
     /// Reads a cache written by <see cref="Write"/>, expecting <paramref name="expectedContextHash"/>. Never throws for anything the stream
     /// or its bytes do: a file cut anywhere (also inside the gzip trailer), with data after the end marker, or breaking the format's rules
-    /// is <see cref="HandbookShardReadStatus.Corrupt"/>; only a null <paramref name="input"/> throws.
+    /// is <see cref="HandbookShardReadStatus.Corrupt"/>; only a null <paramref name="input"/> throws. A finished cache is not read as a
+    /// <paramref name="partial"/> one, nor the other way round.
     /// </summary>
-    public static HandbookValstacksReadResult Read(Stream input, ulong expectedContextHash)
+    public static HandbookValstacksReadResult Read(Stream input, ulong expectedContextHash, bool partial = false)
     {
         ArgumentNullException.ThrowIfNull(input);
         try
         {
             Span<byte> header = stackalloc byte[HeaderSize];
             int got = input.ReadAtLeast(header, HeaderSize, throwOnEndOfStream: false);
-            if (got < 4 || !header[..4].SequenceEqual(Magic))
+            if (got < 4 || !header[..4].SequenceEqual(partial ? PartialMagic : Magic))
             {
                 return Fail(HandbookShardReadStatus.NotAShard, "not an EvenBetterHandbook recipe cache file");
             }

@@ -247,4 +247,10 @@ public sealed class HandbookTimingFormatTests
         => Assert.Equal("[EBH-Timing] v=1 mode=ebh ebh=0.3.0 cache=warm metric=pageIndex ms=1500 sinceBuildMs=1200 pages=2 stacks=3 restored=4 recomputed=5"
             + " unknown=6 always=7 ingredients=8 matched=9 tests=10 recipes=11",
             HandbookTimingFormat.PageIndex("ebh", "0.3.0", "warm", 1500, 1200, new HandbookPageIndexCounts(2, 3, 4, 5, 6, 7, 8, 9, 10, 11)));
+
+    [Fact]
+    public void TheResumeLineIsAMetricLineWithItsCounts()
+        => Assert.Equal("[EBH-Timing] v=1 mode=ebh ebh=0.3.0 cache=warm metric=resume ms=1500 sinceBuildMs=1200 pages=2 state=unfinished pagesCached=3 pagesBuilt=4"
+            + " names=5 namesBuilt=6 ingredients=7 ingredientsCached=8 ingredientsBuilt=9",
+            HandbookTimingFormat.Resume("ebh", "0.3.0", "warm", 1500, 1200, new HandbookResumeCounts("unfinished", 2, 3, 4, 5, 6, 7, 8, 9)));
 }

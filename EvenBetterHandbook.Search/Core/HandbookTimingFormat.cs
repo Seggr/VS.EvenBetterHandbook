@@ -18,6 +18,19 @@ namespace EvenBetterHandbook.Core;
 public sealed record HandbookPageIndexCounts(int Items, int Stacks, int Restored, int Recomputed, int UnknownStacks, int AlwaysStacks,
     int Ingredients, int Matched, int Tests, int Recipes);
 
+/// <summary>What a build took over from disk and what it made itself (<see cref="HandbookTimingFormat.Resume"/>).</summary>
+/// <param name="State">What the context directory said of the build before: <c>unfinished</c>, <c>complete</c> or <c>unknown</c>.</param>
+/// <param name="Pages">Item pages taken over from an unfinished build.</param>
+/// <param name="PagesCached">Item pages from the finished cache.</param>
+/// <param name="PagesBuilt">Item pages built.</param>
+/// <param name="Names">Names taken over from an unfinished build.</param>
+/// <param name="NamesBuilt">Names read from the game.</param>
+/// <param name="Ingredients">Recipe ingredients whose matches an unfinished build had.</param>
+/// <param name="IngredientsCached">Recipe ingredients whose matches the finished cache had.</param>
+/// <param name="IngredientsBuilt">Recipe ingredients matched against every stack.</param>
+public sealed record HandbookResumeCounts(string State, int Pages, int PagesCached, int PagesBuilt, int Names, int NamesBuilt, int Ingredients,
+    int IngredientsCached, int IngredientsBuilt);
+
 /// <summary>
 /// The structured load-timing log lines (config <c>LogLoadTimings</c>), one metric per line, stable and grep-able, parsed by
 /// <c>tools/Get-LoadTimings.ps1</c>. Format version <see cref="Version"/>; every value is a single token (no spaces, no <c>=</c>),
@@ -25,6 +38,7 @@ public sealed record HandbookPageIndexCounts(int Items, int Stacks, int Restored
 /// <code>
 /// [EBH-Timing] v=1 mode=vanilla|ebh ebh=&lt;version&gt; cache=cold|warm|off|pending metric=&lt;name&gt; ms=&lt;n&gt; sinceBuildMs=&lt;n|-&gt; pages=&lt;n|-&gt; [durMs=&lt;n&gt;] [src=&lt;token&gt;]
 /// [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=pageIndex ms=.. sinceBuildMs=.. pages=&lt;items&gt; stacks=.. restored=.. recomputed=.. unknown=.. always=.. ingredients=.. matched=.. tests=.. recipes=..
+/// [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=resume ms=.. sinceBuildMs=.. pages=&lt;from an unfinished build&gt; state=unfinished|complete|unknown pagesCached=.. pagesBuilt=.. names=.. namesBuilt=.. ingredients=.. ingredientsCached=.. ingredientsBuilt=..
 /// [EBH-Timing] v=1 mode=.. ebh=.. cache=.. metric=frames ms=&lt;window&gt; count=.. p50=.. p95=.. p99=.. max=.. over33=.. over50=.. first=.. end=ready|incomplete|cap|left
 /// </code>
 /// The page-open lines (config <c>LogPageTimings</c>, <see cref="PageOpen"/>) have a tag of their own, so the load-timing tool skips them:
@@ -76,6 +90,26 @@ public static class HandbookTimingFormat
             ("stacks", counts.Stacks), ("restored", counts.Restored), ("recomputed", counts.Recomputed), ("unknown", counts.UnknownStacks),
             ("always", counts.AlwaysStacks), ("ingredients", counts.Ingredients), ("matched", counts.Matched), ("tests", counts.Tests),
             ("recipes", counts.Recipes),
+        })
+        {
+            sb.Append(' ').Append(name).Append('=').Append(value.ToString(CultureInfo.InvariantCulture));
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The line that says how much of a build came from disk, once the build ended: the metric fields (<c>pages=</c>: the item pages an
+    /// unfinished build had saved), then the rest of <paramref name="counts"/>. An optional line of format 1.
+    /// </summary>
+    public static string Resume(string mode, string ebhVersion, string cache, long ms, long? sinceBuildMs, HandbookResumeCounts counts)
+    {
+        ArgumentNullException.ThrowIfNull(counts);
+        var sb = new StringBuilder(Metric(mode, ebhVersion, cache, "resume", ms, sinceBuildMs, counts.Pages), 320);
+        sb.Append(" state=").Append(Token(counts.State));
+        foreach ((string name, int value) in new[]
+        {
+            ("pagesCached", counts.PagesCached), ("pagesBuilt", counts.PagesBuilt), ("names", counts.Names), ("namesBuilt", counts.NamesBuilt),
+            ("ingredients", counts.Ingredients), ("ingredientsCached", counts.IngredientsCached), ("ingredientsBuilt", counts.IngredientsBuilt),
         })
         {
             sb.Append(' ').Append(name).Append('=').Append(value.ToString(CultureInfo.InvariantCulture));

@@ -71,7 +71,10 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             store = shardStore;
             Builder.StoreLoading = () => shardStore.IsLoading;
             // DES-0003 step 2: the recipe ingredient cache lives in the handbook cache's context directory.
-            Builder.ValstacksWriter = shardStore.BeginWriteValstacks;
+            Builder.ValstacksStorage = (directory, context) => new HandbookRecipeStage.Storage(
+                (file, make) => shardStore.BeginSaveMatches(directory, context, file, make),
+                (file, cache) => shardStore.BeginWriteValstacks(directory, context, file, cache),
+                () => shardStore.IsSaving);
             // DES-0003 step 4: the recipe component cache lives there too.
             Builder.ComponentsReader = shardStore.ReadComponents;
             Builder.ComponentsWriter = shardStore.BeginWriteComponents;
@@ -128,6 +131,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         List<GuiHandbookPage> custom = LoadCustomPages();
         long setupMs = earlyMs + (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000 / System.Diagnostics.Stopwatch.Frequency;
         Builder.StartBuild(custom, stacks);
+        progressSavedMs = capi.ElapsedMilliseconds;
         // Load timings: the early setup (behaviours, handbook stacks) and the custom pages, before the build (durMs; pages = custom pages).
         HandbookLoadTimings.Metric(Builder.Plan.Builds, "setup", null, custom.Count, setupMs);
         capi.Event.RegisterRenderer(this, EnumRenderStage.Before, RendererName);
@@ -153,7 +157,10 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             ?? ObjectCacheUtil.GetOrCreate(capi, VanillaHandbook.AllStacksKey, () => VanillaHandbook.SetupBehaviorAndGetItemStacks(system).ToArray())
             ?? Array.Empty<ItemStack>();
         MaybeWriteHeals(capi.ElapsedMilliseconds, force: true);
+        // What the build running until now finished: the load of the new one waits for it.
+        MaybeSaveProgress(capi.ElapsedMilliseconds, force: true);
         Builder.StartBuild(LoadCustomPages(), stacks, full);
+        progressSavedMs = capi.ElapsedMilliseconds;
         BeginStoreLoad(stacks, preview: false);
         PageIndex?.Begin(stacks, Builder.Plan.Builds, Builder.SinceBuildStartMs);
         Revision++;
@@ -559,6 +566,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
             lastChangeCheckMs = now;
             CheckChanged();
             MaybeWriteCache();
+            MaybeSaveProgress(now, force: false);
             MaybeWriteHeals(now, force: false);
             MaybeSyncStandIn(now);
         }
@@ -720,6 +728,29 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         }
     }
 
+    /// <summary>How often what a running build finished is saved (ms): so much of it is built again when the game is killed.</summary>
+    private const long ProgressSaveIntervalMs = 10_000;
+
+    private long progressSavedMs;
+
+    /// <summary>
+    /// Hands the item pages and names the running build finished since the last time to the handbook cache (background,
+    /// <see cref="HandbookShardStore.BeginSavePages"/>), so that the next load goes on from them when this build does not reach its end:
+    /// every <see cref="ProgressSaveIntervalMs"/> unless the last save still runs, or with <paramref name="force"/> (the world is left, a
+    /// rebuild starts) at once. The list changes hands, nothing is copied or written here. Without the cache load there are no fingerprints to
+    /// save under: what is finished waits for it. The recipe worker saves its own part. Main thread. Never throws.
+    /// </summary>
+    private void MaybeSaveProgress(long now, bool force)
+    {
+        if (store is null || !Builder.HasUnsaved || Builder.StoreLoad is not { } load
+            || (!force && (now - progressSavedMs < ProgressSaveIntervalMs || store.IsSaving)))
+        {
+            return;
+        }
+        progressSavedMs = now;
+        store.BeginSavePages(load, Builder.TakeUnsaved());
+    }
+
     /// <summary>How long after the last heal on open the pending heals are written to the cache (ms): opening pages in a row is one write.</summary>
     private const long HealWriteDelayMs = 30_000;
 
@@ -814,6 +845,7 @@ internal sealed class HandbookSession : IRenderer, IDisposable
         PageIndex?.Dispose();
         // Heals on open not written yet go now (background; the healed pages are gone with the session).
         MaybeWriteHeals(capi.ElapsedMilliseconds, force: true);
+        MaybeSaveProgress(capi.ElapsedMilliseconds, force: true);
         if (Builder.HealChecks > 0)
         {
             logger.VerboseDebug("[EvenBetterHandbook] heal on open this session: {0} item pages made from the handbook cache checked when opened, {1} texts healed.",

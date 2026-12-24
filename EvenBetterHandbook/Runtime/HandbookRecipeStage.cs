@@ -32,6 +32,10 @@ namespace EvenBetterHandbook.Runtime;
 /// A Culinary Artillery does) and its foreign owners are logged once. Keys already in the ObjectCache (a rebuild) are left as they are,
 /// like vanilla's <c>GetOrCreate</c>.
 /// </para>
+/// <para>
+/// Without stored matches this takes minutes in a large game, so what is matched is saved while the stage runs (<see cref="Progress"/>): a
+/// recipe's matches are final as soon as they are made, as they depend on nothing but the ingredient, the stack and the matching code.
+/// </para>
 /// </summary>
 internal sealed class HandbookRecipeStage
 {
@@ -41,14 +45,22 @@ internal sealed class HandbookRecipeStage
     /// <summary>What the worker needs, read on the main thread when the stage starts.</summary>
     public sealed record Input(long BuildId, ItemStack[] AllStacks, List<CookingRecipe> Meals, CookingRecipe[]? ExistingPies,
         HashSet<string> ExistingKeys, HandbookStackFingerprints? Prints, HandbookValstacksCache? Cache, ulong? MatchingKey, bool VanillaMatching,
-        AcaInput? Aca = null);
+        AcaInput? Aca = null, HandbookValstacksCache? Partial = null, Storage? Storage = null);
+
+    /// <summary>
+    /// Where the matches go (any thread; each call only queues a write): <paramref name="SavePartial"/> takes a finished cache's file name and
+    /// makes the matches of the recipes done so far when the write runs, <paramref name="SaveComplete"/> the finished cache (null: the one on
+    /// disk is right as it is) and drops what was saved of it before. <paramref name="Busy"/>: an earlier write still runs or waits.
+    /// </summary>
+    public sealed record Storage(Action<string, System.Func<HandbookValstacksCache>> SavePartial, Action<string, HandbookValstacksCache?> SaveComplete,
+        System.Func<bool> Busy);
 
     /// <summary>
     /// The A Culinary Artillery pre-fill (TODO-0025; <see cref="AcaHandbookCompat"/>): ACA's resolve, the recipes its page list postfix
     /// makes ObjectCache entries for (its order), and the pre-fill's own matching cache with its key (null: matched in full, not stored).
     /// </summary>
     public sealed record AcaInput(Action<CookingRecipeIngredient, IWorldAccessor, string> Resolve, List<CookingRecipe> Recipes,
-        HandbookValstacksCache? Cache, ulong? MatchingKey);
+        HandbookValstacksCache? Cache, ulong? MatchingKey, HandbookValstacksCache? Partial = null);
 
     /// <summary>What the worker hands to the main thread, in order.</summary>
     public abstract record Message(long BuildId);
@@ -69,12 +81,8 @@ internal sealed class HandbookRecipeStage
     public sealed record Recipe(long BuildId, CookingRecipe Source, bool Pie, GuiHandbookMealRecipePage? Page, string Key,
         Dictionary<CookingRecipeIngredient, HashSet<ItemStack>>? Valstacks, Exception? Error) : Message(BuildId);
 
-    /// <summary>
-    /// The worker ended (last message): its counts and the matching caches to store (null: nothing to store): the meal / pie one and the
-    /// ACA pre-fill's.
-    /// </summary>
-    public sealed record Finished(long BuildId, Stats Counts, HandbookValstacksCache? NewCache, Exception? Error,
-        HandbookValstacksCache? NewAcaCache = null) : Message(BuildId);
+    /// <summary>The worker ended (last message): its counts. The matching caches are on their way to disk by now (<see cref="Storage"/>).</summary>
+    public sealed record Finished(long BuildId, Stats Counts, Exception? Error) : Message(BuildId);
 
     /// <summary>The worker's counts and times (ms).</summary>
     public sealed class Stats
@@ -87,6 +95,9 @@ internal sealed class HandbookRecipeStage
         public long WorkerMs { get; set; }
         public int RecipesMatched { get; set; }
         public int IngredientsRestored { get; set; }
+
+        /// <summary>Of <see cref="IngredientsRestored"/> and <see cref="AcaRestored"/>, those an unfinished build had saved.</summary>
+        public int IngredientsResumed { get; set; }
         public int IngredientsFull { get; set; }
         public int PendingStacks { get; set; }
         public int ExistingKeys { get; set; }
@@ -144,8 +155,6 @@ internal sealed class HandbookRecipeStage
     private void Run()
     {
         var watch = Stopwatch.StartNew();
-        HandbookValstacksCache? newCache = null;
-        HandbookValstacksCache? newAcaCache = null;
         Exception? failure = null;
         try
         {
@@ -177,40 +186,35 @@ internal sealed class HandbookRecipeStage
             stats.Meals = input.Meals.Count;
             stats.Pies = pies.Length;
 
-            HandbookValstacksPlanner? planner = null;
+            Progress? progress = null;
             if (!input.VanillaMatching && input.Prints is { } prints && input.MatchingKey is { } key
                 && prints.Fingerprints.Length == input.AllStacks.Length)
             {
-                planner = new HandbookValstacksPlanner(input.Cache, key, prints.Fingerprints);
-                stats.Cache = input.Cache is null ? "none" : planner.CacheUsable ? "used" : "stale";
-                stats.PendingStacks = planner.CacheUsable ? planner.PendingStacks.Count : input.AllStacks.Length;
+                progress = new Progress(input.Storage, HandbookValstacksFormat.FileName, input.Cache, input.Partial, key, prints.Fingerprints);
+                stats.Cache = progress.CacheState;
+                stats.PendingStacks = progress.Planner.CacheUsable ? progress.Planner.PendingStacks.Count : input.AllStacks.Length;
             }
-            // The cache is stored only when every recipe was matched here (nothing left to vanilla or to an existing ObjectCache entry).
-            bool complete = planner is not null;
-            var results = new List<(string Code, IReadOnlyList<(ulong Hash, IReadOnlyList<HandbookValstackMatch> Matches)> Ingredients)>();
+            // The cache is stored as the finished one only when every recipe was matched here (nothing left to vanilla or to an existing
+            // ObjectCache entry).
+            bool complete = progress is not null;
             var done = new HashSet<string>(StringComparer.Ordinal);
-
-            foreach (CookingRecipe recipe in input.Meals)
+            try
             {
-                if (cancel.IsCancellationRequested || capi.IsShuttingDown)
+                foreach ((CookingRecipe recipe, bool pie) in input.Meals.Select(r => (r, false)).Concat(pies.Select(r => (r, true))))
                 {
-                    return;
+                    if (cancel.IsCancellationRequested || capi.IsShuttingDown)
+                    {
+                        return;
+                    }
+                    complete &= Process(recipe, pie, progress, done);
+                    progress?.Save(force: false);
                 }
-                complete &= Process(recipe, pie: false, planner, results, done);
+                stats.CacheWritten = complete && progress!.Complete();
             }
-            foreach (CookingRecipe recipe in pies)
+            finally
             {
-                if (cancel.IsCancellationRequested || capi.IsShuttingDown)
-                {
-                    return;
-                }
-                complete &= Process(recipe, pie: true, planner, results, done);
-            }
-            if (complete && planner is not null && input.MatchingKey is { } matchingKey)
-            {
-                HandbookValstacksCache built = planner.Build(matchingKey, results);
-                newCache = HandbookValstacksCache.ContentEquals(built, input.Cache) ? null : built;
-                stats.CacheWritten = newCache is not null;
+                // The world is left, a rebuild starts, or not every recipe was matched here: what was done is kept.
+                progress?.Save(force: true);
             }
             if (input.Aca is { } aca)
             {
@@ -224,7 +228,7 @@ internal sealed class HandbookRecipeStage
                 {
                     taken.Add(VanillaHandbook.ValstacksKeyPrefix + pie?.Code);
                 }
-                newAcaCache = RunAca(aca, taken);
+                RunAca(aca, taken);
             }
         }
         catch (Exception ex)
@@ -234,7 +238,7 @@ internal sealed class HandbookRecipeStage
         stats.WorkerMs = watch.ElapsedMilliseconds;
         if (!cancel.IsCancellationRequested)
         {
-            queue.Enqueue(new Finished(input.BuildId, stats, newCache, failure, newAcaCache));
+            queue.Enqueue(new Finished(input.BuildId, stats, failure));
         }
     }
 
@@ -242,28 +246,27 @@ internal sealed class HandbookRecipeStage
     /// The ACA pre-fill (TODO-0025): per recipe of ACA's sequence, in its order, the entry its <c>CreateCachedMealRecipeStacks</c> would make
     /// (none for a recipe without ingredients; a key already taken, by the meal / pie part, the game's cache or an earlier recipe of the
     /// sequence, is skipped like its <c>GetOrCreate</c> would find it), matched like it does: ACA's resolve, vanilla's matching body (with
-    /// the pre-fill's own incremental cache). A recipe whose matching fails is left to ACA. Returns the pre-fill's cache to store, or null.
+    /// the pre-fill's own incremental cache). A recipe whose matching fails is left to ACA.
     /// </summary>
-    private HandbookValstacksCache? RunAca(AcaInput aca, HashSet<string> taken)
+    private void RunAca(AcaInput aca, HashSet<string> taken)
     {
         long started = Stopwatch.GetTimestamp();
         stats.Aca = true;
         stats.AcaRecipes = aca.Recipes.Count;
-        HandbookValstacksPlanner? planner = null;
+        Progress? progress = null;
         if (input.Prints is { } prints && aca.MatchingKey is { } key && prints.Fingerprints.Length == input.AllStacks.Length)
         {
-            planner = new HandbookValstacksPlanner(aca.Cache, key, prints.Fingerprints);
-            stats.AcaCache = aca.Cache is null ? "none" : planner.CacheUsable ? "used" : "stale";
+            progress = new Progress(input.Storage, HandbookValstacksFormat.AcaFileName, aca.Cache, aca.Partial, key, prints.Fingerprints);
+            stats.AcaCache = progress.CacheState;
         }
-        bool complete = planner is not null;
-        var results = new List<(string Code, IReadOnlyList<(ulong Hash, IReadOnlyList<HandbookValstackMatch> Matches)> Ingredients)>();
+        bool complete = progress is not null;
         try
         {
             foreach (CookingRecipe recipe in aca.Recipes)
             {
                 if (cancel.IsCancellationRequested || capi.IsShuttingDown)
                 {
-                    return null;
+                    return;
                 }
                 if (recipe?.Ingredients is null)
                 {
@@ -283,7 +286,7 @@ internal sealed class HandbookRecipeStage
                 Dictionary<CookingRecipeIngredient, HashSet<ItemStack>> valstacks;
                 try
                 {
-                    valstacks = Match(recipe, planner, results, aca.Resolve, acaCounts: true);
+                    valstacks = Match(recipe, progress, aca.Resolve, acaCounts: true);
                 }
                 catch (Exception ex)
                 {
@@ -294,18 +297,13 @@ internal sealed class HandbookRecipeStage
                 }
                 stats.AcaPrefilled++;
                 queue.Enqueue(new Prefill(input.BuildId, entryKey, valstacks));
+                progress?.Save(force: false);
             }
-            if (complete && planner is not null && aca.MatchingKey is { } matchingKey)
-            {
-                HandbookValstacksCache built = planner.Build(matchingKey, results);
-                HandbookValstacksCache? changed = HandbookValstacksCache.ContentEquals(built, aca.Cache) ? null : built;
-                stats.AcaCacheWritten = changed is not null;
-                return changed;
-            }
-            return null;
+            stats.AcaCacheWritten = complete && progress!.Complete();
         }
         finally
         {
+            progress?.Save(force: true);
             stats.AcaMs = Ms(Stopwatch.GetTimestamp() - started);
         }
     }
@@ -314,8 +312,7 @@ internal sealed class HandbookRecipeStage
     /// One recipe: its page, then its matched ingredient stacks (unless the key exists already). Returns false when the recipe keeps the
     /// matching cache from being stored complete (vanilla matched it, or its key existed).
     /// </summary>
-    private bool Process(CookingRecipe? recipe, bool pie, HandbookValstacksPlanner? planner,
-        List<(string Code, IReadOnlyList<(ulong Hash, IReadOnlyList<HandbookValstackMatch> Matches)> Ingredients)> results, HashSet<string> done)
+    private bool Process(CookingRecipe? recipe, bool pie, Progress? progress, HashSet<string> done)
     {
         if (recipe is null)
         {
@@ -361,7 +358,7 @@ internal sealed class HandbookRecipeStage
             }
             else if (done.Add(key))
             {
-                valstacks = Match(recipe, planner, results, VanillaHandbook.ResolveIngredient
+                valstacks = Match(recipe, progress, VanillaHandbook.ResolveIngredient
                     ?? throw new MissingMethodException("CookingRecipeIngredient", "Resolve"), acaCounts: false);
                 stats.RecipesMatched++;
             }
@@ -383,19 +380,19 @@ internal sealed class HandbookRecipeStage
     /// Vanilla's <c>CreateCachedMealRecipeStacks</c> factory, incremental: per ingredient (in order) <c>Resolve</c>, then the matched
     /// copies of the handbook stacks in stack order (stored matches for stacks whose fingerprint is known, <c>GetMatchingStack</c> for the
     /// others or for all), the null entry of an optional ingredient, and the clone of the ingredient as key. The ingredients' matches go
-    /// into <paramref name="results"/> for the cache (a recipe whose ingredient cannot be hashed is left out: matched in full next time).
+    /// into <paramref name="progress"/> for the cache (a recipe whose ingredient cannot be hashed is left out: matched in full next time).
     /// <paramref name="resolve"/>: vanilla's <c>Resolve</c> (its patches run), or ACA's reverse patch for the ACA pre-fill
     /// (<paramref name="acaCounts"/>: its counts).
     /// </summary>
-    private Dictionary<CookingRecipeIngredient, HashSet<ItemStack>> Match(CookingRecipe recipe, HandbookValstacksPlanner? planner,
-        List<(string Code, IReadOnlyList<(ulong Hash, IReadOnlyList<HandbookValstackMatch> Matches)> Ingredients)> results,
+    private Dictionary<CookingRecipeIngredient, HashSet<ItemStack>> Match(CookingRecipe recipe, Progress? progress,
         Action<CookingRecipeIngredient, IWorldAccessor, string> resolve, bool acaCounts)
     {
         ItemStack[] all = input.AllStacks;
         var dictionary = new Dictionary<CookingRecipeIngredient, HashSet<ItemStack>>();
         var stored = new List<(ulong Hash, IReadOnlyList<HandbookValstackMatch> Matches)>();
         string code = recipe.Code ?? "";
-        bool storable = planner is not null && code.Length > 0;
+        bool storable = progress is not null && code.Length > 0;
+        bool worked = false;
         // Vanilla dereferences the ingredients as they are (a recipe without them fails, here as there).
         CookingRecipeIngredient[] ingredients = recipe.Ingredients!;
         for (int j = 0; j < ingredients.Length; j++)
@@ -405,7 +402,7 @@ internal sealed class HandbookRecipeStage
             resolve(ingredient, capi.World, ResolveSource);
             ulong hash = 0;
             bool hashed = false;
-            if (planner is not null)
+            if (progress is not null)
             {
                 try
                 {
@@ -419,8 +416,13 @@ internal sealed class HandbookRecipeStage
             }
             var copies = new Dictionary<int, ItemStack>();
             List<HandbookValstackMatch> matches;
-            if (hashed && planner!.TryRestore(code, j, hash, out List<HandbookValstackMatch> known))
+            if (hashed && progress!.TryRestore(code, j, hash, out List<HandbookValstackMatch> known, out HandbookValstacksPlanner source))
             {
+                if (ReferenceEquals(source, progress.Resumed))
+                {
+                    stats.IngredientsResumed++;
+                }
+                worked |= source.PendingStacks.Count > 0;
                 if (acaCounts)
                 {
                     stats.AcaRestored++;
@@ -429,7 +431,7 @@ internal sealed class HandbookRecipeStage
                 {
                     stats.IngredientsRestored++;
                 }
-                matches = HandbookValstacksPlanner.Merge(known, MatchStacks(ingredient, all, planner.PendingStacks, copies));
+                matches = HandbookValstacksPlanner.Merge(known, MatchStacks(ingredient, all, source.PendingStacks, copies));
             }
             else
             {
@@ -441,6 +443,7 @@ internal sealed class HandbookRecipeStage
                 {
                     stats.IngredientsFull++;
                 }
+                worked = true;
                 matches = MatchStacks(ingredient, all, null, copies);
             }
             foreach (HandbookValstackMatch match in matches)
@@ -456,9 +459,76 @@ internal sealed class HandbookRecipeStage
         }
         if (storable)
         {
-            results.Add((code, stored));
+            progress!.Add(code, stored, worked);
         }
         return dictionary;
+    }
+
+    /// <summary>
+    /// The matches of one part of the stage (the meal and pie recipes, or ACA's) and their way to disk: what is known from the finished cache
+    /// and from an unfinished build, the recipes done so far, and a save of those every <see cref="SaveEveryMs"/>, so that leaving the world
+    /// loses seconds, not minutes. A save only queues: what is written is put together by the writer. Worker thread.
+    /// </summary>
+    private sealed class Progress(Storage? storage, string fileName, HandbookValstacksCache? cache, HandbookValstacksCache? partial, ulong key,
+        IReadOnlyList<ulong?> fingerprints)
+    {
+        private const long SaveEveryMs = 10_000;
+
+        private readonly List<(string Code, IReadOnlyList<(ulong Hash, IReadOnlyList<HandbookValstackMatch> Matches)> Ingredients)> results = new();
+        private long savedAt = Stopwatch.GetTimestamp();
+        private bool unsaved;
+
+        /// <summary>The finished cache over this build's stacks; also what makes the cache to store.</summary>
+        public HandbookValstacksPlanner Planner { get; } = new(cache, key, fingerprints);
+
+        /// <summary>The matches of an unfinished build over this build's stacks, when they can be used.</summary>
+        public HandbookValstacksPlanner? Resumed { get; } = partial?.MatchingKey == key ? new HandbookValstacksPlanner(partial, key, fingerprints) : null;
+
+        /// <summary>For the log.</summary>
+        public string CacheState => (cache is null ? "none" : Planner.CacheUsable ? "used" : "stale") + (Resumed is null ? "" : ", an unfinished build's used");
+
+        /// <summary>The stored matches of an ingredient and the source they are from, whose pending stacks have to be matched. An unfinished build
+        /// is newer than the finished cache.</summary>
+        public bool TryRestore(string code, int ingredient, ulong hash, out List<HandbookValstackMatch> known, out HandbookValstacksPlanner source)
+        {
+            source = Resumed ?? Planner;
+            if (source.TryRestore(code, ingredient, hash, out known))
+            {
+                return true;
+            }
+            source = Planner;
+            return Resumed is not null && source.TryRestore(code, ingredient, hash, out known);
+        }
+
+        /// <summary>A recipe is done. <paramref name="worked"/>: not everything of it was stored already.</summary>
+        public void Add(string code, IReadOnlyList<(ulong Hash, IReadOnlyList<HandbookValstackMatch> Matches)> ingredients, bool worked)
+        {
+            results.Add((code, ingredients));
+            unsaved |= worked;
+        }
+
+        /// <summary>Saves the recipes done so far, when there is anything new and (without <paramref name="force"/>) the time has come.</summary>
+        public void Save(bool force)
+        {
+            if (!unsaved || storage is null || (!force && (Ms(Stopwatch.GetTimestamp() - savedAt) < SaveEveryMs || storage.Busy())))
+            {
+                return;
+            }
+            unsaved = false;
+            savedAt = Stopwatch.GetTimestamp();
+            var soFar = results.ToArray();
+            storage.SavePartial(fileName, () => Planner.Build(key, soFar));
+        }
+
+        /// <summary>Every recipe is done: stores the finished cache. Returns whether it differs from the one on disk.</summary>
+        public bool Complete()
+        {
+            HandbookValstacksCache built = Planner.Build(key, results);
+            HandbookValstacksCache? changed = HandbookValstacksCache.ContentEquals(built, cache) ? null : built;
+            storage?.SaveComplete(fileName, changed);
+            unsaved = false;
+            return changed is not null;
+        }
     }
 
     /// <summary>

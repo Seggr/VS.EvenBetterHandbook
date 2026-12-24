@@ -741,8 +741,11 @@ stored like the game's.
 
 A second cache, `Cache/evenbetterhandbook/page-index/<key>` (`UsePageIndex`, default true), holds what each item has to do with others:
 what it drops, smelts, grinds or turns into, where it can be stored, and which items fit the wildcards of recipes. Its key is only the
-game version and the version of the code that reads these facts, so installing or updating a mod reads that mod's items again and nothing
-else, and an unchanged setup reads none. Items whose facts come from code nobody has reviewed (another mod's override or patch) count as
+game version and the version of the code that reads these facts. Per item a fingerprint of everything its facts are made from is saved
+with them, and only items whose fingerprint changed are read again. An unchanged setup reads none, also with mods the game compiles from
+source at every start; its fingerprints are still compared, on a worker, before the index is ready. Installing or updating a mod reads the
+items it brings or changes again; when it patches the methods the facts come from (Attribute Rendering Library for one), that is every
+item those methods belong to, once. Items whose facts come from code nobody has reviewed (another mod's override or patch) count as
 related to every page; the log names them once per session. So does an item whose code throws when asked; it is asked again after a week.
 If a mod whose code was reviewed is installed in another version, the log says so once and the index is used all the same. Damaged or
 foreign files are made again. `LogPageIndexKeyDump` (default false)

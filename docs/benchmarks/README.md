@@ -99,7 +99,8 @@ the summary and the setup here. `tools/Get-LoadTimings.ps1` prints medians of th
 
 Saved pages belong to one build of EvenBetterHandbook, game version, language, set of hotkeys (those of mods included), value of
 `extendedDebugInfo`, and set of mods that patch the item name and description code. When one of these changes, everything is built again
-and the load is cold. After any other mod change only the affected pages are.
+and the load is cold. After most other mod changes only the affected pages are. A mod that adds or changes texts of the game itself
+(`assets/game/lang`) affects every item page.
 
 ## Metrics
 

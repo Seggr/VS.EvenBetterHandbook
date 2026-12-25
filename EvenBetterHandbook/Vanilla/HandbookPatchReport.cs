@@ -105,7 +105,7 @@ internal static class HandbookPatchReport
         (AccessTools.Constructor(typeof(GuiHandbookItemStackPage), new[] { typeof(ICoreClientAPI), typeof(ItemStack) }),
             "GuiHandbookItemStackPage..ctor", "EvenBetterHandbook's build creates the item pages with it"),
         (AccessTools.Method(typeof(BlockPie), nameof(BlockPie.GetHandbookRecipes), new[] { typeof(ICoreAPI), typeof(ItemStack[]) }),
-            "BlockPie.GetHandbookRecipes", "EvenBetterHandbook's build calls it for the pie recipe pages"),
+            "BlockPie.GetHandbookRecipes", "EvenBetterHandbook's build calls it for the pie recipe pages, with copies of the handbook stacks"),
     };
 
     /// <summary>
@@ -209,6 +209,12 @@ internal static class HandbookPatchReport
     private static bool IsCompilerGenerated(Type type)
         => type.Name.StartsWith('<') || type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false);
 
+    /// <summary>Whether Harmony skips <paramref name="prefix"/> when an earlier prefix skipped the method it is on
+    /// (<see cref="HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped"/>).</summary>
+    internal static bool SkippedWithOriginal(Patch prefix)
+        => prefix.PatchMethod is not { } fix || HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(fix.ReturnType == typeof(bool),
+            fix.GetParameters().Select(p => (p.Name, p.ParameterType.IsByRef || p.IsOut, p.ParameterType.IsValueType)));
+
     /// <summary>
     /// Other mods' prefixes on the builder while the pass runs: EvenBetterHandbook's replacing prefix runs first and skips vanilla's
     /// body; Harmony then skips every later prefix that could change it (<see cref="HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped"/>),
@@ -224,10 +230,7 @@ internal static class HandbookPatchReport
         var running = new List<Patch>();
         foreach (Patch patch in prefixes)
         {
-            MethodInfo? fix = patch.PatchMethod;
-            bool isSkipped = fix is null || HandbookPatchOwners.PrefixSkippedWhenOriginalSkipped(fix.ReturnType == typeof(bool),
-                fix.GetParameters().Select(p => (p.Name, p.ParameterType.IsByRef || p.IsOut, p.ParameterType.IsValueType)));
-            (isSkipped ? skipped : running).Add(patch);
+            (SkippedWithOriginal(patch) ? skipped : running).Add(patch);
         }
         Report(logger, once, name, "prefix", skipped,
             "EvenBetterHandbook's replacing prefix runs first and skips vanilla's body, so this prefix is skipped too");

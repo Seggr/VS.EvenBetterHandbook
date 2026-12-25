@@ -7,7 +7,7 @@ namespace EvenBetterHandbook.Tests.Core;
 
 /// <summary>
 /// <see cref="HandbookTextFit.Ellipsize"/> with a fake measure (10 per UTF-16 char, so "…" is 10 wide): fitting, cutting with the
-/// ellipsis, line breaks, bad widths and surrogate pairs.
+/// ellipsis, line breaks, bad widths, surrogate pairs and combining marks; <see cref="HandbookTextFit.BreakLongRuns"/>.
 /// </summary>
 public sealed class HandbookTextFitTests
 {
@@ -148,6 +148,36 @@ public sealed class HandbookTextFitTests
         Assert.Equal("ab…", HandbookTextFit.Ellipsize(text, 40.0, Measure));
         // 50 fits 4 chars + "…": "ab" + the whole pair.
         Assert.Equal("ab\U0001F600…", HandbookTextFit.Ellipsize(text, 50.0, Measure));
+    }
+
+    [Theory]
+    [InlineData("\u0E01\u0E33\u0E25\u0E31\u0E07", 20.0, "\u2026")] // Thai KO KAI + SARA AM: only the letter would fit
+    [InlineData("\u0E01\u0E33\u0E25\u0E31\u0E07", 30.0, "\u0E01\u0E33\u2026")]
+    [InlineData("\u0E01\u0E33\u0E25\u0E31\u0E07", 40.0, "\u0E01\u0E33\u2026")] // LO LING without its vowel mark: neither
+    [InlineData("a\u0301bc", 20.0, "\u2026")]
+    [InlineData("a\u0301bc", 30.0, "a\u0301\u2026")]
+    [InlineData("b\u0645\u064Ecd", 30.0, "b\u2026")] // Arabic MEEM + FATHA
+    public void NeverSeparatesALetterFromItsMarks(string text, double width, string expected)
+        => Assert.Equal(expected, HandbookTextFit.Ellipsize(text, width, Measure));
+
+    [Theory]
+    [InlineData("一二三四", 4, "一二三四")] // short enough
+    [InlineData("一二三四五六", 4, "一二三四 五六")]
+    [InlineData("一二三四五六七八九", 4, "一二三四 五六七八 九")]
+    [InlineData("一二，三四五六", 5, "一二， 三四五六")] // after punctuation if there is some
+    [InlineData("一二三四。五", 4, "一二三 四。五")] // never before a full stop
+    [InlineData("一二三（四五", 4, "一二三 （四五")] // never after an opening bracket
+    [InlineData("一二三 四五六", 3, "一二三 四五六")] // the space that is there is enough
+    [InlineData("见client-main.log文件", 6, "见 client-main.log 文件")] // a file name stays whole
+    [InlineData("client-main.log", 5, "client-main.log")]
+    [InlineData("", 5, "")]
+    public void LongRunsGetSpaces(string text, int maxRun, string expected) => Assert.Equal(expected, HandbookTextFit.BreakLongRuns(text, maxRun));
+
+    [Fact]
+    public void BreakLongRuns_BadArguments()
+    {
+        Assert.Throws<ArgumentNullException>(() => HandbookTextFit.BreakLongRuns(null!, 5));
+        Assert.Throws<ArgumentOutOfRangeException>(() => HandbookTextFit.BreakLongRuns("a", 0));
     }
 
     [Fact]

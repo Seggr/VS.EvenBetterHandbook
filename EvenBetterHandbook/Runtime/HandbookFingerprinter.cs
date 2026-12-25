@@ -97,12 +97,11 @@ internal sealed class HandbookFingerprinter
     private readonly List<KeyValuePair<string, string>> langCurrent;
     private readonly List<KeyValuePair<string, string>>? langDefault;
     private readonly Dictionary<string, string?> modNames = new(StringComparer.Ordinal);
-    private readonly Dictionary<Assembly, string> modSources = new();
+    private readonly HandbookCodeIdentity codeIdentity;
     private readonly IBlockAccessor? blockAccessor;
+    private readonly Dictionary<int, AssetLocation> blockCodes;
 
     // Memos (main thread during Capture/ContextKey, then the one background thread of Compute).
-    private readonly Dictionary<Assembly, string> assemblyIdentity = new();
-    private readonly Dictionary<MethodBase, List<string>> patchIdentity = new();
     private readonly Dictionary<Type, ulong> typeIdentity = new();
     private readonly Dictionary<Type, bool> materialOverridden = new();
     private readonly Dictionary<CollectibleObject, ulong?> collectibles = new(ReferenceEqualityComparer.Instance);
@@ -110,13 +109,15 @@ internal sealed class HandbookFingerprinter
     private IReadOnlyDictionary<string, ulong>? langDefaultHashes;
 
     private HandbookFingerprinter(ILogger logger, HandbookOnceLog once, List<KeyValuePair<string, string>> langCurrent,
-        List<KeyValuePair<string, string>>? langDefault, IBlockAccessor? blockAccessor)
+        List<KeyValuePair<string, string>>? langDefault, IBlockAccessor? blockAccessor, Dictionary<int, AssetLocation> blockCodes, HandbookCodeIdentity codeIdentity)
     {
         this.logger = logger;
         this.once = once;
         this.langCurrent = langCurrent;
         this.langDefault = langDefault;
         this.blockAccessor = blockAccessor;
+        this.blockCodes = blockCodes;
+        this.codeIdentity = codeIdentity;
     }
 
     /// <summary>The asset domains of the loaded mods (mod ids), plus "game": the owners present this session.</summary>
@@ -127,7 +128,7 @@ internal sealed class HandbookFingerprinter
     /// <summary>
     /// Snapshots what the fingerprints need from the game (main thread): the current language's entries (exact, wildcard and regex ones;
     /// the default language's too when it is another, as <c>Lang.Get</c> falls back to it), the mods (names by domain, source paths by
-    /// assembly) and the block accessor. Throws what the game throws.
+    /// assembly), the block accessor and the codes of the blocks. Throws what the game throws.
     /// </summary>
     public static HandbookFingerprinter Capture(ICoreClientAPI capi, ILogger logger, HandbookOnceLog once)
     {
@@ -150,7 +151,15 @@ internal sealed class HandbookFingerprinter
         {
             // Without it the block material is the plain field.
         }
-        var result = new HandbookFingerprinter(logger, once, langCurrent, langDefault, accessor);
+        var blockCodes = new Dictionary<int, AssetLocation>();
+        foreach (Block? block in capi.World?.Blocks ?? Array.Empty<Block>())
+        {
+            if (block?.Code is { } code)
+            {
+                blockCodes[block.BlockId] = code;
+            }
+        }
+        var result = new HandbookFingerprinter(logger, once, langCurrent, langDefault, accessor, blockCodes, HandbookCodeIdentity.Capture(capi));
         result.modNames[HandbookLangHashes.DefaultDomain] = null;
         foreach (Mod mod in capi.ModLoader.Mods)
         {
@@ -162,18 +171,6 @@ internal sealed class HandbookFingerprinter
             if (!string.Equals(id, HandbookLangHashes.DefaultDomain, StringComparison.Ordinal))
             {
                 result.modNames[id] = mod!.Info.Name;
-            }
-            if (mod!.Systems is null || string.IsNullOrEmpty(mod.SourcePath))
-            {
-                continue;
-            }
-            foreach (ModSystem system in mod.Systems)
-            {
-                Assembly? assembly = system?.GetType().Assembly;
-                if (assembly is not null && !result.modSources.ContainsKey(assembly))
-                {
-                    result.modSources[assembly] = mod.SourcePath;
-                }
             }
         }
         return result;
@@ -232,7 +229,7 @@ internal sealed class HandbookFingerprinter
     }
 
     /// <summary>
-    /// The code identities (<see cref="AssemblyIdentity"/>) of every foreign Harmony patch on the base description surface:
+    /// The code identities (<see cref="HandbookCodeIdentity.Of"/>) of every foreign Harmony patch on the base description surface:
     /// <c>CollectibleObject</c> / <c>Block</c> / <c>Item</c> (<see cref="SurfaceMethods"/>) and <c>ItemStack.GetName</c> /
     /// <c>GetDescription</c>.
     /// </summary>
@@ -245,7 +242,7 @@ internal sealed class HandbookFingerprinter
             {
                 if (SurfaceMethods.Contains(method.Name))
                 {
-                    owners.AddRange(PatchIdentities(method));
+                    owners.AddRange(codeIdentity.Patches(method));
                 }
             }
         }
@@ -253,7 +250,7 @@ internal sealed class HandbookFingerprinter
         {
             if (StackSurfaceMethods.Contains(method.Name))
             {
-                owners.AddRange(PatchIdentities(method));
+                owners.AddRange(codeIdentity.Patches(method));
             }
         }
         return owners;
@@ -389,7 +386,7 @@ internal sealed class HandbookFingerprinter
             {
                 continue;
             }
-            foreach (string owner in PatchIdentities(method))
+            foreach (string owner in codeIdentity.Patches(method))
             {
                 owners.Add((method.DeclaringType?.FullName ?? "?") + "." + method.Name + "(" + method.GetParameters().Length.ToString(System.Globalization.CultureInfo.InvariantCulture)
                     + ")@" + owner);
@@ -408,8 +405,8 @@ internal sealed class HandbookFingerprinter
     public ulong AcaMatchingKey(ulong baseKey, AcaHandbookCompat aca)
     {
         var fp = new HandbookFingerprint().Add("ebh-valstacks-aca-key").Add(HandbookValstacksFormat.FormatVersion).Add(baseKey)
-            .Add(AcaHandbookCompat.HarmonyId).Add(AssemblyIdentity(aca.Assembly));
-        List<string> owners = VanillaHandbook.CreatePagesMethod is { } createPages ? PatchIdentities(createPages) : new List<string>();
+            .Add(AcaHandbookCompat.HarmonyId).Add(codeIdentity.Of(aca.Assembly));
+        List<string> owners = VanillaHandbook.CreatePagesMethod is { } createPages ? codeIdentity.Patches(createPages) : new List<string>();
         fp.Add(owners.Count);
         foreach (string owner in owners)
         {
@@ -566,9 +563,10 @@ internal sealed class HandbookFingerprinter
         parts?.Part("base");
         fp.Add("ebh-collectible")
             .Add(collectible.Code?.ToString())
-            .Add(collectible.GetType().FullName);
+            .Add(codeIdentity.NameOf(collectible.GetType()));
         parts?.Part("attrs");
-        fp.Add(collectible.Attributes?.ToString());
+        // "Host rock for" is on the page: the blocks by code, their numbers differ between worlds.
+        fp.Add(HandbookAttributeText.Of(collectible.Attributes, id => blockCodes.GetValueOrDefault(id)?.ToString()));
         parts?.Part("props");
         ThreeBytes light = collectible.LightHsv;
         fp.Add((int)light[0]).Add((int)light[1]).Add((int)light[2]);
@@ -634,7 +632,7 @@ internal sealed class HandbookFingerprinter
         fp.Add(behaviors.Count);
         foreach (CollectibleBehavior behavior in behaviors)
         {
-            fp.Add(behavior.GetType().FullName).Add(behavior.propertiesAtString);
+            fp.Add(codeIdentity.NameOf(behavior.GetType())).Add(behavior.propertiesAtString);
         }
 
         // Code identity: the collectible type's chain, then every behavior type's.
@@ -722,7 +720,8 @@ internal sealed class HandbookFingerprinter
         AddStack(fp, props.EatenStack, domains);
     }
 
-    private static void AddTransition(HandbookFingerprint fp, TransitionableProperties? props, SortedSet<string> domains)
+    /// <summary>Everything of <paramref name="props"/>; the domain of what it turns into is noted.</summary>
+    internal static void AddTransition(HandbookFingerprint fp, TransitionableProperties? props, SortedSet<string> domains)
     {
         fp.Add(props is not null);
         if (props is null)
@@ -783,7 +782,7 @@ internal sealed class HandbookFingerprinter
     /// An attribute as text independent of its trees' key order: a tree as its entries sorted by key (ordinal, keys length-prefixed),
     /// any other value as its type name and JSON token.
     /// </summary>
-    private static string? Canonical(IAttribute? value)
+    internal static string? Canonical(IAttribute? value)
     {
         if (value is null)
         {
@@ -835,13 +834,13 @@ internal sealed class HandbookFingerprinter
         var fp = new HandbookFingerprint().Add("ebh-type");
         for (Type? t = type; t is not null && t != typeof(object); t = t.BaseType)
         {
-            fp.Add(t.FullName ?? t.Name).Add(AssemblyIdentity(t.Assembly));
+            fp.Add(codeIdentity.NameOf(t)).Add(codeIdentity.Of(t.Assembly));
             var patches = new List<string>();
             foreach (MethodInfo method in t.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
             {
                 if (HeldInfoMethods.Contains(method.Name))
                 {
-                    foreach (string owner in PatchIdentities(method))
+                    foreach (string owner in codeIdentity.Patches(method))
                     {
                         patches.Add(method.Name + "@" + owner);
                     }
@@ -857,99 +856,6 @@ internal sealed class HandbookFingerprinter
         ulong hash = fp.GetHash();
         typeIdentity[type] = hash;
         return hash;
-    }
-
-    /// <summary>
-    /// The code identities of every Harmony patch (prefix, postfix, transpiler, finalizer) on <paramref name="method"/> except
-    /// EvenBetterHandbook's own: the assembly of each patch method's declaring type (memoized, sorted, distinct).
-    /// </summary>
-    private List<string> PatchIdentities(MethodBase method)
-    {
-        if (patchIdentity.TryGetValue(method, out List<string>? known))
-        {
-            return known;
-        }
-        var owners = new SortedSet<string>(StringComparer.Ordinal);
-        if (Harmony.GetPatchInfo(method) is { } info)
-        {
-            foreach (IEnumerable<Patch> patches in new IEnumerable<Patch>[] { info.Prefixes, info.Postfixes, info.Transpilers, info.Finalizers })
-            {
-                foreach (Patch patch in patches ?? Array.Empty<Patch>())
-                {
-                    if (patch is null || string.Equals(patch.owner, EvenBetterHandbookModSystem.HarmonyId, StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-                    MethodInfo? patchMethod = patch.PatchMethod;
-                    Assembly? assembly = patchMethod?.DeclaringType?.Assembly ?? patchMethod?.Module.Assembly;
-                    owners.Add(assembly is null ? "?" + patch.owner : AssemblyIdentity(assembly));
-                }
-            }
-        }
-        var list = owners.ToList();
-        patchIdentity[method] = list;
-        return list;
-    }
-
-    /// <summary>
-    /// An assembly's code identity (memoized): its name and module version id; for an assembly compiled in memory from a mod's source
-    /// (no file location, the mod's source path known) its name and a hash of that source instead, as such an assembly gets a new
-    /// module version id on every compile. Throws when neither can be read (the caller's stack then has no fingerprint).
-    /// </summary>
-    private string AssemblyIdentity(Assembly assembly)
-    {
-        if (assembly is null)
-        {
-            return "?";
-        }
-        if (assemblyIdentity.TryGetValue(assembly, out string? known))
-        {
-            return known;
-        }
-        string name = assembly.GetName().Name ?? "?";
-        string identity;
-        if (string.IsNullOrEmpty(assembly.Location) && modSources.TryGetValue(assembly, out string? source))
-        {
-            identity = name + ":src:" + HandbookFingerprint.ToHex(SourceHash(source));
-        }
-        else
-        {
-            identity = name + ":" + assembly.ManifestModule.ModuleVersionId.ToString("N");
-        }
-        assemblyIdentity[assembly] = identity;
-        return identity;
-    }
-
-    /// <summary>The hash of a mod's source: a file's bytes, or every <c>*.cs</c> file of a folder (relative path and bytes, sorted).</summary>
-    private static ulong SourceHash(string path)
-    {
-        var fp = new HandbookFingerprint().Add("ebh-source");
-        if (File.Exists(path))
-        {
-            // In chunks: the source may be a mod zip with assets.
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
-            byte[] buffer = new byte[1 << 20];
-            int read;
-            while ((read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false)) > 0)
-            {
-                fp.AddBytes(buffer.AsSpan(0, read));
-            }
-            return fp.GetHash();
-        }
-        if (!Directory.Exists(path))
-        {
-            throw new FileNotFoundException("the mod source is gone", path);
-        }
-        var files = Directory.GetFiles(path, "*.cs", SearchOption.AllDirectories)
-            .Select(f => (Relative: Path.GetRelativePath(path, f).Replace('\\', '/'), Full: f))
-            .OrderBy(f => f.Relative, StringComparer.Ordinal)
-            .ToList();
-        fp.Add(files.Count);
-        foreach ((string relative, string full) in files)
-        {
-            fp.Add(relative).AddBytes(File.ReadAllBytes(full));
-        }
-        return fp.GetHash();
     }
 
     private void Failed(string? what, Exception ex)

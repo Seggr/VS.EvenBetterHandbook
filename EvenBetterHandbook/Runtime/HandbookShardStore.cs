@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using EvenBetterHandbook.Core;
@@ -17,6 +19,12 @@ namespace EvenBetterHandbook.Runtime;
 /// <param name="Stack">That stack.</param>
 /// <param name="Entry">The cached index entry (full text).</param>
 internal readonly record struct HandbookCachedStack(int Index, ItemStack Stack, HandbookEntry Entry);
+
+/// <summary>An item page (or only its name) a running build finished and has not saved (<see cref="HandbookBuilder.TakeUnsaved"/>).</summary>
+/// <param name="Index">The index into the build's handbook stacks.</param>
+/// <param name="Entry">Its index entry.</param>
+/// <param name="NameOnly">The page itself is not built yet.</param>
+internal readonly record struct HandbookUnsavedPage(int Index, HandbookEntry Entry, bool NameOnly);
 
 /// <summary>What a cache write needs of a build besides its load (<see cref="HandbookBuilder.WriteSnapshot"/>, main thread).</summary>
 /// <param name="Entries">A snapshot of the index after the build reached "ready".</param>
@@ -86,6 +94,28 @@ internal sealed class HandbookStoreLoad
     /// no recipe matching is restored or stored).</summary>
     public ulong? ValstacksKey { get; init; }
 
+    /// <summary>How far the last build that saved anything in this context came.</summary>
+    public HandbookBuildState State { get; init; }
+
+    /// <summary>
+    /// Whether this build goes on from what an unfinished one saved: names, item pages or recipe ingredients. Not after a complete one: partial
+    /// matches can stay behind it (a recipe that fails at every load keeps the finished file from being written).
+    /// </summary>
+    public bool GoesOn => State == HandbookBuildState.Unfinished && (Resumed.Names.Count > 0 || Resumed.Pages.Count > 0
+        || (PartialValstacks is { } matches && matches.MatchingKey == ValstacksKey) || (PartialAcaValstacks is { } aca && aca.MatchingKey == AcaValstacksKey));
+
+    /// <summary>What an unfinished build left of its item pages, as far as it still holds; <see cref="Plan"/> has the pages already.</summary>
+    public HandbookResumed Resumed { get; init; } = HandbookResumed.None;
+
+    /// <summary>What the reuse plans are made over: the finished cache, then the pages of an unfinished build.</summary>
+    public IEnumerable<HandbookShard> PlannedShards => Shards.Concat(Resumed.Shards);
+
+    /// <summary>The recipe ingredient matches of an unfinished build, or null.</summary>
+    public HandbookValstacksCache? PartialValstacks { get; init; }
+
+    /// <summary>The same for the A Culinary Artillery pre-fill.</summary>
+    public HandbookValstacksCache? PartialAcaValstacks { get; init; }
+
     /// <summary>The A Culinary Artillery pre-fill's matching cache (TODO-0025; <see cref="HandbookValstacksFormat.AcaFileName"/>), or null.</summary>
     public HandbookValstacksCache? AcaValstacks { get; init; }
 
@@ -109,6 +139,13 @@ internal sealed class HandbookStoreLoad
 /// is damaged or not of this context/owner is deleted; one that cannot be read now is kept. Only the
 /// <see cref="HandbookContextRetention.DefaultKeep"/> most recently used contexts are kept; the old single-file caches (<c>*.ebhcache</c>)
 /// are deleted. Everything here contains its failures.
+/// <para>
+/// A build that takes minutes also saves what it finished while it runs, next to the cache and never in its files: item pages in segments
+/// (<see cref="BeginSavePages"/>, <see cref="HandbookPartialFormat"/>), recipe ingredient matches in a file of their own
+/// (<see cref="BeginSaveMatches"/>). <see cref="HandbookBuildStateFormat"/> records that the build is unfinished before the first of them is
+/// there, and that it is complete once every shard is written; only then the segments go. The next load takes over what still holds
+/// (<see cref="HandbookResume"/>).
+/// </para>
 /// </summary>
 internal sealed class HandbookShardStore
 {
@@ -138,8 +175,10 @@ internal sealed class HandbookShardStore
     private HandbookStoreLoad? loaded;
     private readonly object publishGate = new();
     private CancellationTokenSource? loadCancel; // under publishGate
-    private long loadingBuild; // the build whose load runs (0: none)
+    private int loading; // loads that run, cancelled ones too
     private long missedBuild; // the last build whose load ended without a result
+    private int saving; // saves of a running build that wait or run
+    private int segments; // named so far
 
     public HandbookShardStore(ILogger logger, HandbookOnceLog once, string? root = null)
     {
@@ -168,7 +207,7 @@ internal sealed class HandbookShardStore
             CancelLoad();
             loadCancel = cancel;
         }
-        Interlocked.Exchange(ref loadingBuild, buildId);
+        Interlocked.Increment(ref loading);
         long started = Stopwatch.GetTimestamp();
         Task before = Tail;
         Task.Run(() =>
@@ -200,7 +239,7 @@ internal sealed class HandbookShardStore
             }
             finally
             {
-                Interlocked.CompareExchange(ref loadingBuild, 0, buildId);
+                Interlocked.Decrement(ref loading);
             }
         });
     }
@@ -230,10 +269,10 @@ internal sealed class HandbookShardStore
     /// <summary>Whether the load of build <paramref name="buildId"/> ended without a result (nothing will arrive for it).</summary>
     public bool LoadMissed(long buildId) => buildId != 0 && Interlocked.Read(ref missedBuild) == buildId;
 
-    /// <summary>Whether the load of build <paramref name="buildId"/> still runs or its result waits for <see cref="TakeLoaded"/>.</summary>
-    public bool IsLoading(long buildId)
-        // The running flag first: the background thread publishes the result before it clears the flag.
-        => buildId != 0 && (Interlocked.Read(ref loadingBuild) == buildId || Volatile.Read(ref loaded)?.BuildId == buildId);
+    /// <summary>Whether a load still runs, of whatever build (a cancelled one takes a moment to end), or a result waits for
+    /// <see cref="TakeLoaded"/>.</summary>
+    // The running count first: the background thread publishes the result before it counts itself out.
+    public bool IsLoading => Volatile.Read(ref loading) > 0 || Volatile.Read(ref loaded) is not null;
 
     private HandbookStoreLoad? Load(long buildId, int build, ItemStack[] stacks, HandbookFingerprinter fingerprinter, HandbookContextKey context,
         bool preview, long started, Task writesBefore, CancellationToken cancel)
@@ -256,19 +295,29 @@ internal sealed class HandbookShardStore
         }
 
         // The writes queued before this load (the last build's cache write, heals) go first: the shards are read as they wrote them.
-        WaitQuietly(writesBefore);
+        WaitQuietly(writesBefore, cancel);
+        if (cancel.IsCancellationRequested)
+        {
+            return null;
+        }
         var readWatch = Stopwatch.StartNew();
         string directory = Path.Combine(root, context.DirectoryName);
         var shards = new List<HandbookShard>();
         var shardFiles = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         int contexts;
         HandbookValstacksCache? valstacks;
+        HandbookValstacksCache? partialValstacks;
+        HandbookBuildState state;
+        List<(string File, HandbookPartialReadResult Segment)> saved;
         lock (Gate)
         {
             CleanLegacy();
             contexts = RetainContexts(context.DirectoryName);
             ReadShards(directory, context.Hash, shards, shardFiles);
+            state = ReadState(directory, context.Hash);
+            saved = ReadSegments(directory, context.Hash, state);
             valstacks = ReadValstacks(directory, context.Hash, HandbookValstacksFormat.FileName);
+            partialValstacks = ReadValstacks(directory, context.Hash, HandbookValstacksFormat.FileName, partial: true);
         }
         ulong? valstacksKey = null;
         try
@@ -284,6 +333,7 @@ internal sealed class HandbookShardStore
         }
         // The A Culinary Artillery pre-fill's cache (TODO-0025): only when its page list patch is there and of the known shape.
         HandbookValstacksCache? acaValstacks = null;
+        HandbookValstacksCache? partialAcaValstacks = null;
         ulong? acaKey = null;
         if (valstacksKey is { } baseKey && AcaHandbookCompat.Detect(out _) is { } aca)
         {
@@ -293,6 +343,7 @@ internal sealed class HandbookShardStore
                 lock (Gate)
                 {
                     acaValstacks = ReadValstacks(directory, context.Hash, HandbookValstacksFormat.AcaFileName);
+                    partialAcaValstacks = ReadValstacks(directory, context.Hash, HandbookValstacksFormat.AcaFileName, partial: true);
                 }
             }
             catch (Exception ex)
@@ -322,7 +373,13 @@ internal sealed class HandbookShardStore
                 pages.Add(new HandbookCurrentPage(code, prints.Owners[i] ?? "", prints.Fingerprints[i]));
             }
         }
-        HandbookReusePlan plan = HandbookReusePlanner.Plan(shards, present, pages, DateTime.UtcNow);
+        HandbookResumed resumed = Resume(directory, shards, saved, pages);
+        HandbookReusePlan plan = HandbookReusePlanner.Plan(shards.Concat(resumed.Shards), present, pages, DateTime.UtcNow);
+        if (state == HandbookBuildState.Unfinished)
+        {
+            logger.Notification("[EvenBetterHandbook] the last handbook build of these mods did not finish; this one goes on from what it saved: {0} item pages, {1} names, the ingredients of {2} recipes (the rest is built).",
+                resumed.Pages.Count, resumed.Names.Count, (partialValstacks?.Recipes.Count ?? 0) + (partialAcaValstacks?.Recipes.Count ?? 0));
+        }
         sinceStart = (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency;
         HandbookLoadTimings.Metric(build, "reuse", sinceStart, plan.ReuseCount);
         HandbookLoadTimings.Metric(build, "rebuild", sinceStart, plan.RebuildCount);
@@ -342,9 +399,13 @@ internal sealed class HandbookShardStore
             PresentOwners = present,
             Plan = plan,
             ReadMs = readWatch.ElapsedMilliseconds,
+            State = state,
+            Resumed = resumed,
             Valstacks = valstacks,
+            PartialValstacks = partialValstacks,
             ValstacksKey = valstacksKey,
             AcaValstacks = acaValstacks,
+            PartialAcaValstacks = partialAcaValstacks,
             AcaValstacksKey = acaKey,
             Fingerprinter = fingerprinter,
         };
@@ -353,10 +414,11 @@ internal sealed class HandbookShardStore
     /// <summary>
     /// Reads the meal recipe ingredient matching cache of a context directory (under <see cref="Gate"/>): null when there is none; a
     /// damaged file or one of another context / format is deleted (logged once), one that cannot be read now is kept (logged once).
+    /// <paramref name="partial"/>: what an unfinished build saved of it.
     /// </summary>
-    private HandbookValstacksCache? ReadValstacks(string directory, ulong contextHash, string fileName)
+    private HandbookValstacksCache? ReadValstacks(string directory, ulong contextHash, string fileName, bool partial = false)
     {
-        string path = Path.Combine(directory, fileName);
+        string path = Path.Combine(directory, partial ? HandbookValstacksFormat.PartialFileName(fileName) : fileName);
         if (!File.Exists(path))
         {
             return null;
@@ -365,7 +427,7 @@ internal sealed class HandbookShardStore
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
-            result = HandbookValstacksFormat.Read(stream, contextHash);
+            result = HandbookValstacksFormat.Read(stream, contextHash, partial);
         }
         catch (Exception ex)
         {
@@ -394,11 +456,255 @@ internal sealed class HandbookShardStore
         return null;
     }
 
+    // ---------- a running build ----------
+
+    /// <summary>Whether a save of a running build waits or runs: the next one can wait, so slow disks get fewer of them.</summary>
+    public bool IsSaving => Volatile.Read(ref saving) > 0;
+
+    /// <summary>How many saves of pages and names in a row failed until now.</summary>
+    public int FailedSaves => Volatile.Read(ref failedSaves);
+
+    private int failedSaves;
+    private readonly ConcurrentQueue<(long BuildId, IReadOnlyList<HandbookUnsavedPage> Pages)> notSaved = new();
+
+    /// <summary>What a failed save (<see cref="BeginSavePages"/>) of a build did not get to disk, each once, to be saved again. Any thread.</summary>
+    public bool TryTakeNotSaved(out long buildId, out IReadOnlyList<HandbookUnsavedPage> pages)
+    {
+        bool taken = notSaved.TryDequeue(out (long BuildId, IReadOnlyList<HandbookUnsavedPage> Pages) left);
+        (buildId, pages) = taken ? left : (0, Array.Empty<HandbookUnsavedPage>());
+        return taken;
+    }
+
+    /// <summary>
+    /// Saves item pages and names a running build finished (any thread; everything else happens on a background thread, after every write
+    /// queued before): those whose stack has a fingerprint and still the page code it was fingerprinted with, and that no cache has yet, as
+    /// one new segment each for pages and names. Component names are left out, they belong to the end of the build. Contains its failures
+    /// (logged once): what did not get to disk can be taken back (<see cref="TryTakeNotSaved"/>).
+    /// </summary>
+    public void BeginSavePages(HandbookStoreLoad load, IReadOnlyList<HandbookUnsavedPage> unsaved)
+        => BeginSave(() =>
+        {
+            DateTime now = DateTime.UtcNow;
+            var pages = new List<(HandbookUnsavedPage Page, HandbookShardEntry Entry)>();
+            var names = new List<(HandbookUnsavedPage Page, HandbookShardEntry Entry)>();
+            var built = new HashSet<string>(StringComparer.Ordinal);
+            // From the last one: a page counts, not the name it had before.
+            for (int i = unsaved.Count - 1; i >= 0; i--)
+            {
+                HandbookUnsavedPage page = unsaved[i];
+                string code = page.Entry.Key;
+                if ((uint)page.Index >= (uint)load.Stacks.PageCodes.Length || !string.Equals(load.Stacks.PageCodes[page.Index], code, StringComparison.Ordinal)
+                    || !load.Stacks.IndexByCode.TryGetValue(code, out int owner) || owner != page.Index
+                    || load.Stacks.Fingerprints[page.Index] is not { } fingerprint
+                    || (load.Plan.TryGetDecision(code, out HandbookPageDecision decision) && decision.Action == HandbookReuseAction.Reuse)
+                    || (page.NameOnly && load.Resumed.Names.ContainsKey(code)) || !built.Add(code))
+                {
+                    continue;
+                }
+                (page.NameOnly ? names : pages).Add((page, new HandbookShardEntry(page.Entry with { Components = "" }, fingerprint, false, now)));
+            }
+            try
+            {
+                lock (Gate)
+                {
+                    foreach ((HandbookPartialKind kind, List<(HandbookUnsavedPage Page, HandbookShardEntry Entry)> entries) in new[] { (HandbookPartialKind.Pages, pages), (HandbookPartialKind.Names, names) })
+                    {
+                        if (entries.Count == 0)
+                        {
+                            continue;
+                        }
+                        var watch = Stopwatch.StartNew();
+                        int count = entries.Count;
+                        WriteState(load.Directory, load.Context.Hash, HandbookBuildState.Unfinished);
+                        string path = Path.Combine(load.Directory, HandbookPartialFormat.FileName(now, Interlocked.Increment(ref segments)));
+                        WriteFile(path, stream => HandbookPartialFormat.Write(stream, load.Context.Hash, kind, entries.ConvertAll(e => e.Entry)));
+                        entries.Clear();
+                        logger.VerboseDebug("[EvenBetterHandbook] handbook cache (build {0}, running): {1} {2} saved, {3} KB in {4} ms.", load.Build, count,
+                            kind == HandbookPartialKind.Names ? "names" : "item pages", new FileInfo(path).Length / 1024, watch.ElapsedMilliseconds);
+                    }
+                }
+                Volatile.Write(ref failedSaves, 0);
+            }
+            catch (Exception)
+            {
+                Interlocked.Increment(ref failedSaves);
+                notSaved.Enqueue((load.BuildId, pages.Concat(names).Select(p => p.Page).ToList()));
+                throw;
+            }
+        });
+
+    /// <summary>
+    /// Saves the recipe ingredient matches a running build has so far, as made by <paramref name="make"/> on the writing thread, next to the
+    /// finished cache <paramref name="fileName"/>. Recipes an unfinished build saved before and this one has not come to are kept
+    /// (<see cref="HandbookResume.Merge"/>). Any thread. Contains its failures (logged once).
+    /// </summary>
+    public void BeginSaveMatches(string directory, ulong contextHash, string fileName, System.Func<HandbookValstacksCache> make)
+        => BeginSave(() =>
+        {
+            var watch = Stopwatch.StartNew();
+            HandbookValstacksCache matches = make();
+            lock (Gate)
+            {
+                HandbookValstacksCache? before = ReadValstacks(directory, contextHash, fileName, partial: true);
+                matches = HandbookResume.Merge(matches, before);
+                if (HandbookValstacksCache.ContentEquals(matches, before))
+                {
+                    return;
+                }
+                WriteState(directory, contextHash, HandbookBuildState.Unfinished);
+                string path = Path.Combine(directory, HandbookValstacksFormat.PartialFileName(fileName));
+                WriteFile(path, stream => HandbookValstacksFormat.Write(stream, contextHash, matches, partial: true));
+                logger.VerboseDebug("[EvenBetterHandbook] handbook cache (running build): the ingredients of {0} recipes saved ({1}), {2} KB in {3} ms.",
+                    matches.Recipes.Count, Path.GetFileName(path), new FileInfo(path).Length / 1024, watch.ElapsedMilliseconds);
+            }
+        });
+
+    private void BeginSave(Action save)
+    {
+        Interlocked.Increment(ref saving);
+        Enqueue(() =>
+        {
+            try
+            {
+                save();
+            }
+            catch (Exception ex)
+            {
+                if (once.First("store-save-failed"))
+                {
+                    logger.Warning("[EvenBetterHandbook] saving the results of the running handbook build failed (it is tried again while the build runs; what is not saved when the world is left is built again): {0}", ex);
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref saving);
+            }
+        });
+    }
+
+    /// <summary>What the segments hold that the current pages can use; the segments that hold nothing of use are deleted.</summary>
+    private static HandbookResumed Resume(string directory, List<HandbookShard> shards, List<(string File, HandbookPartialReadResult Segment)> saved,
+        List<HandbookCurrentPage> pages)
+    {
+        if (saved.Count == 0)
+        {
+            return HandbookResumed.None;
+        }
+        IEnumerable<HandbookShardEntry> Of(HandbookPartialKind kind) => saved.Where(s => s.Segment.Kind == kind).SelectMany(s => s.Segment.Entries);
+        HandbookResumed resumed = HandbookResume.Select(shards, Of(HandbookPartialKind.Pages), Of(HandbookPartialKind.Names), pages);
+        List<string> useless = saved.Where(s => !s.Segment.Entries.Any(e => s.Segment.Kind == HandbookPartialKind.Names
+            ? resumed.Names.ContainsKey(e.PageCode)
+            : resumed.Pages.Contains(e.PageCode))).Select(s => s.File).ToList();
+        if (useless.Count > 0)
+        {
+            lock (Gate)
+            {
+                DeleteFiles(directory, useless);
+            }
+        }
+        return resumed;
+    }
+
+    /// <summary>
+    /// Reads the segments of an unfinished build, oldest first (under <see cref="Gate"/>). After a complete build there is nothing to go on
+    /// from: segments left behind (the game ended while they were being deleted) are deleted. Damaged ones too.
+    /// </summary>
+    private List<(string File, HandbookPartialReadResult Segment)> ReadSegments(string directory, ulong contextHash, HandbookBuildState state)
+    {
+        var read = new List<(string File, HandbookPartialReadResult Segment)>();
+        List<string> names = SegmentFiles(directory);
+        if (state == HandbookBuildState.Complete)
+        {
+            DeleteFiles(directory, names);
+            return read;
+        }
+        foreach (string name in names)
+        {
+            string path = Path.Combine(directory, name);
+            HandbookPartialReadResult result;
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+                result = HandbookPartialFormat.Read(stream, contextHash);
+            }
+            catch (Exception ex)
+            {
+                logger.VerboseDebug("[EvenBetterHandbook] the saved part {0} of an unfinished handbook build could not be read now and is kept: {1}", name, ex.Message);
+                continue;
+            }
+            if (result.Success)
+            {
+                read.Add((name, result));
+                continue;
+            }
+            if (result.ShouldDelete)
+            {
+                TryDelete(path);
+            }
+            if (once.First("segment-unreadable"))
+            {
+                logger.Notification("[EvenBetterHandbook] a saved part of an unfinished handbook build could not be used ({0}: {1}); its pages are built again.", name, result.Error);
+            }
+        }
+        return read;
+    }
+
+    private static List<string> SegmentFiles(string directory)
+        => System.IO.Directory.Exists(directory)
+            ? System.IO.Directory.GetFiles(directory, "*" + HandbookPartialFormat.Extension).Select(f => Path.GetFileName(f)).OrderBy(f => f, StringComparer.Ordinal).ToList()
+            : new List<string>();
+
+    /// <summary>What is recorded of the last build in <paramref name="directory"/>; a record that is not there or not readable is unknown.</summary>
+    private static HandbookBuildState ReadState(string directory, ulong contextHash)
+    {
+        string path = Path.Combine(directory, HandbookBuildStateFormat.FileName);
+        try
+        {
+            return File.Exists(path) ? HandbookBuildStateFormat.Read(File.ReadAllBytes(path), contextHash) : HandbookBuildState.Unknown;
+        }
+        catch (Exception)
+        {
+            return HandbookBuildState.Unknown;
+        }
+    }
+
+    /// <summary>Records <paramref name="state"/> unless it is recorded already. Throws on failure (under <see cref="Gate"/>).</summary>
+    private static void WriteState(string directory, ulong contextHash, HandbookBuildState state)
+    {
+        if (ReadState(directory, contextHash) != state)
+        {
+            WriteFile(Path.Combine(directory, HandbookBuildStateFormat.FileName), stream => stream.Write(HandbookBuildStateFormat.Bytes(contextHash, state)));
+        }
+    }
+
+    /// <summary>Writes a file so that it is there as a whole or as it was before (temp file, then replace). Throws on failure (the temp file is
+    /// removed).</summary>
+    private static void WriteFile(string path, Action<Stream> write)
+    {
+        string temp = path + ".tmp";
+        try
+        {
+            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+            {
+                write(stream);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception)
+        {
+            TryDelete(temp);
+            throw;
+        }
+    }
+
     /// <summary>
     /// Writes the meal recipe ingredient matching cache of the context <paramref name="directory"/> / <paramref name="contextHash"/> on a
-    /// background thread after every write queued before (temp file, then replace). Contains its failures (logged once).
+    /// background thread after every write queued before (temp file, then replace), then deletes what was saved of it while the build ran.
+    /// <paramref name="cache"/> null: the file on disk is right as it is. Any thread. Contains its failures (logged once).
     /// </summary>
-    public void BeginWriteValstacks(string directory, ulong contextHash, string fileName, HandbookValstacksCache cache)
+    public void BeginWriteValstacks(string directory, ulong contextHash, string fileName, HandbookValstacksCache? cache)
     {
         Enqueue(() =>
         {
@@ -406,24 +712,16 @@ internal sealed class HandbookShardStore
             {
                 lock (Gate)
                 {
+                    string partial = Path.Combine(directory, HandbookValstacksFormat.PartialFileName(fileName));
+                    if (cache is null)
+                    {
+                        TryDelete(partial);
+                        return;
+                    }
                     var watch = Stopwatch.StartNew();
                     string path = Path.Combine(directory, fileName);
-                    string temp = path + ".tmp";
-                    try
-                    {
-                        System.IO.Directory.CreateDirectory(directory);
-                        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
-                        {
-                            HandbookValstacksFormat.Write(stream, contextHash, cache);
-                            stream.Flush(flushToDisk: true);
-                        }
-                        File.Move(temp, path, overwrite: true);
-                    }
-                    catch (Exception)
-                    {
-                        TryDelete(temp);
-                        throw;
-                    }
+                    WriteFile(path, stream => HandbookValstacksFormat.Write(stream, contextHash, cache));
+                    TryDelete(partial);
                     logger.VerboseDebug("[EvenBetterHandbook] recipe ingredient cache {0} written: {1} recipes over {2} stack fingerprints, {3} KB in {4} ms.",
                         fileName, cache.Recipes.Count, cache.Universe.Count, new FileInfo(path).Length / 1024, watch.ElapsedMilliseconds);
                 }
@@ -699,12 +997,13 @@ internal sealed class HandbookShardStore
         }
     }
 
-    /// <summary>Waits for <paramref name="task"/> (a queued write: it contains its failures); never throws.</summary>
-    private static void WaitQuietly(Task task)
+    /// <summary>Waits for <paramref name="task"/> (a queued write: it contains its failures) or until cancelled; never throws. No time limit: the
+    /// log says when the page index waits long because of it.</summary>
+    private static void WaitQuietly(Task task, CancellationToken cancel)
     {
         try
         {
-            task.Wait();
+            task.Wait(cancel);
         }
         catch (Exception)
         {
@@ -788,7 +1087,7 @@ internal sealed class HandbookShardStore
             hidden.Add(code);
             pages.Add(new HandbookCurrentPage(code, prints.Owners[index] ?? "", fingerprint, Hidden: true));
         }
-        HandbookReusePlan plan = HandbookReusePlanner.Plan(load.Shards, load.PresentOwners, pages, now);
+        HandbookReusePlan plan = HandbookReusePlanner.Plan(load.PlannedShards, load.PresentOwners, pages, now);
 
         // The new entries per owner: every rebuilt page, and every reused page whose live entry differs from the cached one (the live
         // entry wins). A reused page built by the constructor that differs is a change the fingerprint did not see (stale); one made from
@@ -800,6 +1099,7 @@ internal sealed class HandbookShardStore
         int factoryReused = 0;
         int factoryUpdated = 0;
         int healed = 0;
+        int resumed = 0;
         foreach (HandbookPageDecision decision in plan.Pages)
         {
             if (!live.TryGetValue(decision.PageCode, out HandbookEntry? entry))
@@ -810,6 +1110,12 @@ internal sealed class HandbookShardStore
             if (decision.Action == HandbookReuseAction.Reuse && decision.Cached is { } cached)
             {
                 bool factory = snapshot.FactoryItemPages.Contains(decision.PageCode);
+                // Saved without what belongs to the end of a build: a difference besides the text is no news.
+                bool fromUnfinished = load.Resumed.Pages.Contains(decision.PageCode);
+                if (fromUnfinished)
+                {
+                    resumed++;
+                }
                 if (factory)
                 {
                     factoryReused++;
@@ -825,6 +1131,9 @@ internal sealed class HandbookShardStore
                 if (factory && !SameTexts(cached.Entry, entry))
                 {
                     healed++;
+                }
+                else if (factory && fromUnfinished)
+                {
                 }
                 else if (factory)
                 {
@@ -907,14 +1216,27 @@ internal sealed class HandbookShardStore
                 }
             }
         }
+        if (failed == 0)
+        {
+            // Every result is in the shards. In this order: a crash in between leaves segments nobody goes on from, not a cache that looks whole.
+            try
+            {
+                WriteState(load.Directory, load.Context.Hash, HandbookBuildState.Complete);
+                DeleteFiles(load.Directory, SegmentFiles(load.Directory));
+            }
+            catch (Exception ex)
+            {
+                logger.VerboseDebug("[EvenBetterHandbook] handbook cache: recording that the build is complete failed; its saved parts are checked and dropped at the next load: {0}", ex.Message);
+            }
+        }
         Touch(load.Directory);
-        HandbookRebuildCounts rebuilds = HandbookShardChurn.CountRebuilds(plan, load.Shards);
-        logger.Notification("[EvenBetterHandbook] handbook cache (build {0}{1}): context {2} ({3} kept), {4} shards loaded ({5} entries); {6} pages reused ({7} item pages made without their constructor: {8} texts healed when opened, {9} updated besides the text; {10} built by the constructor, {11} of their texts stale; {12} hidden by other mods' page list patches); {13} item pages rebuilt ({14} fingerprint miss, {15} new); {16} pages without fingerprint (recipes, guides, other mods' pages: stored for the preview only); {17} item pages with an unstable page code left out; {18} reactivated, {19} deactivated, {20} pruned; {21} shards written ({22:N0} KB), {23} unchanged, {24} deleted, {25} failed in {26} ms; fingerprints {27} ms ({28} stacks, {29} failed).",
+        HandbookRebuildCounts rebuilds = HandbookShardChurn.CountRebuilds(plan, load.PlannedShards);
+        logger.Notification("[EvenBetterHandbook] handbook cache (build {0}{1}): context {2} ({3} kept), {4} shards loaded ({5} entries); {6} pages reused ({7} item pages made without their constructor: {8} texts healed when opened, {9} updated besides the text; {10} built by the constructor, {11} of their texts stale; {12} hidden by other mods' page list patches; {30} saved by an unfinished build); {13} item pages rebuilt ({14} fingerprint miss, {15} new); {16} pages without fingerprint (recipes, guides, other mods' pages: stored for the preview only); {17} item pages with an unstable page code left out; {18} reactivated, {19} deactivated, {20} pruned; {21} shards written ({22:N0} KB), {23} unchanged, {24} deleted, {25} failed in {26} ms; fingerprints {27} ms ({28} stacks, {29} failed).",
             load.Build, snapshot.Full ? ", full rebuild" : "", load.Context.DirectoryName, load.ContextCount, load.Shards.Count, load.ShardEntryCount,
             plan.ReuseCount, factoryReused, healed, factoryUpdated, constructedReused, stale, plan.HiddenCount, rebuilds.ItemPages,
             rebuilds.FingerprintMiss, rebuilds.New, rebuilds.WithoutFingerprint, unstable, plan.ReactivatedCount, plan.DeactivatedCount,
             plan.PrunedCount, written, bytes / 1024, unchanged, deleted, failed, watch.ElapsedMilliseconds, prints.ElapsedMs, prints.Computed,
-            prints.Failed);
+            prints.Failed, resumed);
     }
 
     /// <summary>Whether two entries hold the same search texts (title and body, ordinal; null counts as "").</summary>
@@ -1075,23 +1397,8 @@ internal sealed class HandbookShardStore
     /// <summary>Writes one shard atomically (temp file, then replace). Returns its size. Throws on failure (the temp file is removed).</summary>
     private static long WriteShard(string path, ulong contextHash, string owner, List<HandbookShardEntry> entries)
     {
-        string temp = path + ".tmp";
-        try
-        {
-            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
-            {
-                HandbookShardFormat.Write(stream, contextHash, owner, entries);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(temp, path, overwrite: true);
-            return new FileInfo(path).Length;
-        }
-        catch (Exception)
-        {
-            TryDelete(temp);
-            throw;
-        }
+        WriteFile(path, stream => HandbookShardFormat.Write(stream, contextHash, owner, entries));
+        return new FileInfo(path).Length;
     }
 
     /// <summary>Marks a context directory as used now (its time decides which contexts are kept).</summary>

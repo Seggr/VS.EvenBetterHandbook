@@ -49,6 +49,7 @@ Licences can change; the linked source is authoritative, not this summary.
 | **VintagestoryLib** (`VintagestoryLib.dll`) | Anego Studios | Proprietary, part of the game; falls under the game's terms above. | <https://www.vintagestory.at/tos.html> |
 | **Official content mods** (`VSEssentials.dll`, `VSSurvivalMod.dll`) | Anego Studios | Proprietary, "All rights reserved" - the same terms as VintagestoryAPI. | <https://github.com/anegostudios/vsessentialsmod/blob/master/license.txt><br><https://github.com/anegostudios/vssurvivalmod/blob/master/license.txt> |
 | **Harmony** (Lib.Harmony, `0Harmony.dll`, 2.4.2, shipped with Vintage Story) | Andreas Pardeike | MIT License | <https://github.com/pardeike/Harmony/blob/master/LICENSE> |
+| **Newtonsoft.Json** (`Newtonsoft.Json.dll`, 13.0.4, shipped with Vintage Story) | James Newton-King | MIT License | <https://github.com/JamesNK/Newtonsoft.Json/blob/master/LICENSE.md> |
 | **cairo-sharp** (`cairo-sharp.dll`, shipped with Vintage Story) | Not stated in the binary | **Not verified.** The copy shipped with the game carries no product, company or copyright information. See the terms that come with Vintage Story, which ships it. | `Lib\cairo-sharp.dll` in the Vintage Story install |
 | **.NET runtime and base class libraries** (`net10.0`) | .NET Foundation and contributors | MIT License | <https://github.com/dotnet/runtime/blob/main/LICENSE.TXT> |
 

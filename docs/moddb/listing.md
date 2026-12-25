@@ -23,11 +23,11 @@ words, and it does not promise a stall-free load (the best warm run still had 14
 |---|---|
 | Name | EvenBetterHandbook |
 | Mod id | `evenbetterhandbook` (must match `EvenBetterHandbook/modinfo.json`; not `betterhandbook`, which belongs to another mod) |
-| Version | 0.3.1 |
+| Version | 0.4.0 |
 | Side | Client |
 | Dependencies | None beyond the game (`"game": "1.22.0"` in `modinfo.json`) |
 | Tags | see below |
-| Homepage / Wiki / Issues / Source / Donate | **Source**: `https://github.com/Seggr/VS.EvenBetterHandbook`. **Issues**: `https://github.com/Seggr/VS.EvenBetterHandbook/issues` only if Issues is enabled on the repo. Leave the rest empty rather than pointing them at placeholders. |
+| Homepage / Wiki / Issues / Source / Donate | **Source**: `https://github.com/Seggr/VS.EvenBetterHandbook`. **Issues**: `https://github.com/Seggr/VS.EvenBetterHandbook/issues` (enabled, checked 2026-12-24; the description links to it for translation corrections, so take that link out if it is ever turned off). Leave the rest empty rather than pointing them at placeholders. |
 | Logo | `logo-480x320.png` in this folder, built by `make-logo.ps1` (which also builds a 480x480 and `-plain` variants beside it) |
 | License | 0BSD. The mod DB has no licence field; the description ends with a License section, and every release zip carries `LICENSE` and `THIRD-PARTY-NOTICES.md` (`build.ps1`). |
 
@@ -36,7 +36,8 @@ Suggested **tags** (use whichever of these the DB's tag list offers): `QoL`, `GU
 
 **Changelogs** belong to each release in the **Files** tab (one per uploaded zip), not in the
 description. Tag each release with the game versions it supports: `modinfo.json` declares 1.22.0 as
-the minimum, the build compiles against **1.22.7**, and it refuses to compile against any non-1.22 game.
+the minimum, the release is built against **1.22.0** (development builds against 1.22.7), and the build refuses to compile
+against any non-1.22 game.
 
 ## Screenshots
 
@@ -116,7 +117,8 @@ Notes for later edits:
 - The editor strips `<script>`, `<style>` blocks, `<link>`, forms, `on*` attributes and most embeds.
   Keep styling inline, as the file does, and use only the markup it already uses.
 - **Do not add HTML comments** - the site turns them into visible text.
-- **Size:** the file is about 51 KB. The hard limit is 65,535 bytes; stay under 62 KB. Measure the
+- **Size:** the file is about 61 KB with CRLF. The hard limit is 65,535 bytes; stay under 62 KB, so
+  shorten something before adding more. Measure the
   byte count (not characters) after every edit, in both line endings (the working tree is CRLF per
   `.gitattributes`).
 - Inline `<code>` of 20 characters or fewer leaves out `overflow-wrap: anywhere;`; keep it on longer
@@ -126,10 +128,17 @@ Notes for later edits:
 - Keep the page in step with the code: the "Every setting" table lists every key of the mod's config
   (`ModConfig/evenbetterhandbook.json`, `HandbookConfig`), and the badge at the top carries the version.
   A new key or default needs a row here.
-- The speed numbers come from one test setup (a large modpack, about 16,700 handbook stacks, 1.22.7) and
-  the page says so. When they are measured again (`LogLoadTimings`, `tools/Get-LoadTimings.ps1`),
-  update the badge, the "How long it takes" charts, the "What it doesn't do" box, "Why it's faster" and the comparison
-  table together. The chart bars are hand-written: each bar's width is its value as a percentage of the longest bar in its group.
+- **Languages:** the mod has all 33 languages of the game's selector (1.22). The translations are machine-made and not checked by native
+  speakers: the page says so, and it must until a native speaker has checked one. How to correct one: `docs/localization.md`. The
+  screenshots show the English texts.
+- The speed numbers come from two test setups, and the page says which is which. Never mix them in one chart or table:
+  - 0.4.0 (one modpack, 44 mods, 21,301 handbook stacks, 1.22.8, single runs): the badge, the table and the page times at the top
+    of "How long it takes", and every line that says 0.4.0. No vanilla or 0.3.1 numbers exist for this setup, so no speed-up factor.
+  - 0.3.1 and the builds before it (a large modpack, about 16,700 handbook stacks, 1.22.7): the charts, the comparison with
+    vanilla and every line that does not say 0.4.0.
+- When they are measured again (`LogLoadTimings` with `tools/Get-LoadTimings.ps1`, `LogPageTimings` for pages), best with
+  vanilla on the same setup, replace the whole set together: the badge, the table and the charts under "How long it takes", the
+  "What it doesn't do" box, "Why it's faster" and the comparison table. The chart bars are hand-written: each bar's width is its value as a percentage of the longest bar in its group.
 
 ## Publishing a release
 
@@ -138,7 +147,10 @@ The mod DB upload is manual (the DB has no upload API).
 1. Bump `"version"` in `EvenBetterHandbook/modinfo.json` and `<Version>` in
    `EvenBetterHandbook/EvenBetterHandbook.csproj` (they must match), and `dependencies.game` if the
    target game version changed.
-2. Build with `build.ps1`; it writes `Releases/evenbetterhandbook_<version>.zip`.
+2. Push the tag `v<version>` on `main`: the release workflow builds the zip against 1.22.0 and publishes the GitHub release. Its
+   notes are made from the commit subjects; replace them with the written ones when there are any
+   (`gh release edit v<version> --notes-file <file>`). By hand: `build.ps1 -Package -Game vs-ref-1.22.0` writes
+   `Releases/evenbetterhandbook_<version>.zip`.
 3. On the mod page's add-release form, upload the zip, tick the supported game versions, paste the
    release notes as the changelog, and save. The DB reads the version from the zip and refuses one it
    already has.

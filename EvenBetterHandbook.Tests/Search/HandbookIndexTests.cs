@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using EvenBetterHandbook.Search;
 using Xunit;
@@ -282,13 +283,33 @@ public sealed class HandbookIndexTests
     public async Task DisposeWaitsForAWriteInProgressThenCloses()
     {
         // The indexer's background cleanup disposes the index while the worker may still be in a batch: Dispose waits (bounded by
-        // DisposeTimeout) for it, the batch completes normally, and only then is the index closed.
-        List<HandbookEntry> pages = HandbookCorpus.Generate(20_000, seed: 17);
+        // DisposeTimeout) for it, the batch completes normally, and only then is the index closed. The batch stops halfway until Dispose
+        // waits, so the machine's speed does not matter.
+        List<HandbookEntry> pages = HandbookCorpus.Generate(20, seed: 17);
         var index = new HandbookIndex();
-        Task<int> write = Task.Run(() => index.Upsert(pages, generation: 1));
-        Assert.True(HandbookCorpus.WaitUntil(() => index.Count > 0, TimeSpan.FromSeconds(30)), "the write never started");
+        using var disposeWaits = new ManualResetEventSlim();
+        IEnumerable<HandbookEntry> Batch()
+        {
+            for (int i = 0; i < pages.Count; i++)
+            {
+                if (i == pages.Count / 2)
+                {
+                    disposeWaits.Wait(TimeSpan.FromSeconds(30));
+                }
+                yield return pages[i];
+            }
+        }
+        Task<int> write = Task.Run(() => index.Upsert(Batch(), generation: 1));
+        Assert.True(HandbookCorpus.WaitUntil(() => index.Count == pages.Count / 2, TimeSpan.FromSeconds(30)), "the write never got to its middle");
 
-        index.Dispose();
+        var dispose = new Thread(index.Dispose) { IsBackground = true };
+        dispose.Start();
+        Assert.True(HandbookCorpus.WaitUntil(() => (dispose.ThreadState & ThreadState.WaitSleepJoin) != 0 || !dispose.IsAlive, TimeSpan.FromSeconds(30)),
+            "Dispose neither waits nor ends");
+        Assert.True(dispose.IsAlive, "Dispose did not wait for the write");
+        Assert.Equal(pages.Count / 2, index.Count);
+        disposeWaits.Set();
+        Assert.True(dispose.Join(TimeSpan.FromSeconds(30)), "Dispose never ended");
 
         // Had Dispose not waited, the write would have failed on the closed writer or kept adding entries after they were cleared.
         Assert.Equal(pages.Count, await write);

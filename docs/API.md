@@ -737,6 +737,28 @@ exclusions, domain, custom categories, custom scope texts, ranking boosts) inclu
 current session's registrations and attributes again. Component names from [recipe component sources](#recipe-component-sources) are
 stored like the game's.
 
+### Page index
+
+A second cache, `Cache/evenbetterhandbook/page-index/<key>` (`UsePageIndex`, default true), holds what each item has to do with others:
+what it drops, smelts, grinds or turns into, where it can be stored, and which items fit the wildcards of recipes. Its key is only the
+game version and the version of the code that reads these facts. Per item a fingerprint of everything its facts are made from is saved
+with them, and only items whose fingerprint changed are read again. An unchanged setup reads none, also with mods the game compiles from
+source at every start; its fingerprints are still compared, on a worker, before the index is ready. Installing or updating a mod reads the
+items it brings or changes again; when it patches the methods the facts come from (Attribute Rendering Library for one), that is every
+item those methods belong to, once. Items whose facts come from code nobody has reviewed (another mod's override or patch) count as
+related to every page; the log names them once per session. So does an item whose code throws when asked; it is asked again after a week.
+If a mod whose code was reviewed is installed in another version, the log says so once and the index is used all the same. Damaged or
+foreign files are made again. `LogPageIndexKeyDump` (default false)
+writes what every fingerprint was made from to `page-index-key.txt` in that folder, the previous one to `page-index-key.prev.txt`.
+Vanilla's page builder (`CollectibleBehaviorHandbookTextAndExtraInfo.GetHandbookInfo`) then gets only the items and grid recipes the
+page needs, in the same order, also when another dialog calls it with the handbook's own array (`HandbookApi.GetAllStacks`). Any other
+array, an index that is not ready and every doubt mean the full list. A Harmony postfix of another mod on that method or its sections
+still sees the full `allStacks`. A prefix, finalizer or transpiler nobody has reviewed, or a postfix that takes `fuels` or `__args`,
+makes its section or the whole page use the full list, and the log names its owner once per session. With `UsePageIndex` off nothing is
+patched. The same holds for meal and pie pages (`GuiHandbookMealRecipePage`). For items used in many recipes, what those recipes make is
+remembered and saved in the same folder; a page always gets its own copies of the stacks. A recipe object that is changed in place after
+the world has loaded is not noticed: replace it, or add and remove recipes, instead.
+
 ## Not part of the contract
 
 Everything else in the assembly (`EvenBetterHandbook.Runtime`, `.Ui`, `.Vanilla`, `.Core`, `.Search`) is internal or may change

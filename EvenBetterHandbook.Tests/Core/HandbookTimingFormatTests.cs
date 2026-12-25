@@ -190,6 +190,32 @@ public sealed class HandbookTimingFormatTests
         => UnderCulture("de-DE", () => Assert.EndsWith(" durMs=1234567",
             HandbookTimingFormat.Metric("ebh", "1", "cold", "m", 1, 2, 3, null, 1234567)));
 
+    // ---- PageOpen ----
+
+    [Fact]
+    public void PageOpenListsEveryPart()
+        => Assert.Equal("[EBH-Page] v=1 mode=ebh ebh=0.3.1 page=item-hammer-copper class=GuiHandbookItemStackPage ms=200.0 build=150.0 layout=20.0 draw=25.0"
+            + " other=5.0 components=42 stacks=16700",
+            HandbookTimingFormat.PageOpen("ebh", "0.3.1", "item-hammer-copper", "GuiHandbookItemStackPage", 150, 50, 20, 25, 42, 16700));
+
+    [Fact]
+    public void PageOpenWithUnknownsStaysParsable()
+    {
+        string line = HandbookTimingFormat.PageOpen("ebh", "1", "odd code=x", null, 1, 2, 3, 4, null, null);
+        Assert.Contains(" page=odd_code_x class=- ", line);
+        Assert.Contains(" other=0.0 ", line);
+        Assert.EndsWith(" components=- stacks=-", line);
+    }
+
+    [Fact]
+    public void PageOpenLinesAreNotLoadTimingLines()
+        // tools/Get-LoadTimings.ps1 takes every line with the load tag.
+        => Assert.DoesNotContain(HandbookTimingFormat.Tag, HandbookTimingFormat.PageOpen("ebh", "1", "p", "c", 1, 2, 3, 4, 5, 6));
+
+    [Fact]
+    public void PageOpenUsesTheInvariantCultureUnderGerman()
+        => UnderCulture("de-DE", () => Assert.Contains(" build=1.5 ", HandbookTimingFormat.PageOpen("ebh", "1", "p", "c", 1.5, 2, 0, 0, 1, 1)));
+
     // ---- MetricName ----
 
     [Theory]
@@ -215,4 +241,16 @@ public sealed class HandbookTimingFormatTests
         Assert.Equal(name, HandbookTimingFormat.Token(name));
         Assert.Contains(" metric=foreignPass.odd_id_x__y_ ms=", HandbookTimingFormat.Metric("ebh", "1", "cold", name, 1, 2, 3));
     }
+
+    [Fact]
+    public void ThePageIndexLineIsAMetricLineWithItsCounts()
+        => Assert.Equal("[EBH-Timing] v=1 mode=ebh ebh=0.3.0 cache=warm metric=pageIndex ms=1500 sinceBuildMs=1200 pages=2 stacks=3 restored=4 recomputed=5"
+            + " unknown=6 always=7 ingredients=8 matched=9 tests=10 recipes=11",
+            HandbookTimingFormat.PageIndex("ebh", "0.3.0", "warm", 1500, 1200, new HandbookPageIndexCounts(2, 3, 4, 5, 6, 7, 8, 9, 10, 11)));
+
+    [Fact]
+    public void TheResumeLineIsAMetricLineWithItsCounts()
+        => Assert.Equal("[EBH-Timing] v=1 mode=ebh ebh=0.3.0 cache=warm metric=resume ms=1500 sinceBuildMs=1200 pages=2 state=unfinished pagesCached=3 pagesBuilt=4"
+            + " names=5 namesBuilt=6 ingredients=7 ingredientsCached=8 ingredientsBuilt=9",
+            HandbookTimingFormat.Resume("ebh", "0.3.0", "warm", 1500, 1200, new HandbookResumeCounts("unfinished", 2, 3, 4, 5, 6, 7, 8, 9)));
 }

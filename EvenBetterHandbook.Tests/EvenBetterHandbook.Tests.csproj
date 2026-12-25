@@ -8,6 +8,9 @@
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- The page index tests patch game methods that ran often just before. If the runtime finishes recompiling such a method right after
+         Harmony patched it, the patch is lost (4 of 400 in a measurement, none without tiering): tests failed now and then. -->
+    <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,8 +25,9 @@
   <ItemGroup>
     <!-- Handbook search: referenced normally, so the Lucene.NET packages are copied next to the tests and load without the resolver. -->
     <ProjectReference Include="../EvenBetterHandbook.Search/EvenBetterHandbook.Search.csproj" />
-    <!-- Build order only: EmbeddedAssembliesTests loads the built mod dll in a child process (not referenced: it compiles the Search sources too). -->
-    <ProjectReference Include="../EvenBetterHandbook/EvenBetterHandbook.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <!-- The mod itself, under the alias "mod" as it compiles the Search sources too: the page index's game side is tested on real items
+         (PageIndex/PageGameTests). EmbeddedAssembliesTests loads the built dll in a child process. -->
+    <ProjectReference Include="../EvenBetterHandbook/EvenBetterHandbook.csproj" Aliases="mod" />
   </ItemGroup>
 
   <ItemGroup>
@@ -34,6 +38,22 @@
   <ItemGroup>
     <Reference Include="VintagestoryAPI">
       <HintPath>$(VINTAGE_STORY)/VintagestoryAPI.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="VintagestoryLib">
+      <HintPath>$(VINTAGE_STORY)/VintagestoryLib.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="VSEssentials">
+      <HintPath>$(VINTAGE_STORY)/Mods/VSEssentials.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="VSSurvivalMod">
+      <HintPath>$(VINTAGE_STORY)/Mods/VSSurvivalMod.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(VINTAGE_STORY)/Lib/0Harmony.dll</HintPath>
       <Private>true</Private>
     </Reference>
     <Reference Include="cairo-sharp">
@@ -59,6 +79,17 @@
     <Reference Include="Newtonsoft.Json">
       <HintPath>$(VINTAGE_STORY)/Lib/Newtonsoft.Json.dll</HintPath>
       <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/Newtonsoft.Json.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/Newtonsoft.Json.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <!-- Localization/LangSourceScanner reads the mod's source with the game's own Roslyn. -->
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>$(VINTAGE_STORY)/Lib/Microsoft.CodeAnalysis.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/Microsoft.CodeAnalysis.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/Microsoft.CodeAnalysis.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>$(VINTAGE_STORY)/Lib/Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <HintPath Condition="!Exists('$(VINTAGE_STORY)/Lib/Microsoft.CodeAnalysis.CSharp.dll') and '$(VS_LIB_FALLBACK)' != ''">$(VS_LIB_FALLBACK)/Microsoft.CodeAnalysis.CSharp.dll</HintPath>
       <Private>true</Private>
     </Reference>
     <Reference Include="protobuf-net">

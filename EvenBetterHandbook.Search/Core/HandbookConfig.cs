@@ -31,7 +31,8 @@ public sealed class HandbookConfig
 
     /// <summary>
     /// Master switch (default true). False: EvenBetterHandbook does nothing at all and the vanilla handbook stays exactly as it is
-    /// (no suppression, no hotkey or link changes); only <see cref="LogLoadTimings"/>, when on, still observes the vanilla load.
+    /// (no suppression, no hotkey or link changes); only <see cref="LogLoadTimings"/> and
+    /// <see cref="LogPageTimings"/>, when on, still observe the vanilla load and page opens.
     /// </summary>
     public bool Enabled { get; set; } = true;
 
@@ -77,6 +78,21 @@ public sealed class HandbookConfig
     public bool LogLoadTimings { get; set; }
 
     /// <summary>
+    /// Log what opening each handbook page takes to client-main.log (<c>[EBH-Page]</c> lines, <see cref="HandbookTimingFormat.PageOpen"/>):
+    /// building its content, placing the text and drawing it; a second line (<see cref="HandbookPagePartsLine"/>) tells which section and which
+    /// mod the time went to (its patches on items count for the section; the line names such mods) and why a page was built from full lists.
+    /// Default false: nothing is patched for it. Counts every window that shows handbook pages (EvenBetterHandbook's, a skin's such as BetterUIX)
+    /// and, with <see cref="Enabled"/> false, vanilla's.
+    /// </summary>
+    public bool LogPageTimings { get; set; }
+
+    /// <summary>
+    /// Register the diagnostics commands <c>.ebh debug ...</c> (<c>comparepages</c>: builds a sample of item pages in two ways and reports
+    /// what differs; it runs only when called). Default true.
+    /// </summary>
+    public bool RegisterDebugCommands { get; set; } = true;
+
+    /// <summary>
     /// Diagnostics of the recipe component cache (TODO-0036): with <see cref="UseIndexCache"/> on, write the per-section and per-entry
     /// trace of the component cache key to <c>components-key.txt</c> in the context's cache folder (the one before kept as
     /// <c>components-key.prev.txt</c>), so a cache miss's log line names the sections that differ and the two files can be diffed.
@@ -84,6 +100,20 @@ public sealed class HandbookConfig
     /// the context's earlier dump files are deleted.
     /// </summary>
     public bool LogComponentKeyDump { get; set; }
+
+    /// <summary>
+    /// The page index: what every item turns into, fits into and is crafted from, made once and kept on disk
+    /// (<c>Cache/evenbetterhandbook/page-index/</c>), so opening an item's page need not ask every item in the game. False: nothing is made,
+    /// loaded or written and every page is built from the full lists, as in vanilla. Default true.
+    /// </summary>
+    public bool UsePageIndex { get; set; } = true;
+
+    /// <summary>
+    /// Diagnostics of the page index: write what every item's fingerprint was made from to <c>page-index-key.txt</c> in its cache folder
+    /// (the one before kept as <c>page-index-key.prev.txt</c>), so an item whose facts are read again at every load can be traced to the
+    /// input that differs. Default false: nothing is written and earlier dumps are deleted.
+    /// </summary>
+    public bool LogPageIndexKeyDump { get; set; }
 
     /// <summary>
     /// A copy with every value in range: a non-finite or out-of-range <see cref="FrameBudgetMs"/> / <see cref="IndexBatchSize"/>
@@ -102,7 +132,11 @@ public sealed class HandbookConfig
         result.UseIndexCache = config.UseIndexCache;
         result.ReuseUnchangedPages = config.ReuseUnchangedPages;
         result.LogLoadTimings = config.LogLoadTimings;
+        result.LogPageTimings = config.LogPageTimings;
+        result.RegisterDebugCommands = config.RegisterDebugCommands;
         result.LogComponentKeyDump = config.LogComponentKeyDump;
+        result.UsePageIndex = config.UsePageIndex;
+        result.LogPageIndexKeyDump = config.LogPageIndexKeyDump;
         double budget = config.FrameBudgetMs;
         result.FrameBudgetMs = double.IsFinite(budget) ? Math.Clamp(budget, MinFrameBudgetMs, MaxFrameBudgetMs) : DefaultFrameBudgetMs;
         result.IndexBatchSize = Math.Clamp(config.IndexBatchSize, MinIndexBatchSize, MaxIndexBatchSize);

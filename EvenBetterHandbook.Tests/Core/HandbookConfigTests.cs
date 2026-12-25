@@ -118,6 +118,28 @@ public sealed class HandbookConfigTests
     public void NeedsNormalizingNullThrows()
         => Assert.Throws<System.ArgumentNullException>(() => HandbookConfig.NeedsNormalizing(null!));
 
+    // ---- LogPageTimings, RegisterDebugCommands -------------------------------------------------------------------------------------
+
+    [Fact]
+    public void PageTimingsAreOffAndDebugCommandsOnByDefault()
+    {
+        Assert.False(new HandbookConfig().LogPageTimings);
+        Assert.True(new HandbookConfig().RegisterDebugCommands);
+        Assert.False(HandbookConfig.Normalized(null).LogPageTimings);
+        Assert.True(HandbookConfig.Normalized(null).RegisterDebugCommands);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PageTimingsAndDebugCommandsSurviveNormalized(bool value)
+    {
+        var config = new HandbookConfig { LogPageTimings = value, RegisterDebugCommands = !value };
+        Assert.Equal(value, HandbookConfig.Normalized(config).LogPageTimings);
+        Assert.Equal(!value, HandbookConfig.Normalized(config).RegisterDebugCommands);
+        Assert.False(HandbookConfig.NeedsNormalizing(config));
+    }
+
     // ---- ReuseUnchangedPages -------------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -167,5 +189,28 @@ public sealed class HandbookConfigTests
         var bad = new HandbookConfig { LogComponentKeyDump = value, FrameBudgetMs = double.NaN };
         Assert.True(HandbookConfig.NeedsNormalizing(bad));
         Assert.Equal(value, HandbookConfig.Normalized(bad).LogComponentKeyDump);
+    }
+
+    // ---- the page index ------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void ThePageIndexIsOnAndItsKeyDumpOffByDefault()
+    {
+        foreach (HandbookConfig config in new[] { new HandbookConfig(), HandbookConfig.Normalized(null) })
+        {
+            Assert.True(config.UsePageIndex);
+            Assert.False(config.LogPageIndexKeyDump);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ThePageIndexFlagsAreCopiedEachOnItsOwn(bool use, bool dump)
+    {
+        var config = new HandbookConfig { UsePageIndex = use, LogPageIndexKeyDump = dump };
+        HandbookConfig n = HandbookConfig.Normalized(config);
+        Assert.Equal((use, dump), (n.UsePageIndex, n.LogPageIndexKeyDump));
+        Assert.False(HandbookConfig.NeedsNormalizing(config));
     }
 }

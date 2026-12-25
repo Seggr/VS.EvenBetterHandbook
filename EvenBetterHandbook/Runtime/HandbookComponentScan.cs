@@ -54,7 +54,7 @@ internal sealed class HandbookComponentScan
     /// <c>ResolvedItemStack</c> getter returns without writing anything. Null when the field is missing (then the stack is made from the
     /// ingredient's code and <c>ResolvedAttributes</c>).
     /// </summary>
-    private static readonly AccessTools.FieldRef<CraftingRecipeIngredient, ItemStack?>? ResolvedField = ResolvedFieldRef();
+    internal static readonly AccessTools.FieldRef<CraftingRecipeIngredient, ItemStack?>? ResolvedField = ResolvedFieldRef();
 
     private readonly ICoreClientAPI capi;
     private readonly IWorldAccessor world;

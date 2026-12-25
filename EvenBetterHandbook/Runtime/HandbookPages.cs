@@ -43,6 +43,9 @@ internal sealed class HandbookPages : IDisposable
 
     public ICoreClientAPI Api => capi;
 
+    /// <summary>Called before an item page is handed out to be composed (<see cref="Materialize"/>); must not throw.</summary>
+    public Action? BeforeItemPage { get; set; }
+
     /// <summary>The asset domain (mod) of each page, for <see cref="EvenBetterHandbook.Search.HandbookEntry.Domain"/>.</summary>
     public HandbookPageDomains Domains { get; }
 
@@ -214,6 +217,10 @@ internal sealed class HandbookPages : IDisposable
         if (string.IsNullOrEmpty(code) || !byCode.TryGetValue(code, out var entry))
         {
             return null;
+        }
+        if (entry.Page is StackStubPage or GuiHandbookItemStackPage)
+        {
+            BeforeItemPage?.Invoke();
         }
         if (entry.Page is not StackStubPage stub)
         {

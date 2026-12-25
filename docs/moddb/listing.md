@@ -9,13 +9,13 @@ Shown on listing cards and link previews, not on the page itself. Pick one:
 
 | # | Summary | Chars |
 |---|---|---|
-| 1 | `Faster, smarter Vintage Story handbook: relevance-ranked search, quicker loading, far fewer stalls.` | 99 |
+| 1 | `Smarter Vintage Story handbook: best matches first, search while it loads, pages open faster.` | 93 |
 | 2 | `Smarter handbook search for Vintage Story: best matches first, and the handbook opens faster.` | 93 |
 
-Recommendation: **1** - it fits the limit and names the three things a player notices. Check it against
-the page before saving: the description says results keep vanilla's ranking (grouped into tiers) and
-that the work is spread over frames and worker threads, but it never claims "relevance-ranked" in those
-words, and it does not promise a stall-free load (the best warm run still had 14 frames over 50 ms). **2** is the safer fallback if either reads as an overclaim.
+Recommendation: **1** - it fits the limit and the page backs every part of it. The older summary ended in "quicker loading, far
+fewer stalls": don't use it any more. The comparison of 2026-12-25 shows more slow frames while loading than vanilla (12 to 14 over
+50 ms against 2) and a first load that takes longer than vanilla's; only later loads are quicker. **2** has the same weakness: its
+"opens faster" is true from the second load on.
 
 ## Fields
 
@@ -117,7 +117,7 @@ Notes for later edits:
 - The editor strips `<script>`, `<style>` blocks, `<link>`, forms, `on*` attributes and most embeds.
   Keep styling inline, as the file does, and use only the markup it already uses.
 - **Do not add HTML comments** - the site turns them into visible text.
-- **Size:** the file is about 61 KB with CRLF. The hard limit is 65,535 bytes; stay under 62 KB, so
+- **Size:** the file is 61,932 bytes with CRLF. The hard limit is 65,535 bytes; stay under 62 KB, so
   shorten something before adding more. Measure the
   byte count (not characters) after every edit, in both line endings (the working tree is CRLF per
   `.gitattributes`).
@@ -131,14 +131,17 @@ Notes for later edits:
 - **Languages:** the mod has all 33 languages of the game's selector (1.22). The translations are machine-made and not checked by native
   speakers: the page says so, and it must until a native speaker has checked one. How to correct one: `docs/localization.md`. The
   screenshots show the English texts.
-- The speed numbers come from two test setups, and the page says which is which. Never mix them in one chart or table:
-  - 0.4.0 (one modpack, 44 mods, 21,301 handbook stacks, 1.22.8, single runs): the badge, the table and the page times at the top
-    of "How long it takes", and every line that says 0.4.0. No vanilla or 0.3.1 numbers exist for this setup, so no speed-up factor.
-  - 0.3.1 and the builds before it (a large modpack, about 16,700 handbook stacks, 1.22.7): the charts, the comparison with
-    vanilla and every line that does not say 0.4.0.
-- When they are measured again (`LogLoadTimings` with `tools/Get-LoadTimings.ps1`, `LogPageTimings` for pages), best with
-  vanilla on the same setup, replace the whole set together: the badge, the table and the charts under "How long it takes", the
-  "What it doesn't do" box, "Why it's faster" and the comparison table. The chart bars are hand-written: each bar's width is its value as a percentage of the longest bar in its group.
+- The speed numbers come from one test setup, vanilla and 0.4.0 side by side: 2026-12-25, Vintage Story 1.22.8, one computer, the same
+  world, 43 mods, 21,301 handbook stacks, BetterUIX's handbook window off on both sides; two vanilla loads, one first load and two
+  later loads with 0.4.0. Setup, metrics and every value: [`docs/benchmarks/`](../benchmarks/README.md).
+  - Never mix them with numbers of another setup, such as those in the release notes. Every measured number on the page, those in the
+    descriptions of how it works included, comes from this set.
+  - Two runs are listed as "a / b"; bars and speed-up factors use their average, factors are rounded down.
+  - Keep what speaks against the mod: the slower first load, the slow frames, the guide pages that are not faster, and the limits (few
+    runs, Stick opened first, another cabinet wood, lookup data already on disk in the first load).
+- When they are measured again, do it as `docs/benchmarks/README.md` says, with vanilla on the same setup, and replace the whole set
+  together: the badge, the tables and the charts under "How long it takes", the "What it doesn't do" box, "Why it's faster" and the
+  comparison table. The chart bars are hand-written: each bar's width is its value as a percentage of the longest bar in its group.
 
 ## Publishing a release
 

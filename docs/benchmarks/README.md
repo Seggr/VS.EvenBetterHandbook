@@ -13,7 +13,7 @@ Values of two runs are given as "a / b".
 
 | | Vanilla (runs 1, 2) | 0.4.0, cold (run 3) | 0.4.0, warm (runs 4, 5) |
 |---|---|---|---|
-| Page names searchable | 115.7 / 117.9 s (with everything else) | 18.5 s | 4.1 / 4.2 s |
+| Page names handed to the search (`names`) | 115.7 / 117.9 s (its `ready`) | 18.5 s | 4.1 / 4.2 s |
 | Whole handbook ready | 115.7 / 117.9 s | 140.3 s | 15.1 / 15.4 s |
 | Frames over 33 ms until ready | 5 / 3 | 27 | 33 / 26 |
 | Frames over 50 ms until ready | 2 / 2 | 14 | 12 / 12 |
@@ -42,6 +42,12 @@ Values of two runs are given as "a / b".
 
 ### Known limits
 
+- `names` is not the moment a name can be found. It is logged when the names are queued for the search index; its thread has a lower
+  priority and, in warm loads, takes in 18,830 saved entries first. When it reaches the names is not logged. Don't work out a speed-up
+  for "searchable" from it. `ready` does wait for the index.
+- The starting conditions differed: the cold load was the first world load after starting the game, both vanilla loads were the second
+  and third of their game start. The cold load therefore contains one-time start-up work and may look somewhat slower than it is.
+- Not measured: a load after a mod change that leaves most saved pages valid (see `cold` under "Columns").
 - Few runs on one computer. Another set of mods gives other times.
 - The cold load had no saved pages or recipes, but the lookup data for opening pages was still on disk (17,148 of 17,150 items
   restored). A first load after a fresh installation has to make that as well.
@@ -52,7 +58,10 @@ Values of two runs are given as "a / b".
 
 ## How to repeat it
 
-1. Set the config files as above while the game is closed. Close other programs; nothing else should load the computer.
+1. Set the config files as above while the game is closed. Close other programs; nothing else should load the computer. After **every**
+   game start, on both sides, load the world once without counting it. For a cold run, leave the world, empty the cache as in step 3
+   without closing the game, and load again (not tried yet: check that
+   the log says `cache=cold`).
 2. Vanilla (`Enabled` false): load the world and leave the character alone until the log has the `metric=ready` line (about two minutes
    here). Wait at least 10 s more, then open the handbook and these pages in this order, 5 to 10 s apart: stick, shelf, cabinet (the same
    wood every time), flint, birch bookshelf, perfect rye bread. Leave to the main menu and load again for the next run.
@@ -65,13 +74,13 @@ Measure vanilla again on the same setup when the game version, the world or the 
 
 ## Adding runs
 
-Copy `client-main.log` to `raw/` before the next game start overwrites it, then:
+Copy `client-main.log` to `raw/` after the last page was opened and before the next game start overwrites it, then:
 
 ```powershell
 pwsh -Command "docs/benchmarks/Add-HandbookTimings.ps1 -LogFile docs/benchmarks/raw/vanilla-client-main.log, docs/benchmarks/raw/ebh-client-main.log"
 ```
 
-It treats every world load as a run, skips runs that are in the file already, and takes only the measured values, the game version and the
+It treats every world load as a run, skips runs that are in the file already or have no `metric=ready` line, and takes only the measured values, the game version and the
 number of mods from the log. Check the new rows (page codes and mod ids are the only names in them), then add a dated section with
 the summary and the setup here. `tools/Get-LoadTimings.ps1` prints medians of the load times of many logs.
 
@@ -82,11 +91,15 @@ the summary and the setup here. `tools/Get-LoadTimings.ps1` prints medians of th
 | `date`, `time` | When the world had loaded (local time). Together they identify a run. |
 | `ebh_version` | The installed version, also for vanilla runs, where it only measures. |
 | `mode` | `vanilla` or `ebh`. |
-| `cache` | `off` (vanilla), `cold` (nothing saved), `warm` (saved pages used) or `resumed` (went on from an unfinished build). |
+| `cache` | `off` (vanilla), `cold` (nothing saved that fits), `warm` (saved pages used) or `resumed` (went on from an unfinished build). |
 | `run` | Number of the run on that date. |
 | `game_version`, `mods`, `handbook_stacks` | The setup: mods as the game counts them, and items and blocks with their variants. |
 | `metric`, `item`, `open_order` | What was measured. `item`: the page code of `page.*`, the mod's Harmony id of `foreignPass.mod.*`. `open_order`: the page's place in the run. |
 | `value`, `unit` | The value as logged, in `ms` or as a `count`. |
+
+Saved pages belong to one build of EvenBetterHandbook, game version, language, set of hotkeys (those of mods included), value of
+`extendedDebugInfo`, and set of mods that patch the item name and description code. When one of these changes, everything is built again
+and the load is cold. After any other mod change only the affected pages are.
 
 ## Metrics
 
@@ -97,7 +110,7 @@ them up. Vanilla has only `ready` and the frames.
 
 | Metric | Meaning |
 |---|---|
-| `names` | All page names are searchable. |
+| `names` | All page names are queued for the search index. They can be found some time later, which is not logged. |
 | `recipes`, `itemPages`, `components` | Meal and pie pages, item pages, and the index for the Components search are done. |
 | `foreignPass` | Other mods' patches on the page list have run; `foreignPass.mod.*` per mod. |
 | `build` | Every page is built. |

@@ -4,14 +4,17 @@
     Appends the handbook timings of a client log to handbook-timings.csv, one row per measured value.
 .DESCRIPTION
     Reads the [EBH-Timing] and [EBH-Page] lines (LogLoadTimings and LogPageTimings). Every world load in the log is one run. A run
-    that is in the CSV already (same date and time) is left out, so reading a log twice adds nothing. README.md describes the columns.
+    that is in the CSV already (same date and time) is left out, so reading a log twice adds nothing. A run without a ready line
+    (the log was copied too early, or the world left) is left out with a warning, so that the complete run can still be added later.
+    README.md describes the columns.
     Nothing but the measured values, the game version and the number of mods is taken from the log.
 .PARAMETER LogFile
     One or more client logs, oldest first.
 .PARAMETER OutFile
     The CSV to append to (default: handbook-timings.csv next to this script).
 .EXAMPLE
-    pwsh docs/benchmarks/Add-HandbookTimings.ps1 -LogFile docs/benchmarks/raw/vanilla-client-main.log, docs/benchmarks/raw/ebh-client-main.log
+    pwsh -Command "docs/benchmarks/Add-HandbookTimings.ps1 -LogFile docs/benchmarks/raw/vanilla-client-main.log, docs/benchmarks/raw/ebh-client-main.log"
+    With pwsh -File, or without -Command, PowerShell does not take the comma as a list.
 #>
 param(
     [Parameter(Mandatory)][string[]]$LogFile,
@@ -79,15 +82,27 @@ foreach ($file in $LogFile) {
     }
 }
 
-$known = (Test-Path -LiteralPath $OutFile) ? @(Import-Csv -LiteralPath $OutFile) : @()
+$header = $columns -join ','
+$text = (Test-Path -LiteralPath $OutFile) ? [IO.File]::ReadAllText((Convert-Path -LiteralPath $OutFile)) : ''
+if ($text -and ($text -split '\r?\n', 2)[0] -ne $header) { throw "$OutFile does not start with the expected header; nothing was changed." }
+$known = $text ? @($text | ConvertFrom-Csv) : @()
 $out = [Collections.Generic.List[string]]::new()
-if (-not $known) { $out.Add($columns -join ',') }
 $last = @{}
 foreach ($row in $known) { $last[$row.date] = [Math]::Max([int]$last[$row.date], [int]$row.run) }
-$times = [Collections.Generic.HashSet[string]]::new([string[]]@($known | ForEach-Object { "$($_.date) $($_.time)" }))
+$stored = @{} # Rows per run, by its date and time.
+foreach ($row in $known) { $stored["$($row.date) $($row.time)"]++ }
 foreach ($run in $runs) {
-    if (-not $run.Rows.Count) { Write-Warning "$($run.Date) $($run.Time): nothing was measured, left out."; continue }
-    if (-not $times.Add("$($run.Date) $($run.Time)")) { "$($run.Date) $($run.Time): in the file already, left out."; continue }
+    if (-not ($run.Rows | Where-Object { $_[0] -eq 'ready' })) {
+        Write-Warning "$($run.Date) $($run.Time): no metric=ready line, so the run is not complete. It was left out; add the log again once it is."
+        continue
+    }
+    $id = "$($run.Date) $($run.Time)"
+    if ($stored[$id]) {
+        if ($stored[$id] -eq $run.Rows.Count) { "$($id): in the file already, left out." }
+        else { Write-Warning "$($id): in the file already with $($stored[$id]) rows, but the log has $($run.Rows.Count). It was left out; to replace it, delete its rows first." }
+        continue
+    }
+    $stored[$id] = $run.Rows.Count
     $number = $last[$run.Date] = [int]$last[$run.Date] + 1
     foreach ($r in $run.Rows) {
         $cells = @($run.Date, $run.Time, $run.Version, $run.Mode, $run.Cache, $number, $run.Game, $run.Mods, $run.Stacks) + $r
@@ -95,4 +110,8 @@ foreach ($run in $runs) {
     }
     "$($run.Date) $($run.Time): run $number, $($run.Mode), cache $($run.Cache), $($run.Opened) pages opened, $($run.Rows.Count) rows."
 }
-if ($out.Count) { [IO.File]::AppendAllText($OutFile, ($out -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($false)) }
+if ($out.Count) {
+    $start = -not $text ? "$header`r`n" : $text.EndsWith("`n") ? '' : "`r`n"
+    $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutFile)
+    [IO.File]::AppendAllText($target, $start + ($out -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($false))
+}

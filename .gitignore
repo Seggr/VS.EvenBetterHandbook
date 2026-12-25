@@ -21,6 +21,12 @@ Releases/
 TestResults/
 *.trx
 
+# Benchmarks: raw client logs hold player and world names and paths; docs/benchmarks/handbook-timings.csv keeps the values
+docs/benchmarks/raw/
+docs/benchmarks/*.log
+# Default output of tools/Get-LoadTimings.ps1
+load-timings.csv
+
 # OS noise
 Thumbs.db
 .DS_Store

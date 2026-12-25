@@ -1,7 +1,7 @@
 <div style="display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0 18px;">
 <div style="flex: 1 1 180px; padding: 10px 14px; border: 1px solid #d7cfbf; border-radius: 10px; background: #faf7f0;"><strong>Client-side only</strong><br><span style="font-size: 0.9em; color: #7a6f5f;">Servers don't need it</span></div>
 <div style="flex: 1 1 180px; padding: 10px 14px; border: 1px solid #d7cfbf; border-radius: 10px; background: #faf7f0;"><strong>Vintage Story 1.22 &middot; EvenBetterHandbook 0.4.0</strong><br><span style="font-size: 0.9em; color: #7a6f5f;">For 1.22.0 or later. Played on 1.22.8</span></div>
-<div style="flex: 1 1 180px; padding: 10px 14px; border: 1px solid #d7cfbf; border-radius: 10px; background: #faf7f0;"><strong>Names searchable ~4 s after world load</strong><br><span style="font-size: 0.9em; color: #7a6f5f;">Vanilla: 116-118 s with the same 43 mods. First load: 18.5 s</span></div>
+<div style="flex: 1 1 180px; padding: 10px 14px; border: 1px solid #d7cfbf; border-radius: 10px; background: #faf7f0;"><strong>Handbook finished ~15 s after world load</strong><br><span style="font-size: 0.9em; color: #7a6f5f;">Vanilla: 116-118 s with the same 43 mods. First load: 140 s</span></div>
 <div style="flex: 1 1 180px; padding: 10px 14px; border: 1px solid #d7cfbf; border-radius: 10px; background: #faf7f0;"><strong>Same handbook, same keys</strong><br><span style="font-size: 0.9em; color: #7a6f5f;">H, Shift+H and handbook links as before</span></div>
 </div>
 <h2 style="margin: 28px 0 10px; padding-bottom: 4px; border-bottom: 1px solid #e4dccb; color: #3a342c;"><strong>A Lucene-powered handbook search you can use while the handbook is still loading.</strong></h2>
@@ -9,44 +9,46 @@
 <div style="background: #fff; border: 1px solid #d7cfbf; border-left: 5px solid #5b84b8; border-radius: 8px; padding: 12px 16px; margin: 12px 0 14px;">
 <h3 style="margin: 0 0 8px; font-size: 1.1em; color: #3a342c;">How long it takes, next to vanilla</h3>
 <p style="line-height: 1.6; margin: 0 0 8px;">Measured on 25 December 2026 with EvenBetterHandbook 0.4.0 and Vintage Story 1.22.8, on one computer, in English. Both sides used the same world and the same 43 mods (the game counts its own three parts and EvenBetterHandbook too), with 21,301 handbook entries (items and blocks with their variants). For vanilla, EvenBetterHandbook stayed installed but was switched off (<code style="background: #efe8da; padding: 1px 5px; border-radius: 4px;">Enabled: false</code>). BetterUIX's own handbook window was off on both sides, so these are the plain windows.</p>
-<p style="line-height: 1.6; margin: 0 0 8px;"><strong>First load</strong> is the first one after you install or change mods, when no pages are saved yet (one run). <strong>Later loads</strong> reuse the saved pages (two runs). Vanilla saves nothing, so every load is the same for it (two runs). Times count from the moment the world has loaded.</p>
+<p style="line-height: 1.6; margin: 0 0 8px;"><strong>First load</strong> and <strong>later loads</strong> are EvenBetterHandbook's. In the first load nothing is saved yet (one run). That is so after you install or update EvenBetterHandbook, after a game update, and after changing the language, a hotkey, or mods that add hotkeys or alter how items are named or described. After other mod changes only the affected pages are built again, which wasn't measured. Later loads reuse the saved pages (two runs). Vanilla saves nothing, so every load is the same for it (two runs). Times count from the moment the world has loaded.</p>
+<div style="overflow-x: auto;">
 <table style="border-collapse: collapse; width: 100%; margin: 10px 0;">
 <tbody>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Vanilla</strong>, every load</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>EvenBetterHandbook</strong>, first load</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>EvenBetterHandbook</strong>, later loads</td>
+<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Vanilla</strong></td>
+<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>First load</strong></td>
+<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Later loads</strong></td>
 </tr>
 <tr>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Page names searchable</strong></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">115.7 / 117.9 s</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">18.5 s</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">4.1 / 4.2 s</td>
+<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Page names handed to the search</strong></td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">115.7 / 117.9 s</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">18.5 s</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">4.1 / 4.2 s</td>
 </tr>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Whole handbook finished</strong></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">115.7 / 117.9 s</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">140.3 s</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">15.1 / 15.4 s</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">115.7 / 117.9 s</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">140.3 s</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">15.1 / 15.4 s</td>
 </tr>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Frames over 33 ms while loading</strong></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">5 / 3</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">27</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">33 / 26</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">5 / 3</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">27</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">33 / 26</td>
 </tr>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Frames over 50 ms while loading</strong></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">2 / 2</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">14</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">12 / 12</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">2 / 2</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">14</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">12 / 12</td>
 </tr>
 </tbody>
 </table>
-<p style="line-height: 1.6; margin: 0 0 8px;">So from the second load on, page names are searchable about 28x sooner and the whole handbook is finished about 7.6x sooner than in vanilla. <strong>The first load is slower than vanilla:</strong> it took 22 to 25 s longer until everything was finished, although page names were searchable after 18.5 s. EvenBetterHandbook also has <strong>more slow frames</strong> while it loads, which you may notice as short stutters.</p>
+</div>
+<p style="line-height: 1.6; margin: 0 0 8px;">In later loads the whole handbook is finished about 7.6x sooner than in vanilla, and page names can be found within seconds instead of after about two minutes. EvenBetterHandbook finds a name a moment after it was handed to the search; that moment wasn't measured. <strong>The first load is slower than vanilla:</strong> it took 22 to 25 s longer until everything was finished, although the page names were handed over after 18.5 s. EvenBetterHandbook also has <strong>more slow frames</strong> while it loads, which you may notice as short stutters.</p>
 <div style="font-size: 0.9em; margin: 4px 0 0;"><span style="display: inline-block; margin: 0 14px 4px 0; white-space: nowrap;"><span style="display: inline-block; width: 12px; height: 12px; margin-right: 5px; border-radius: 3px; vertical-align: middle; background: #a89c86;"></span>Vanilla</span><span style="display: inline-block; margin: 0 14px 4px 0; white-space: nowrap;"><span style="display: inline-block; width: 12px; height: 12px; margin-right: 5px; border-radius: 3px; vertical-align: middle; background: #a9c0dc;"></span>EvenBetterHandbook, first load</span><span style="display: inline-block; margin: 0 14px 4px 0; white-space: nowrap;"><span style="display: inline-block; width: 12px; height: 12px; margin-right: 5px; border-radius: 3px; vertical-align: middle; background: #5b84b8;"></span>EvenBetterHandbook, later loads</span></div>
-<div style="margin: 16px 0 4px; font-weight: bold; color: #3a342c;">Page names searchable <span style="font-weight: normal; font-size: 0.85em; color: #7a6f5f;">seconds after world load, shorter is better</span></div>
+<div style="margin: 16px 0 4px; font-weight: bold; color: #3a342c;">Page names handed to the search <span style="font-weight: normal; font-size: 0.85em; color: #7a6f5f;">seconds after world load, shorter is better</span></div>
 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0;"><div style="flex: 0 0 200px; font-size: 0.9em; line-height: 1.3;">Vanilla<br><span style="font-size: 0.85em; color: #7a6f5f;">115.7 / 117.9 s, lists nothing before</span></div><div style="flex: 1 1 160px; height: 16px; display: flex; background: #f3eee4; border-radius: 4px; overflow: hidden;"><div style="width: 100%; min-width: 3px; background: #a89c86;"></div></div><div style="flex: 0 0 86px; text-align: right; font-size: 0.9em; font-weight: bold;">116.8 s</div></div>
 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0;"><div style="flex: 0 0 200px; font-size: 0.9em; line-height: 1.3;">EvenBetterHandbook, first load<br><span style="font-size: 0.85em; color: #7a6f5f;">one run</span></div><div style="flex: 1 1 160px; height: 16px; display: flex; background: #f3eee4; border-radius: 4px; overflow: hidden;"><div style="width: 15.8%; min-width: 3px; background: #a9c0dc;"></div></div><div style="flex: 0 0 86px; text-align: right; font-size: 0.9em; font-weight: bold;">18.5 s</div></div>
 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0;"><div style="flex: 0 0 200px; font-size: 0.9em; line-height: 1.3;">EvenBetterHandbook, later loads<br><span style="font-size: 0.85em; color: #7a6f5f;">4.1 / 4.2 s</span></div><div style="flex: 1 1 160px; height: 16px; display: flex; background: #f3eee4; border-radius: 4px; overflow: hidden;"><div style="width: 3.5%; min-width: 3px; background: #5b84b8;"></div></div><div style="flex: 0 0 86px; text-align: right; font-size: 0.9em; font-weight: bold;">4.1 s</div></div>
@@ -58,66 +60,68 @@
 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0;"><div style="flex: 0 0 200px; font-size: 0.9em; line-height: 1.3;">Vanilla<br><span style="font-size: 0.85em; color: #7a6f5f;">2 / 2, within about 117 s</span></div><div style="flex: 1 1 160px; height: 16px; display: flex; background: #f3eee4; border-radius: 4px; overflow: hidden;"><div style="width: 14.3%; min-width: 3px; background: #a89c86;"></div></div><div style="flex: 0 0 86px; text-align: right; font-size: 0.9em; font-weight: bold;">2 frames</div></div>
 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0;"><div style="flex: 0 0 200px; font-size: 0.9em; line-height: 1.3;">EvenBetterHandbook, first load<br><span style="font-size: 0.85em; color: #7a6f5f;">one run, within about 140 s</span></div><div style="flex: 1 1 160px; height: 16px; display: flex; background: #f3eee4; border-radius: 4px; overflow: hidden;"><div style="width: 100%; min-width: 3px; background: #a9c0dc;"></div></div><div style="flex: 0 0 86px; text-align: right; font-size: 0.9em; font-weight: bold;">14 frames</div></div>
 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0;"><div style="flex: 0 0 200px; font-size: 0.9em; line-height: 1.3;">EvenBetterHandbook, later loads<br><span style="font-size: 0.85em; color: #7a6f5f;">12 / 12, within about 15 s</span></div><div style="flex: 1 1 160px; height: 16px; display: flex; background: #f3eee4; border-radius: 4px; overflow: hidden;"><div style="width: 85.7%; min-width: 3px; background: #5b84b8;"></div></div><div style="flex: 0 0 86px; text-align: right; font-size: 0.9em; font-weight: bold;">12 frames</div></div>
-<div style="margin: 16px 0 4px; font-weight: bold; color: #3a342c;">Opening a page <span style="font-weight: normal; font-size: 0.85em; color: #7a6f5f;">milliseconds, shorter is better</span></div>
+<div style="margin: 16px 0 4px; font-weight: bold; color: #3a342c;">Opening a page <span style="font-weight: normal; font-size: 0.85em; color: #7a6f5f;">milliseconds, shorter is better; "faster" compares a later load with vanilla</span></div>
+<div style="overflow-x: auto;">
 <table style="border-collapse: collapse; width: 100%; margin: 10px 0;">
 <tbody>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Page</strong></td>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Vanilla</strong></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>EvenBetterHandbook</strong>, after the first load</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>EvenBetterHandbook</strong>, in a later load</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Later load against vanilla</strong></td>
+<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>First load</strong></td>
+<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Later load</strong></td>
+<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Faster</strong></td>
 </tr>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Stick</strong></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">1,060 / 1,006</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">258</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">125</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">8.2x</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">1,060 / 1,006</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">258</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">125</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">8.2x</td>
 </tr>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Shelf</strong></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">1,569 / 1,557</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">282</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">212</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">7.3x</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">1,569 / 1,557</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">282</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">212</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">7.3x</td>
 </tr>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Cabinet</strong></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">2,395 / 2,110</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">310</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">275</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">8.2x</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">2,395 / 2,110</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">310</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">275</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">8.2x</td>
 </tr>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Flint</strong></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">194 / 198</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">92</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">78</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">2.5x</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">194 / 198</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">92</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">78</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">2.5x</td>
 </tr>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Bookshelf</strong></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">205 / 203</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">74</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">74</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">2.7x</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">205 / 203</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">74</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">74</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">2.7x</td>
 </tr>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>Perfect rye bread</strong></td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">219 / 221</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">105</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">97</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">2.2x</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">219 / 221</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">105</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">97</td>
+<td style="padding: 7px 10px; border: 1px solid #e1d8c7;">2.2x</td>
 </tr>
 </tbody>
 </table>
+</div>
 <p style="line-height: 1.6; margin: 0 0 8px;">Guide pages, which are only text, don't open any faster: the three opened on both sides took 73 to 98 ms in vanilla and 71 to 101 ms with EvenBetterHandbook.</p>
-<p style="margin: 12px 0 0; font-size: 0.85em; line-height: 1.5; color: #7a6f5f;">Read these with care: few runs on one computer, and another set of mods gives other times. Where there are two runs, the tables list both; the bars and factors use their average, and factors are rounded down. EvenBetterHandbook's page times come from one load each. Stick was the first page opened in every load, so part of its time is probably work that is done only once. The cabinet was a different wood on the two sides, but its page has the same amount of content (1,374 parts). In the first load no pages were saved, but the lookup data for opening pages was still on disk from before. The longest frame was always the first one after the world had loaded: 1.5 to 1.6 s in vanilla, 1.9 to 2.2 s with EvenBetterHandbook.</p>
+<p style="margin: 12px 0 0; font-size: 0.85em; line-height: 1.5; color: #7a6f5f;">Read these with care: few runs on one computer, and another set of mods gives other times. Where there are two runs, the tables list both; the bars and factors use their average, and factors are rounded down. EvenBetterHandbook's page times come from one load each. Stick was the first page opened in every load, so part of its time is probably work that is done only once. The cabinet was a different wood on the two sides, but its page has the same amount of content (1,374 parts). In the first load no pages were saved, but the lookup data for opening pages was still on disk from before. It was also the first world load after starting the game, while both vanilla loads came later in theirs, so it includes one-time start-up work and may look a bit too slow. The longest frame was always the first one after the world had loaded: 1.5 to 1.6 s in vanilla, 1.9 to 2.2 s with EvenBetterHandbook.</p>
 </div>
 <div style="background: #eef5ff; border: 1px solid #b9cde8; border-left: 5px solid #5b84b8; border-radius: 8px; padding: 12px 16px; margin: 12px 0 14px;">
 <h3 style="margin: 0 0 8px; font-size: 1.1em; color: #3a342c;">What it doesn't do</h3>
-<p style="line-height: 1.6; margin: 0 0 8px;">It doesn't make the first load faster. After you install or change mods, or update EvenBetterHandbook, every page is built again, and that takes longer than in vanilla: 140 s against 116-118 s in the test above, although page names were searchable after 18.5 s. Only later loads, which reuse what was saved, are faster: about 15 s. And while it loads, the game has more slow frames than with the vanilla handbook.</p>
+<p style="line-height: 1.6; margin: 0 0 8px;">It doesn't make the first load faster. When nothing is saved yet, for example after installing or updating EvenBetterHandbook or the game, every page is built, and that takes longer than in vanilla: 140 s against 116-118 s in the test above. Only later loads, which reuse what was saved, are faster: about 15 s. And while it loads, the game has more slow frames than with the vanilla handbook.</p>
 <p style="line-height: 1.6; margin: 0 0 8px;">It does not make the world itself load any faster: all times here start when the world has loaded. And the search keeps vanilla's matching rules: no fuzzy matching, no typo tolerance.</p>
 <p style="line-height: 1.6; margin: 0 0 8px;">The faster item, meal and pie pages are new. Automated tests compare them with pages made from the full item lists, but nobody has gone through all pages of a real modpack that way yet. If a page looks wrong or something is missing on it, set <code style="background: #efe8da; padding: 1px 5px; border-radius: 4px;">UsePageIndex</code> to <code style="background: #efe8da; padding: 1px 5px; border-radius: 4px;">false</code> in the settings file, join the world again, and please report the page.</p>
 </div>
@@ -152,14 +156,14 @@
 <p style="margin: 0 0 6px; font-size: 0.85em;"><a href="#ebh-overview">&larr; Back to overview</a></p>
 <p style="margin: 8px 0;">All times here are from the test described at the top of this page, where the charts show them side by side.</p>
 <ul>
-<li style="margin: 6px 0;"><strong>Time to searchable:</strong> vanilla lists and searches nothing until its entire page build has finished, 116-118 s after world load. EvenBetterHandbook makes page names searchable first: after 18.5 s in the first load, and after about 4 s in later loads, because the names of unchanged pages come from the cache (the pages it saved on disk). By then the saved full text of 18,830 item pages is on its way into the search index too.</li>
+<li style="margin: 6px 0;"><strong>Time to searchable:</strong> vanilla lists and searches nothing until its entire page build has finished, 116-118 s after world load. EvenBetterHandbook hands the page names to its search first: after 18.5 s in the first load, and after about 4 s in later loads, because most names come from the cache (the pages it saved on disk). You can find them a moment later, once the index has taken them in. In later loads the saved full text of 18,830 item pages goes to the index at about the same time.</li>
 <li style="margin: 6px 0;"><strong>The search itself:</strong> vanilla runs a regular expression over the title and body of every page on every search: a linear scan. EvenBetterHandbook keeps an in-memory Lucene.NET index (whitespace tokenizer, lower-casing, ASCII folding; fields for title, body, components, keywords and category) and uses it only to find candidate pages. Vanilla's exact match and sort rules are then applied to just those candidates, so you get the same results in the same order without scanning everything.</li>
 <li style="margin: 6px 0;"><strong>Opening item, meal and pie pages (new in 0.4.0):</strong> for each item page it opens, the game goes through every item several times and through every grid recipe once. EvenBetterHandbook works out once what each item drops, turns into, fits into and is crafted from. A page then only gets the items and recipes that concern it: 964 of the 21,301 entries for perfect rye bread, 1,026 for a stick and 7,920 for a cabinet. In the test, item pages opened 2.2x to 8.2x faster than in vanilla in a later load. The game's own code still builds the page, and whenever the mod isn't sure what a page needs, that page gets the full list.</li>
 <li style="margin: 6px 0;"><strong>That lookup data stays on disk (new in 0.4.0):</strong> it is reused between game starts and between worlds while nothing changed. After you add or update a mod, usually only the items that mod brings or changes are read again. Until the data is ready (3.5 to 4.8 s after world load in the test, where it came from disk), pages are built the slower way.</li>
-<li style="margin: 6px 0;"><strong>Incremental on-disk cache:</strong> every handbook entry gets an XxHash64 fingerprint of its inputs, stored in one shard (file) per mod domain. The cache is shared by all your worlds. Item pages whose fingerprint hasn't changed are rebuilt from the cache without running the vanilla page constructor: 20,937 of 21,301 in the later loads. Only the pages of new or changed mods are built again. Since 0.4.0 a build that is cut short is saved as well: if you leave the world before the handbook is finished, the next load with the same mods goes on from there. Automated tests cover that; it hasn't been tried out in the game yet.</li>
+<li style="margin: 6px 0;"><strong>Incremental on-disk cache:</strong> every handbook entry gets an XxHash64 fingerprint of its inputs, stored in one shard (file) per mod domain. The cache is shared by all your worlds. Item pages whose fingerprint hasn't changed are rebuilt from the cache without running the vanilla page constructor: 20,937 of 21,301 in the later loads. After most mod changes only the affected pages are built again. Every page is built again after an update of EvenBetterHandbook or the game, and when the language, a hotkey, or a mod that adds hotkeys or alters how items are named or described changes. Since 0.4.0 a build that is cut short is saved as well: if you leave the world before the handbook is finished, the next load with the same mods goes on from there. Automated tests cover that; it hasn't been tried out in the game yet.</li>
 <li style="margin: 6px 0;"><strong>Work kept off the main thread:</strong> titles and page stubs are made on the main thread under a per-frame time budget (3 ms by default). The recipe stage and the item pages run on worker threads, and index writes go through a dedicated writer thread. Which items fit the ingredients of meal and pie recipes is saved too: finding that out took about 77 s on its worker thread in the first load, and less than 0.2 s in later loads. A Culinary Artillery's recipes are saved the same way. There are still more slow frames than in vanilla while the handbook loads.</li>
 </ul>
-<p style="margin: 8px 0;"><strong>Whole handbook:</strong> the first load after installing or changing mods builds every page and takes longer than vanilla (140 s against 116-118 s). Later loads need about 15 s. The world itself doesn't load any faster.</p>
+<p style="margin: 8px 0;"><strong>Whole handbook:</strong> the first load, with nothing saved yet, builds every page and takes longer than vanilla (140 s against 116-118 s). Later loads need about 15 s.</p>
 <h3 style="margin: 16px 0 6px; font-size: 1.05em; color: #3a342c;">Vanilla vs. EvenBetterHandbook <span style="font-weight: normal; font-size: 0.85em; color: #7a6f5f;">times from the test at the top of this page</span></h3>
 <table style="border-collapse: collapse; width: 100%; margin: 10px 0;">
 <tbody>
@@ -171,7 +175,7 @@
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>When pages become searchable</strong></td>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">After the whole page build has finished (116-118 s after world load)</td>
-<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">Progressively: names first (about 4 s after world load, 18.5 s in the first load), then the full text as pages are built or read from the cache</td>
+<td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7;">Progressively: names first (handed to the search about 4 s after world load, 18.5 s in the first load), then the full text as pages are built or read from the cache</td>
 </tr>
 <tr>
 <td style="vertical-align: top; padding: 7px 10px; border: 1px solid #e1d8c7; background: #e7dece;"><strong>How a search runs</strong></td>

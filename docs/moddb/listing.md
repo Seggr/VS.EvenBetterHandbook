@@ -117,7 +117,7 @@ Notes for later edits:
 - The editor strips `<script>`, `<style>` blocks, `<link>`, forms, `on*` attributes and most embeds.
   Keep styling inline, as the file does, and use only the markup it already uses.
 - **Do not add HTML comments** - the site turns them into visible text.
-- **Size:** the file is 61,932 bytes with CRLF. The hard limit is 65,535 bytes; stay under 62 KB, so
+- **Size:** the file is 61,992 bytes with CRLF. The hard limit is 65,535 bytes; stay under 62 KB, so
   shorten something before adding more. Measure the
   byte count (not characters) after every edit, in both line endings (the working tree is CRLF per
   `.gitattributes`).
@@ -136,9 +136,13 @@ Notes for later edits:
   later loads with 0.4.0. Setup, metrics and every value: [`docs/benchmarks/`](../benchmarks/README.md).
   - Never mix them with numbers of another setup, such as those in the release notes. Every measured number on the page, those in the
     descriptions of how it works included, comes from this set.
+  - `names` (18.5 s, 4.1 / 4.2 s) is when the names are handed to the search, not when they can be found, which was not measured. So
+    never write "searchable after 4 s", and give no factor for it.
+  - "First load" means nothing saved yet, not "after any mod change": most mod changes rebuild only the affected pages.
   - Two runs are listed as "a / b"; bars and speed-up factors use their average, factors are rounded down.
   - Keep what speaks against the mod: the slower first load, the slow frames, the guide pages that are not faster, and the limits (few
-    runs, Stick opened first, another cabinet wood, lookup data already on disk in the first load).
+    runs, Stick opened first, another cabinet wood, lookup data already on disk in the first load, which was also the first after the
+    game start).
 - When they are measured again, do it as `docs/benchmarks/README.md` says, with vanilla on the same setup, and replace the whole set
   together: the badge, the tables and the charts under "How long it takes", the "What it doesn't do" box, "Why it's faster" and the
   comparison table. The chart bars are hand-written: each bar's width is its value as a percentage of the longest bar in its group.
